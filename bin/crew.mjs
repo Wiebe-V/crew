@@ -4,10 +4,11 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
-import { AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, briefProblems, isOutside, marker, mergeRules, parseFields, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, afterMergeStatus, briefProblems, isOutside, marker, mergeRules, parseFields, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
-import { afterMergeSteps, comment, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, pickPlaybook, repoContext, setState } from '../lib/snapshot.mjs';
+import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, pickPlaybook, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
+import { queueAfterMerge } from '../lib/after-merge.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, listStates, machineDefaults, machineLoad, machinePlaybookPath, privateTermsPath, readMachinePlaybook, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
@@ -113,6 +114,37 @@ function readAfterMergeSteps(ctx) {
 
 const setAfterMerge = (ctx, sha, state, description) =>
   ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, { state, context: AFTER_MERGE_CONTEXT, description: statusDescription(description) });
+
+/**
+ * Marks the head of the default branch as the point the after-merge steps start from: a passing status with the
+ * description `baseline`. Without one, a merge that did not queue its steps cannot be told apart from a project whose
+ * steps never ran, and goes unnoticed.
+ * firstOnly (set-up, which can run again on a working project): only on a head without a status, and only while no
+ * recent commit has one either. Once steps have run, a head without a status is a missed merge, and it must get its
+ * steps, not a baseline.
+ * By hand it is the manager's decision that the head counts as done, so it may replace a finished result; never steps
+ * that are queued or running.
+ */
+function setBaseline(ctx, cfg, { firstOnly = false } = {}) {
+  const history = afterMergeHistory(ctx, cfg.baseBranch);
+  const head = history[0];
+  if (!head) return { set: false, commit: null, why: `The branch ${cfg.baseBranch} has no commits.` };
+  if (head.marked && firstOnly) return { set: false, commit: head.sha, why: `The head already has a ${AFTER_MERGE_CONTEXT} status.` };
+  if (head.marked) {
+    const { state } = afterMergeStatus(commitStatuses(ctx, head.sha));
+    if (state === 'queued' || state === 'running') {
+      return { set: false, commit: head.sha, why: `Its after-merge steps are ${state}. Let them finish; \`crew after-merge done\` records their result.` };
+    }
+  }
+  if (firstOnly && history.some((c) => c.marked)) {
+    return { set: false, commit: head.sha, why: `An earlier commit has a ${AFTER_MERGE_CONTEXT} status, so the head's steps are due, not a baseline.` };
+  }
+  setAfterMerge(ctx, head.sha, 'success', AFTER_MERGE_BASELINE);
+  return { set: true, commit: head.sha };
+}
+
+/** For `crew protect` and `crew new`: a baseline when the playbook has after-merge steps; null when it has none. */
+const setupBaseline = (ctx, cfg) => (readAfterMergeSteps(ctx) ? setBaseline(ctx, cfg, { firstOnly: true }) : null);
 
 // `crew limit` flags and the key each is kept under in the project's record on this machine.
 const LIMIT_FLAGS = { workers: 'workers', reviewers: 'reviewers', agents: 'agents', 'starts-per-day': 'startsPerDay' };
@@ -595,32 +627,39 @@ const commands = {
     // Delete the branch on GitHub only. `gh pr merge --delete-branch` also reaches into local worktrees.
     const stacked = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--base', pr.branch, '--json', 'number']);
     if (!stacked.length) sh('gh', ['api', '-X', 'DELETE', `repos/${ctx.slug}/git/refs/heads/${pr.branch}`], { allowFail: true });
-    const merged = ghJson(['pr', 'view', String(pr.number), ...ctx.R, '--json', 'mergeCommit']);
-    const commit = merged.mergeCommit?.oid ?? null;
-    // The playbook's after-merge steps are now due for this commit. An agent of their own runs them; see `after-merge`.
-    let afterMerge = null;
-    if (commit && afterMergeSteps(snap.playbook)) {
-      setAfterMerge(ctx, commit, 'pending', AFTER_MERGE_QUEUED);
-      afterMerge = AFTER_MERGE_QUEUED;
-    }
-    print({ merged: true, pr: pr.number, issue: task.number, commit, afterMerge });
+    // The playbook's after-merge steps are now due for the merge commit. An agent of their own runs them; see
+    // `after-merge`. GitHub may not report the commit yet; lib/after-merge.mjs waits for it, or uses the head.
+    // afterMerge: null means the playbook has no steps; `not queued: ...` that they should have been and were not.
+    const { commit, afterMerge, queuedOn } = queueAfterMerge({
+      steps: Boolean(afterMergeSteps(snap.playbook)),
+      readCommit: () => ghJson(['pr', 'view', String(pr.number), ...ctx.R, '--json', 'mergeCommit']).mergeCommit?.oid ?? null,
+      readHead: () => headOf(ctx, cfg),
+      queue: (sha) => setAfterMerge(ctx, sha, 'pending', AFTER_MERGE_QUEUED),
+    });
+    print({ merged: true, pr: pr.number, issue: task.number, commit, afterMerge, ...(queuedOn && queuedOn !== commit ? { afterMergeOn: queuedOn } : {}) });
   },
 
   /**
    * The playbook's after-merge steps, tracked as the `crew/after-merge` status on a commit of the default branch.
    *   queue                                  steps are due for the head (to run them again)
+   *   baseline                               the head counts as done: steps start from here
    *   start --ref <task id> [--sha <commit>] [--thread <id>]  an agent is on that commit's steps (default: the head)
    *   done --sha <commit> --result ok|failed [--note "..."]
    */
   'after-merge'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
-    const usage = 'Usage: crew after-merge queue | start --ref <task id> [--sha <commit>] [--thread <id>] | done --sha <commit> --result ok|failed [--note "..."]';
+    const usage = 'Usage: crew after-merge queue | baseline | start --ref <task id> [--sha <commit>] [--thread <id>] | done --sha <commit> --result ok|failed [--note "..."]';
     const sub = pos[0];
     if (sub === 'queue') {
       if (!readAfterMergeSteps(ctx)) throw new CrewError('The playbook has no "After a merge" section with steps in it, so there is nothing to queue.');
       const sha = headOf(ctx, cfg);
       setAfterMerge(ctx, sha, 'pending', AFTER_MERGE_QUEUED);
       return print({ afterMerge: AFTER_MERGE_QUEUED, commit: sha });
+    }
+    if (sub === 'baseline') {
+      const result = setBaseline(ctx, cfg);
+      if (!result.set) throw new CrewError(`No baseline set on ${result.commit ? result.commit.slice(0, 7) : cfg.baseBranch}: ${result.why}`);
+      return print({ afterMerge: 'success', description: AFTER_MERGE_BASELINE, commit: result.commit });
     }
     if (sub === 'start') {
       if (typeof flags.ref !== 'string') throw new CrewError('Pass --ref <the task id of the agent you started>.');
@@ -864,7 +903,7 @@ const commands = {
 
   protect({ flags }) {
     const { ctx, cfg } = load(flags);
-    print({ ruleset: RULESET_NAME, ...protect(ctx, cfg) });
+    print({ ruleset: RULESET_NAME, ...protect(ctx, cfg), afterMergeBaseline: setupBaseline(ctx, cfg) });
   },
 
   /** Creates a new private repository with crew on it: `crew new <name> [--dir <folder>] [--description "..."]`. */
@@ -877,7 +916,8 @@ const commands = {
     const playbook = ensurePlaybook(ctx);
     const cfg = loadConfig({ ...ctx, root: dir });
     const ruleset = flags['no-protect'] ? null : protect(ctx, cfg);
-    print({ repo: ctx.slug, dir, playbook: playbook.number, ruleset, next: 'Run `crew role setup` and follow it from "Start the engine".' });
+    const afterMergeBaseline = setupBaseline(ctx, cfg);
+    print({ repo: ctx.slug, dir, playbook: playbook.number, ruleset, afterMergeBaseline, next: 'Run `crew role setup` and follow it from "Start the engine".' });
   },
 
   /** Prints a role's instructions: `crew role engine|manager|worker|reviewer|after-merge|setup`. Agents read their role this way. */
@@ -959,6 +999,7 @@ Manager
   ready <issue...>                       a draft becomes startable
   ask --title T --body-file F [--blocks <task>]
   after-merge queue                      run the playbook's after-merge steps again, for the head of the base branch
+  after-merge baseline                   the head counts as done; run it when the playbook first gets after-merge steps
   limit [--workers N] [--reviewers N] [--agents N] [--starts-per-day N] | --clear
                                          tighten this project's limits on this machine, from the next tick
   pause [--reason "..."]                 start no agents for this project on this machine      resume
