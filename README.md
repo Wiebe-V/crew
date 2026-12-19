@@ -191,6 +191,24 @@ Its **After a merge** section holds what must happen once a change has landed: a
 
 `crew help` lists every command. Agents use them; you rarely will.
 
+### Recurring chores
+
+Work that comes back on a schedule, such as looking at last night's build or bringing the documentation in line with what was decided, goes in `.crew/chores.json`:
+
+```json
+[
+  {
+    "key": "docs-in-line",
+    "every": "7d",
+    "title": "The documentation matches what was decided this week",
+    "body": "## Goal\n...\n\n## Acceptance criteria\n- [ ] ...\n",
+    "area": "docs"
+  }
+]
+```
+
+`every` is a whole number with `m`, `h` or `d`. `body` is a task brief and must be complete, as for any ready task. A chore is due when no open task carries its key and the last one was filed at least `every` ago, or never. `crew next` then says so, and the engine runs `crew chore <key>`, which files it as a ready task with the key hidden in it. From there it is an ordinary task. Nothing records when a chore last ran except those tasks, so the board stays the only state. A project with chores keeps its heartbeat running, because nothing else wakes the engine when one falls due. A key must not also be used in a `crew import` file: both mark their tasks the same way. A broken entry is reported in the engine's notes and by `crew doctor`; the others still run.
+
 ## Public repositories
 
 Agents write nearly everything a crew project publishes, and on a public repository anyone can read it, comment on it and open pull requests against it. crew is built with that in mind:
@@ -215,7 +233,6 @@ Early. crew was built in December 2026 to run Xeek's own projects, and it runs i
 On the way:
 
 - Tasks that depend on a task in another repository
-- Recurring chores, filed by the engine when they are due
 - A report of what each task cost
 
 ## Contributing

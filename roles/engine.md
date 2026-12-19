@@ -68,6 +68,10 @@ If step 2 fails, run `crew after-merge done --sha <sha> --result failed --note "
 
 `crew release <issue> --reason "<the reason given>"`
 
+### `chore` (a recurring chore of the project is due; `key` names it)
+
+`crew chore <key>`. It files the chore as a ready task, marked with its key, and returns once the board shows it. From then on it is an ordinary task: a later tick starts it. If it answers `filed: false`, an open task for that chore exists already; leave it.
+
 ### `check` (a worker, reviewer or after-merge agent has been silent past its time limit; `role` says which)
 
 Call `task_status` with the action's `ref`.
