@@ -6,13 +6,14 @@ import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
 import { AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, briefProblems, isOutside, marker, mergeRules, parseFields, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
-import { afterMergeSteps, comment, currentBranch, fetchSnapshot, issueComments, loadConfig, pickPlaybook, repoContext, setState } from '../lib/snapshot.mjs';
+import { afterMergeSteps, comment, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, pickPlaybook, repoContext, setState } from '../lib/snapshot.mjs';
+import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, listStates, machineDefaults, machineLoad, machinePlaybookPath, privateTermsPath, readMachinePlaybook, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { bodyFor, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
-import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect } from '../lib/setup.mjs';
+import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
 
 const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear']);
 
@@ -693,6 +694,27 @@ const commands = {
     });
   },
 
+  /**
+   * Files a recurring chore from `.crew/chores.json` as a ready task, marked with the chore's key: `crew chore <key>`.
+   * The engine runs it when `crew next` says the chore is due; from then on it is an ordinary task. Files nothing while
+   * an open task already carries the key.
+   */
+  chore({ pos, flags }) {
+    const { ctx } = load(flags);
+    if (!pos[0]) throw new CrewError('Usage: crew chore <key>');
+    const chore = choreToFile(loadChores(ctx), pos[0]);
+    const openWithKey = () =>
+      ghJson(['issue', 'list', ...ctx.R, '--state', 'open', '--label', 'task', '--limit', '1000', '--json', 'number,body']).filter((i) => keyOf(i.body) === chore.key);
+    const already = openWithKey()[0];
+    if (already) return print({ filed: false, key: chore.key, issue: already.number, why: `Task #${already.number} carries this chore's key and is still open.` });
+    const url = gh(['issue', 'create', ...ctx.R, '--title', chore.title, '--label', 'task,ready', '--body-file', '-'], { input: choreBody(chore) }).trim();
+    const issue = Number(url.split('/').pop());
+    // Listing issues lags a new one by a few seconds. A `crew next` that ran in that gap would find no open task with
+    // the key and say the chore is due again, so this returns only once the listing shows it.
+    waitUntil(() => openWithKey().some((i) => i.number === issue), { timeoutMs: 30_000 });
+    print({ filed: true, key: chore.key, issue, url, state: 'ready' });
+  },
+
   // ---- workers and reviewers -----------------------------------------------------------------------------------
 
   /** Hands work in: pushes the branch, opens (or updates) the pull request, moves the task to review. */
@@ -917,6 +939,7 @@ const commands = {
     if (books.length > 1) problems.push(`More than one open playbook: ${books.map((n) => `#${n}`).join(', ')}. crew uses #${books[0]}, the oldest; move anything the others say into it and close them.`);
     if (!isProtected(ctx)) problems.push('Merges are not gated. Run `crew protect`.');
     if (!state.thread) problems.push('No engine registered on this machine. See roles/setup.md, "Start the engine".');
+    problems.push(...loadChores(ctx).problems);
     print({ repo: ctx.slug, ok: problems.length === 0, problems, config: cfg.missing ? null : cfg, engine: state });
   },
 
@@ -948,6 +971,7 @@ Engine
   release <issue> --reason "..." [--block]
   review-start <pr> --ref R [--thread T]      review-clear <pr>
   merge <pr>                                  queues the after-merge steps, if the playbook has any
+  chore <key>                                 file a recurring chore from .crew/chores.json as a ready task
   after-merge start --ref R [--sha S] [--thread T]   record that an agent runs the after-merge steps of S (default: the head)
   flag <issue|playbook> --note "..."          leave a note for the manager      unflag <issue...>
   asked <question...> [--thread T]
