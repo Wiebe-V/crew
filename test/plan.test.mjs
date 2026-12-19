@@ -743,3 +743,16 @@ test('a task closed by two open pull requests counts with the first', () => {
   ]);
   assert.match(p.notes.join(' '), /Task #13 is closed by two open pull requests \(#20 and #21\)/);
 });
+
+test('a task that takes numbers never goes with another: it starts on its own, and may lead a group', () => {
+  const takes = [{ name: 'migration', count: 1 }];
+  const issues = [task(12, 'ready', { together: [13, 14] }), task(13, 'ready', { takes }), task(14, 'ready'), task(15, 'ready', { takes, together: [16] }), task(16, 'ready')];
+  // The project counts migrations, so their numbers can be handed out.
+  const p = plan({ ...snap({ issues }), counters: { migration: 7 } }, cfg({ maxWorkers: 3 }));
+  assert.deepEqual(p.actions, [
+    { do: 'start', issue: 12, title: 'task 12', also: [14] },
+    { do: 'start', issue: 13, title: 'task 13' },
+    { do: 'start', issue: 15, title: 'task 15', also: [16] },
+  ]);
+  assert.match(p.notes.join(' '), /Task #12 names #13 in "Together with", but it takes numbers \(`Takes:`\)/);
+});
