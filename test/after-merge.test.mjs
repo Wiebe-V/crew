@@ -27,6 +27,9 @@ test('the after-merge brief names the commit, gives the steps and the Everyone s
   assert.doesNotMatch(text, /engine only/);
   assert.ok(text.includes(`${KIT}/roles/after-merge.md`));
   assert.match(text, new RegExp(`crew after-merge done --sha ${sha} --result ok`));
+  assert.match(text, /--result broken --note/);
+  assert.match(text, /--result blocked --note/);
+  assert.match(text, /RESULT: broken=<one-line reason>\nRESULT: blocked=<one-line reason>$/);
 });
 
 test('a playbook without after-merge steps has none', () => {
@@ -40,10 +43,45 @@ test('the engine role no longer runs playbook steps inside a tick, and hands the
   assert.match(engine, /^### `after-merge`/m);
   assert.match(engine, /crew brief after-merge --sha <sha>/);
   assert.match(engine, /crew after-merge start --sha <sha> --ref <taskId>/);
-  assert.match(engine, /crew after-merge done --sha <sha> --result failed --note "the agent stopped"/);
+  assert.match(engine, /crew after-merge done --sha <sha> --result blocked --note "the agent stopped"/);
+  assert.match(engine, /^### `fix-main`/m);
+  assert.match(engine, /crew fix-main --sha <sha>/);
   const role = readFileSync(`${KIT}/roles/after-merge.md`, 'utf8');
   assert.match(role, /crew after-merge done/);
   assert.match(role, /crew flag playbook --note/);
   // A step the playbook directs into another folder is done there; only working in other folders is ruled out.
   assert.match(role, /When a step itself names another folder/);
+  // How to tell the two kinds of failure apart, with the rule for when in doubt.
+  assert.match(role, /--result broken/);
+  assert.match(role, /--result blocked/);
+  assert.match(role, /When in doubt, report `broken` only if a command that judges the code itself failed\./);
+});
+
+const { fixMainTask } = await import('../lib/after-merge.mjs');
+const { briefProblems, fixMainKey } = await import('../lib/model.mjs');
+const { keyOf } = await import('../lib/import.mjs');
+
+test('the task that fixes a broken branch is a ready, priority brief with the note, the commit and the merges since the last good one', () => {
+  const sha = 'c'.repeat(40);
+  const since = { commits: [{ sha, headline: 'Add the parser (#12)' }, { sha: 'b'.repeat(40), headline: 'Rename the reader (#11)' }], good: 'a'.repeat(40) };
+  const t = fixMainTask({ base: 'main', sha, note: 'npm test: 2 tests fail in the parser', since });
+  assert.equal(t.title, 'Fix main, broken at ccccccc: npm test: 2 tests fail in the parser');
+  assert.deepEqual(t.labels, ['task', 'ready', 'priority']);
+  assert.deepEqual(briefProblems(t.body), []);
+  assert.equal(keyOf(t.body), fixMainKey(sha));
+  assert.match(t.body, /What failed, as the after-merge agent recorded it: npm test: 2 tests fail in the parser/);
+  assert.ok(t.body.includes(`The broken commit: ${sha}.`));
+  assert.match(t.body, /since the last commit whose after-merge steps passed, aaaaaaa, newest first/);
+  assert.match(t.body, /  - ccccccc Add the parser \(#12\)\n  - bbbbbbb Rename the reader \(#11\)/);
+});
+
+test('a fix task without a good commit in reach, or with a long note, still reads', () => {
+  const sha = 'c'.repeat(40);
+  const t = fixMainTask({ base: 'trunk', sha, note: 'x'.repeat(300) });
+  assert.equal(t.title.length, 100);
+  assert.ok(t.title.endsWith('…'));
+  assert.match(t.body, /further back than the history read/);
+  assert.match(t.body, /not in the history read/);
+  assert.deepEqual(briefProblems(t.body), []);
+  assert.match(fixMainTask({ base: 'main', sha, note: '' }).title, /the after-merge steps left no note/);
 });

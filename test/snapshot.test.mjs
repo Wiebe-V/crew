@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { missedOnHead, normalisePr, pickPlaybook } from '../lib/snapshot.mjs';
+import { lineState, missedOnHead, normalisePr, pickPlaybook, sinceGood } from '../lib/snapshot.mjs';
 
 const issue = (number, kind) => ({ number, kind });
 
@@ -27,6 +27,34 @@ test('a head without an after-merge status in a branch that never had one missed
 
 test('a head that has a status by the time the history is read missed nothing', () => {
   assert.deepEqual(missedOnHead([c('a', true), c('b', true)]), { sha: 'a'.repeat(40), missed: false });
+});
+
+// A commit of the history as `afterMergeHistory` reads it.
+const h = (sha, result, note = null) => ({ sha: sha.repeat(40), marked: result != null, result, note, headline: `commit ${sha}` });
+
+test('the branch is broken while the newest verdict on the code is broken, whatever runs above it', () => {
+  assert.deepEqual(lineState([h('a', 'broken', 'tests fail'), h('b', 'success')]), { state: 'broken', sha: 'a'.repeat(40), note: 'tests fail' });
+  // A fix merged on top: its steps are queued, running, could not run, or were never queued. None of that is a verdict.
+  for (const head of ['queued', 'running', 'blocked', 'other', null]) {
+    assert.deepEqual(lineState([h('c', head), h('a', 'broken', 'tests fail'), h('b', 'success')]).state, 'broken', String(head));
+  }
+  assert.deepEqual(lineState([h('c', 'success'), h('a', 'broken')]), { state: 'ok', sha: 'c'.repeat(40), note: null });
+  assert.equal(lineState([h('c', 'blocked'), h('a', null)]), null);
+  assert.equal(lineState([]), null);
+});
+
+test('the merges since the last good commit are listed from the broken one back', () => {
+  const history = [h('d', 'queued'), h('c', 'broken'), h('b', null), h('a', 'success'), h('z', 'broken')];
+  assert.deepEqual(sinceGood(history, 'c'.repeat(40)), {
+    commits: [
+      { sha: 'c'.repeat(40), headline: 'commit c' },
+      { sha: 'b'.repeat(40), headline: 'commit b' },
+    ],
+    good: 'a'.repeat(40),
+  });
+  // Not within the history read, or no good commit in it.
+  assert.deepEqual(sinceGood(history, 'f'.repeat(40)), { commits: [], good: null });
+  assert.deepEqual(sinceGood([h('c', 'broken')], 'c'.repeat(40)), { commits: [{ sha: 'c'.repeat(40), headline: 'commit c' }], good: null });
 });
 
 const rawPr = (over = {}) => ({ number: 30, title: 'pr', url: 'u', headRefName: 't/12-three-things', headRefOid: 'abc', isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', comments: [], statusCheckRollup: [], closingIssuesReferences: [], body: '', ...over });
