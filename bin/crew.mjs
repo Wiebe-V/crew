@@ -94,6 +94,16 @@ function load(flags) {
 /** The commit at the head of the default branch now. */
 const headOf = (ctx, cfg) => ghJson(['api', `repos/${ctx.slug}/git/ref/heads/${cfg.baseBranch}`]).object.sha;
 
+/**
+ * The commit after-merge steps are for: --sha, made full so it lands on the right commit and matches this machine's
+ * record. Without --sha, the head of the default branch.
+ */
+function afterMergeCommit(ctx, cfg, flags, required = false) {
+  if (flags.sha === undefined && !required) return headOf(ctx, cfg);
+  if (typeof flags.sha !== 'string' || !/^[0-9a-f]{7,40}$/i.test(flags.sha)) throw new CrewError('Pass --sha <the commit the steps are for>.');
+  return gh(['api', `repos/${ctx.slug}/commits/${flags.sha}`, '--jq', '.sha']).trim();
+}
+
 /** The playbook's "After a merge" steps, read without fetching the whole board. */
 function readAfterMergeSteps(ctx) {
   const book = ghJson(['issue', 'list', ...ctx.R, '--state', 'open', '--label', 'playbook', '--json', 'body'])[0] ?? null;
@@ -254,7 +264,7 @@ const commands = {
     if (role === 'after-merge') {
       const steps = afterMergeSteps(snap.playbook);
       if (!steps) throw new CrewError('The playbook has no "After a merge" section with steps in it, so there is nothing to run.');
-      return print(afterMergeBrief(ctx, cfg, snap, headOf(ctx, cfg), steps));
+      return print(afterMergeBrief(ctx, cfg, snap, afterMergeCommit(ctx, cfg, flags), steps));
     }
     if (role === 'inbox') {
       const open = snap.issues.filter((i) => i.labels.includes('needs-owner'));
@@ -270,7 +280,7 @@ const commands = {
     const { pr, task } = findPr(snap, n);
     if (role === 'reviewer') return print(reviewerBrief(ctx, cfg, snap, pr, task));
     if (role === 'rework') return print(reworkBrief(ctx, cfg, snap, pr, task, typeof flags.reason === 'string' ? flags.reason : 'review'));
-    throw new CrewError('Usage: crew brief worker <issue> | reviewer <pr> | rework <pr> [--reason review|conflict|checks] | inbox | after-merge');
+    throw new CrewError('Usage: crew brief worker <issue> | reviewer <pr> | rework <pr> [--reason review|conflict|checks] | inbox | after-merge [--sha S]');
   },
 
   /**
@@ -546,12 +556,12 @@ const commands = {
   /**
    * The playbook's after-merge steps, tracked as the `crew/after-merge` status on a commit of the default branch.
    *   queue                                  steps are due for the head (to run them again)
-   *   start --ref <task id> [--thread <id>]  an agent is on the head's steps
+   *   start --ref <task id> [--sha <commit>] [--thread <id>]  an agent is on that commit's steps (default: the head)
    *   done --sha <commit> --result ok|failed [--note "..."]
    */
   'after-merge'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
-    const usage = 'Usage: crew after-merge queue | start --ref <task id> [--thread <id>] | done --sha <commit> --result ok|failed [--note "..."]';
+    const usage = 'Usage: crew after-merge queue | start --ref <task id> [--sha <commit>] [--thread <id>] | done --sha <commit> --result ok|failed [--note "..."]';
     const sub = pos[0];
     if (sub === 'queue') {
       if (!readAfterMergeSteps(ctx)) throw new CrewError('The playbook has no "After a merge" section with steps in it, so there is nothing to queue.');
@@ -561,17 +571,16 @@ const commands = {
     }
     if (sub === 'start') {
       if (typeof flags.ref !== 'string') throw new CrewError('Pass --ref <the task id of the agent you started>.');
-      const sha = headOf(ctx, cfg);
+      // The engine passes the action's commit: a merge between the brief and this call must not move the mark.
+      const sha = afterMergeCommit(ctx, cfg, flags);
       setAfterMerge(ctx, sha, 'pending', AFTER_MERGE_RUNNING);
       // A T3 Code task id does not fit in a status description, and means nothing on another machine.
       writeState(ctx.slug, { afterMerge: { sha, ref: flags.ref, thread: typeof flags.thread === 'string' ? flags.thread : null, at: now() } });
       return print({ afterMerge: AFTER_MERGE_RUNNING, commit: sha, ref: flags.ref });
     }
     if (sub === 'done') {
-      if (typeof flags.sha !== 'string' || !/^[0-9a-f]{7,40}$/i.test(flags.sha)) throw new CrewError('Pass --sha <the commit the steps ran for>.');
       if (!['ok', 'failed'].includes(flags.result)) throw new CrewError('Pass --result ok or --result failed.');
-      // The full commit, so a short one still lands on the right commit and matches this machine's record.
-      const sha = gh(['api', `repos/${ctx.slug}/commits/${flags.sha}`, '--jq', '.sha']).trim();
+      const sha = afterMergeCommit(ctx, cfg, flags, true);
       const ok = flags.result === 'ok';
       const note = typeof flags.note === 'string' && flags.note.trim() ? flags.note : ok ? 'The after-merge steps succeeded' : 'An after-merge step failed';
       setAfterMerge(ctx, sha, ok ? 'success' : 'failure', note);
@@ -836,12 +845,12 @@ Manager
   block <issue> --reason "..."
 
 Engine
-  brief worker <issue> | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge
+  brief worker <issue> | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S]
   claim <issue> [--ref R --thread T] [--rework --reason R]
   release <issue> --reason "..." [--block]
   review-start <pr> --ref R [--thread T]      review-clear <pr>
   merge <pr>                                  queues the after-merge steps, if the playbook has any
-  after-merge start --ref R [--thread T]      record that an agent runs the after-merge steps of the base branch head
+  after-merge start --ref R [--sha S] [--thread T]   record that an agent runs the after-merge steps of S (default: the head)
   flag <issue|playbook> --note "..."          leave a note for the manager      unflag <issue...>
   asked <question...> [--thread T]
   engine [--thread T --schedule S --project P]

@@ -58,9 +58,9 @@ A reviewer is always a new agent. Never send a review to the worker that wrote t
 
 You never run these steps yourself: a deploy or a build can take longer than a tick, and its result must be recorded. An agent of their own runs them.
 
-1. `crew brief after-merge`
+1. `crew brief after-merge --sha <sha>`
 2. `delegate_task({ task: <that text>, title: "after merge <first 7 characters of sha>", role: "general", isolation: "worktree", mode: "async", target })`, with `target` from `models.worker` as for a worker.
-3. `crew after-merge start --ref <taskId> --thread <childThreadId>`
+3. `crew after-merge start --sha <sha> --ref <taskId> --thread <childThreadId>`
 
 If step 2 fails, run `crew after-merge done --sha <sha> --result failed --note "could not start an agent: <error>"` and `crew flag playbook --note "<the same, in a sentence>"`.
 

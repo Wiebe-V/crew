@@ -38,9 +38,12 @@ test('the engine role no longer runs playbook steps inside a tick, and hands the
   const engine = readFileSync(`${KIT}/roles/engine.md`, 'utf8');
   assert.doesNotMatch(engine, /playbook\.afterMerge/);
   assert.match(engine, /^### `after-merge`/m);
-  assert.match(engine, /crew after-merge start --ref <taskId>/);
+  assert.match(engine, /crew brief after-merge --sha <sha>/);
+  assert.match(engine, /crew after-merge start --sha <sha> --ref <taskId>/);
   assert.match(engine, /crew after-merge done --sha <sha> --result failed --note "the agent stopped"/);
   const role = readFileSync(`${KIT}/roles/after-merge.md`, 'utf8');
   assert.match(role, /crew after-merge done/);
   assert.match(role, /crew flag playbook --note/);
+  // A step the playbook directs into another folder is done there; only working in other folders is ruled out.
+  assert.match(role, /When a step itself names another folder/);
 });

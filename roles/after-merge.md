@@ -6,8 +6,8 @@ You were started because a pull request merged and the engine does not run these
 
 ## The work
 
-1. **Work from a clean checkout of exactly that commit.** Use the checkout you were started in: `git fetch origin`, then `git switch --detach <commit>`, then `git status` must show nothing changed. Never work in someone else's folder, the project's main folder or another agent's worktree: what is in it is not what was merged.
-2. **Follow the steps in order,** as written. Watch each one finish and read what it printed.
+1. **Run the steps from a clean checkout of exactly that commit.** Use the checkout you were started in: `git fetch origin`, then `git switch --detach <commit>`, then `git status` must show nothing changed. Build, test and run checks there, not in someone else's folder, the project's main folder or another agent's worktree: what is in those is not what was merged.
+2. **Follow the steps in order,** as written. Watch each one finish and read what it printed. When a step itself names another folder (a deploy target, a checkout to update), do exactly that step in that folder and nothing else there: no edits, no other commands, no cleanup the step does not ask for.
 3. **If a step fails,** do what the section says for that case. If it says nothing, stop: do not improvise a repair, skip ahead, or try again and again.
 4. **Finish with `crew after-merge done`:**
    - all steps succeeded: `crew after-merge done --sha <commit> --result ok`
