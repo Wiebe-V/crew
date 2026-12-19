@@ -109,7 +109,9 @@ With several projects on one machine, `crew overview`, run from anywhere, shows 
 
 To see it without a chat, give the machine a GitHub Project: `crew project create --title "My crew"` in one project folder, `crew project link` in the others. Every task and question of every project then sits on that one board, in a `Status` column: `Draft`, `Ready`, `In progress`, `In review`, `Blocked`, `Waiting on you`, `Done`.
 
-The board is a mirror. Labels stay the truth, and each engine tick (at most every two minutes) writes its project's states into the board: it adds what is missing and sets `Status` where it differs, and never removes an item or touches another field. If the board cannot be reached, the tick goes on as before and its notes say so. Which project is the board belongs to the machine (`machine.project` in `defaults.json`), so a public repository never names it. `crew project` prints its address; `crew project off` keeps one project out of it. The `gh` login needs the `project` scope.
+The board is a mirror. Labels stay the truth, and each engine tick (at most every two minutes) writes its project's states into the board: it adds what is missing and sets `Status` where it differs, and never removes an item or touches another field.
+
+It is also where you say what comes first: drag a card up and that task starts sooner. Each sync saves the order of the project's open tasks on the machine, and ready tasks start by `priority`, then by their place on the board, then by number; a task the board does not show yet comes after those it does. `crew project move <issue> --top` (or `--before <issue>`, `--after <issue>`) moves a card from the command line. Without a board, or when the last sync failed, tasks start by number. If the board cannot be reached, the tick goes on as before and its notes say so. Which project is the board belongs to the machine (`machine.project` in `defaults.json`), so a public repository never names it. `crew project` prints its address; `crew project off` keeps one project out of it. The `gh` login needs the `project` scope.
 
 ## Quick start
 

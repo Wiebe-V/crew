@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, fixMainKey, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
-import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, questionWaitsFor, requiredChecksState, reviewHolder, waitsForWork } from '../lib/plan.mjs';
+import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, questionWaitsFor, requiredChecksState, reviewHolder, startOrder, waitsForWork } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, sinceGood, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { writeClaim } from '../lib/claim.mjs';
@@ -15,12 +15,12 @@ import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, engineThreadTitle, i
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, listStates, machineDefaults, machineLoad, machinePlaybookPath, machineProject, setMachineProject, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
-import { STATUSES, createBoard, ids, linkRepo, missingOptions, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
+import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -367,8 +367,8 @@ const commands = {
         const unmet = t.deps.filter((d) => snap.deps[d]?.state !== 'CLOSED');
         return { number: t.number, title: t.title, priority: t.priority, waitsFor: unmet };
       })
-      // What can start comes first, in the order the engine will take it.
-      .sort((a, b) => Math.sign(a.waitsFor.length) - Math.sign(b.waitsFor.length) || Number(b.priority) - Number(a.priority) || a.number - b.number);
+      // What can start comes first, in the order the engine will take it: priority, then the board's order.
+      .sort((a, b) => Math.sign(a.waitsFor.length) - Math.sign(b.waitsFor.length) || startOrder(snap.order)(a, b));
     const reviewWord = (pr) => ({ SUCCESS: 'approved', FAILURE: `sent back (round ${pr.verdicts.length})`, PENDING: 'being reviewed' })[pr?.review?.state] ?? 'waiting for a reviewer';
     // A job's newest report, as the planner judges it: a verdict on it, a reviewer on it, or neither yet.
     const jobWord = (t) => {
@@ -1200,6 +1200,8 @@ const commands = {
    *   crew project create --title T [--default]   a new private project, linked to this repository
    *   crew project link             link this repository to it
    *   crew project off | on         keep this repository off the board on this machine, or bring it back
+   *   crew project move <issue> --top | --before <issue> | --after <issue>
+   *                                 move a task's card: ready tasks start in the board's order
    */
   project({ pos, flags }) {
     const sub = pos[0] ?? 'show';
@@ -1241,14 +1243,28 @@ const commands = {
       const at = now();
       try {
         const result = syncRepo(ref(), ctx.slug);
-        if (!given) writeState(ctx.slug, { projectSync: { at, ok: true } });
+        // The order is the machine's project's: one read with --project, for trying things, is not saved.
+        if (!given) writeState(ctx.slug, { projectSync: { at, ok: true, order: result.order } });
         return print({ synced: true, ...result });
       } catch (e) {
         if (!given && e instanceof CrewError) writeState(ctx.slug, { projectSync: { at, ok: false, error: reasonOf(e) } });
         throw e;
       }
     }
-    if (sub !== 'show') throw new CrewError('Usage: crew project [sync | create --title "..." [--default] | link | off | on] [--project <owner>/<number>]');
+    if (sub === 'move') {
+      const usage = 'Usage: crew project move <issue> --top | --before <issue> | --after <issue>';
+      if (!pos[1]) throw new CrewError(usage);
+      const issue = number(pos[1], 'the issue to move');
+      const picked = ['top', 'before', 'after'].filter((k) => flags[k] !== undefined);
+      if (picked.length !== 1) throw new CrewError(`${usage}: give exactly one of them.`);
+      const [how] = picked;
+      const where = how === 'top' ? { top: true } : { [how]: number(flags[how] === true ? '' : flags[how], `the issue to put #${issue} ${how} after --${how}`) };
+      return print({
+        ...moveCard(ref(), ctx.slug, issue, where),
+        note: '`crew next` starts ready tasks in this order from its next sync of the board (at most two minutes); `crew project sync` makes that now.',
+      });
+    }
+    if (sub !== 'show') throw new CrewError('Usage: crew project [sync | create --title "..." [--default] | link | off | on | move <issue> --top|--before <issue>|--after <issue>] [--project <owner>/<number>]');
     const project = readProject(ref());
     print({
       project: `${project.owner}/${project.number}`,
@@ -1669,6 +1685,8 @@ Manager
   project [sync | link | off | on] [--project owner/number]
                                          the GitHub Project showing every crew project of this machine
   project create --title T [--default]   a new private one, linked to this repository
+  project move <issue> --top | --before <issue> | --after <issue>
+                                         move a task's card; ready tasks start in the board's order
   answer <question> --body-file F | --text "..."
   counter [set <name> <number>]          the numbers handed out to tasks that carry Takes:
   block <issue> --reason "..." [--also 13,14]
