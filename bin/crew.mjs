@@ -64,8 +64,8 @@ function newestByKey(ctx) {
   const rows = ghJson(['api', `repos/${ctx.slug}/issues?state=all&sort=created&direction=desc&per_page=50`]) ?? [];
   const own = (r) => !r.pull_request && (r.labels ?? []).some((l) => ['task', 'needs-owner', 'decision'].includes(typeof l === 'string' ? l : l.name));
   return new Map(rows.filter(own).map((r) => [keyOf(r.body ?? ''), r.number]).filter(([key]) => key));
-
 }
+
 const labelNames = (issue) => issue.labels.map((l) => l.name);
 const editLabels = (ctx, n, { add = [], remove = [] }) => {
   const args = ['issue', 'edit', String(n), ...ctx.R];
