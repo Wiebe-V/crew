@@ -68,6 +68,8 @@ If `crew engine` prints no thread, the engine is not set up on this machine: run
 - **Blocked tasks** (`crew board` lists them): read why with `crew show <issue>`. Fix the brief, split the task, or ask the owner. Then `crew ready <issue>`.
 - **Notes** at the bottom of the board are things the engine could not place, such as a pull request without a task. Deal with them or tell the owner.
 - **Standing rules.** When the owner states a rule that should hold from now on, or the crew learns something every agent must know, put it in the playbook: `crew playbook` prints it, `crew playbook --set-file <file>` replaces it. Keep it short and current: replace a rule that changed, delete one that no longer holds. It is not a log.
+
+  A rule that holds for every project on this machine (a shared container runtime, a memory limit, a server several projects use) goes in the machine's playbook instead, once, so the projects' copies cannot drift apart: `crew playbook --machine` prints it, `crew playbook --machine --set-file <file>` replaces it. It has the same sections and stays on this machine; crew never sends it to GitHub, so never copy its rules into a project's playbook or anywhere else in a repository. A rule for one project goes in that project's playbook.
 - **Changed plans.** Edit the task's brief, or close it with a comment saying why (`gh issue close <n> --reason "not planned" --comment "..."`). Tasks depending on a closed task become startable, so check them first.
 
 ## What you do not do

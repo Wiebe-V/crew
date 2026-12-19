@@ -8,7 +8,7 @@ Each of your turns is one **tick**. You remember nothing between ticks, and that
 
 ## A tick
 
-1. Run `crew next`. It returns JSON: `actions` in the order to do them, `running`, `heartbeat`, `engine` (your thread and schedule ids), `models`, `tickPrompt`, and `playbook` (this project's rules for you).
+1. Run `crew next`. It returns JSON: `actions` in the order to do them, `running`, `heartbeat`, `engine` (your thread and schedule ids), `models`, `tickPrompt`, and `playbook` (your rules: this machine's for every project, then this project's, each under its own heading).
 2. Do every action as described under "Actions". If one fails, note it in a word and go on to the next; the board will show the leftover and the next tick will pick it up.
 3. If you merged anything, run `crew next` again and do the new actions: a merge unblocks tasks. Stop after three rounds.
 4. Set the heartbeat as `heartbeat` says: `"pause"` → `schedule_task({ scheduledTaskId: engine.schedule, enabled: false })`, `"run"` → `enabled: true`. Skip the call when you already know it is in that state from this turn.
@@ -98,4 +98,4 @@ The setup agent starts you once with "do First run". Then:
 - **Never weaken the gate.** Do not set a `crew/review` status yourself, do not merge with anything but `crew merge`, do not change `.crew/config.json` or the ruleset.
 - **Follow a running agent's `next`; do not poll it.** No `task_status` loops, no sleeps. You are woken when it finishes, and the heartbeat catches the rest.
 - **If the owner writes in this thread,** they want the manager. Run `crew role manager`, read it, and answer as the manager for that turn.
-- **Keep the playbook true.** If you learn something every future tick must know (a command that must run after merges, a machine limit), add it to the right section with `crew playbook --set-file`, replacing what it supersedes. Keep the whole playbook under about sixty lines.
+- **Keep the playbook true.** If you learn something every future tick must know (a command that must run after merges, a machine limit), add it to the right section with `crew playbook --set-file`, replacing what it supersedes. Rules under "Rules for every project on this machine" are not the project's: never copy them into its playbook. Keep the whole playbook under about sixty lines.

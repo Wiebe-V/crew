@@ -4,17 +4,17 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
-import { LABELS, REVIEW_CONTEXT, briefProblems, marker, parseFields, sections, setDependsOn, stripMarkers, trusted } from '../lib/model.mjs';
+import { LABELS, REVIEW_CONTEXT, briefProblems, marker, mergeRules, parseFields, sections, setDependsOn, stripMarkers, trusted } from '../lib/model.mjs';
 import { plan, requiredChecksState } from '../lib/plan.mjs';
 import { comment, currentBranch, fetchSnapshot, issueComments, loadConfig, repoContext, setState } from '../lib/snapshot.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, machineDefaults, privateTermsPath, readState as readProjectState, writeState } from '../lib/state.mjs';
+import { HOME, machineDefaults, machinePlaybookPath, privateTermsPath, readMachinePlaybook, readState as readProjectState, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { bodyFor, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, protect } from '../lib/setup.mjs';
 
-const BOOLEAN = new Set(['dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -116,7 +116,8 @@ const commands = {
       heartbeatMinutes: cfg.heartbeatMinutes,
       engine: engineState(ctx),
       tickPrompt: TICK_PROMPT,
-      playbook: { engine: book.engine || null, afterMerge: book['after a merge'] || null },
+      // The machine's "Engine" rules come with the project's; its text stays on this machine, printed here only.
+      playbook: { engine: mergeRules(sections(readMachinePlaybook()), book, ['engine']) || null, afterMerge: book['after a merge'] || null },
       configMissing: cfg.missing ? 'No .crew/config.json on the default branch: run `crew init`.' : undefined,
     });
   },
@@ -255,7 +256,21 @@ const commands = {
     throw new CrewError('Usage: crew brief worker <issue> | reviewer <pr> | rework <pr> [--reason review|conflict|checks] | inbox');
   },
 
+  /**
+   * The project's playbook (an issue), or with --machine the one for every project on this machine (a local file).
+   * The machine's is handled before anything talks to GitHub: it describes a private setup and is never sent there.
+   */
   playbook({ flags }) {
+    if (flags.machine) {
+      const path = machinePlaybookPath().replace(/\\/g, '/');
+      if (typeof flags['set-file'] === 'string') {
+        writeMachinePlaybook(readText(flags, 'set-file'));
+        return print({ machinePlaybook: path, updated: true, sections: Object.keys(sections(readMachinePlaybook())) });
+      }
+      const text = readMachinePlaybook();
+      if (!text) throw new CrewError(`This machine has no playbook yet (${path}). Write one with \`crew playbook --machine --set-file <file>\`, using the same "## " sections as a project's playbook.`);
+      return print(text.trimEnd());
+    }
     const { ctx } = load(flags);
     const book = ensurePlaybook(ctx);
     if (typeof flags['set-file'] === 'string') {
@@ -706,6 +721,7 @@ const commands = {
       home: HOME,
       defaults: machineDefaults(),
       privateTerms: privateTerms().length,
+      machinePlaybook: existsSync(machinePlaybookPath()) ? machinePlaybookPath().replace(/\\/g, '/') : null,
       documentation: HOMEPAGE || null,
     });
   },
@@ -746,6 +762,7 @@ Read the board
   next                                   what the engine should do now (JSON)
   show <issue>                           a task or question with its dependencies and answers
   playbook [--set-file <file>]           the project's standing rules
+  playbook --machine [--set-file <file>] the rules for every project on this machine (never sent to GitHub)
 
 Manager
   task --title T --body-file F [--ready] [--priority] [--depends 1,2]

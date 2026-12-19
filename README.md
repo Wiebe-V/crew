@@ -165,7 +165,7 @@ A task starts only when everything it depends on is closed, questions for you in
 | `branchPrefix` | `t/` | Branches are `t/<issue>-<slug>` |
 | `models` | this machine's defaults | `{ provider, model, effort }` for `engine`, `worker`, `reviewer` |
 
-What belongs to your machine and not to a repository lives in `~/.crew`: your usual models (`defaults.json`), where each project's engine thread is, and your private terms. `crew where` shows it.
+What belongs to your machine and not to a repository lives in `~/.crew`: your usual models (`defaults.json`), where each project's engine thread is, your private terms, and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
 
 Each project also has a **playbook**, an issue holding its standing rules in sections per role. Agents get the sections that concern them in their brief. It is short on purpose and it is not a log.
 
