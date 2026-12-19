@@ -289,6 +289,48 @@ test('steps queued on a new head wait while those of an earlier commit still run
   assert.deepEqual(stale.actions, [{ do: 'check', role: 'after-merge', sha: 'b'.repeat(40), ref: 'A1', ageMinutes: 200 }]);
 });
 
+// A head without any status, as lib/snapshot.mjs reads it: `missed` when an earlier commit of the branch has one.
+const bare = (missed) => am(null, { at: null, missed });
+
+test('a head without the status, after an earlier commit with it, gets its after-merge steps as if queued', () => {
+  const p = plan(snap({ afterMerge: bare(true) }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'after-merge', sha: HEAD }]);
+  assert.equal(p.heartbeat, 'run');
+  assert.match(p.notes.join(' '), /aaaaaaa has no crew\/after-merge status while an earlier commit has one/);
+});
+
+test('a head without the status in a project whose steps never ran plans nothing', () => {
+  for (const afterMerge of [bare(false), am(null, { at: null })]) {
+    const p = plan(snap({ afterMerge }), cfg());
+    assert.deepEqual(p.actions, [], JSON.stringify(afterMerge));
+    assert.equal(p.heartbeat, 'pause');
+  }
+});
+
+test('a head with success, failure or running behaves as before, whatever came earlier', () => {
+  for (const state of ['success', 'failure']) {
+    const p = plan(snap({ afterMerge: am(state, { missed: true }) }), cfg());
+    assert.deepEqual(p.actions, [], state);
+  }
+  const running = plan(snap({ afterMerge: am('running', { at: ago(30), missed: true }) }), cfg());
+  assert.deepEqual(running.actions, []);
+  assert.equal(running.running.afterMerge, 1);
+});
+
+test('missed steps on the head wait while those of an earlier commit still run, and hold while paused', () => {
+  const earlier = { sha: 'b'.repeat(40), at: ago(10), ref: 'A1' };
+  const p = plan(snap({ afterMerge: { ...bare(true), earlier } }), cfg());
+  assert.deepEqual(p.actions, []);
+  assert.match(p.notes.join(' '), /wait for those on bbbbbbb to finish/);
+  const paused = plan(snap({ afterMerge: bare(true), machine: { paused: { at: ago(5) } } }), cfg());
+  assert.deepEqual(paused.actions, []);
+});
+
+test('missed steps take a slot under the limit on agents like queued ones', () => {
+  const p = plan(snap({ issues: [task(1, 'ready')], afterMerge: bare(true) }), cfg({ maxAgents: 1 }));
+  assert.deepEqual(kinds(p), ['after-merge:']);
+});
+
 // ---- a limit on agents in total -----------------------------------------------------------------------------------
 
 // Two workers and one reviewer at work; task 4 is ready, pull request 13 waits for a reviewer, after-merge steps are due.

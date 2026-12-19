@@ -191,6 +191,8 @@ Each project also has a **playbook**, an issue holding its standing rules in sec
 
 Its **After a merge** section holds what must happen once a change has landed: a deploy, a check that the default branch still builds, a cleanup. When it has steps, `crew merge` marks the merge commit with a `crew/after-merge` status, `queued`. The engine then starts an agent of its own for the steps, one at a time, and that agent records the result on the same commit as `success` or `failure`, so GitHub shows next to each commit whether its steps ran. A failure is flagged for the manager and is not retried by itself; `crew after-merge queue` runs the steps again for the newest commit.
 
+Steps are never skipped without a trace. If GitHub has not reported the merge commit yet, `crew merge` asks again for a few seconds and then queues the steps on the head of the default branch; if it cannot queue them at all, its output says `afterMerge: "not queued: <why>"` (`null` means the playbook has no steps). And when the head of the default branch has no `crew/after-merge` status while an earlier commit has one, as after a merge made without `crew merge`, the engine runs the head's steps as if they had been queued. So that this does not deploy what was already there when crew was set up, `crew protect` marks the head with a passing `baseline` status when the playbook has steps; `crew after-merge baseline` does the same when they are added later.
+
 `crew help` lists every command. Agents use them; you rarely will.
 
 ### Recurring chores
