@@ -1,0 +1,157 @@
+// `crew overview`: the text is built from collected data by pure functions, so every case here is made up. Project
+// records live on the machine; CREW_HOME points at a throwaway folder before crew's modules are loaded, so the real
+// one stays out of the tests.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+
+const home = mkdtempSync(join(tmpdir(), 'crew-overview-'));
+process.env.CREW_HOME = home;
+after(() => rmSync(home, { recursive: true, force: true }));
+
+const { DEFAULT_CONFIG } = await import('../lib/model.mjs');
+const { plan } = await import('../lib/plan.mjs');
+const { overviewText, projectRow, unreadableRow } = await import('../lib/overview.mjs');
+const { readRecords, readState, writeState } = await import('../lib/state.mjs');
+const { mainCheckout, rememberFolder } = await import('../lib/snapshot.mjs');
+
+const NOW = '2026-01-01T12:00:00.000Z';
+const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
+const cfg = (over = {}) => ({ ...DEFAULT_CONFIG, ...over });
+
+const task = (number, state) => ({ number, title: `task ${number}`, kind: 'task', state, labels: ['task', state], deps: [], area: [], priority: false, updatedAt: ago(5) });
+const question = (number, title) => ({ number, title, kind: 'question', state: null, labels: ['needs-owner'], deps: [], area: [] });
+
+/** A board as lib/snapshot.mjs reads it, run through the real planner, made into a row. */
+function row({ repo = 'someone/app', issues = [], runs = {}, config = {}, machine = {}, record = {}, needsALook = 0 } = {}) {
+  const deps = Object.fromEntries(issues.map((i) => [i.number, { state: 'OPEN' }]));
+  const snap = { repo, now: NOW, issues, prs: [], deps, runs, releases: {}, playbook: null, afterMerge: null, machine: { limits: null, paused: null, starts: [], maxAgents: null, others: [], ...machine } };
+  const c = cfg(config);
+  return projectRow({ record: { repo, running: { agents: 0, at: ago(10) }, ...record }, cfg: c, snap, p: plan(snap, c), needsALook });
+}
+
+const text = (projects, machine = { maxAgents: null, running: 0, stale: [] }) => overviewText({ machine, projects, now: NOW });
+
+test('a machine with no limit says so, with the agents running across its projects', () => {
+  const out = text([row()], { maxAgents: null, running: 3, stale: [] });
+  assert.match(out, /^This machine · 2026-01-01 12:00 UTC\n {2}No limit on agents across projects\. 3 agents running across its projects\./);
+});
+
+test('a machine at its limit says no project starts a new agent', () => {
+  const out = text([row()], { maxAgents: 4, running: 4, stale: [] });
+  assert.match(out, /Limit across projects: 4 agents\. 4 agents running across its projects: at the limit, so no project starts a new agent until one finishes\./);
+  assert.match(text([row()], { maxAgents: 4, running: 1, stale: [] }), /1 agent running across its projects, room for 3 more\./);
+});
+
+test('a count too old to be believed is listed as not counted', () => {
+  const out = text([row()], { maxAgents: 4, running: 0, stale: [{ repo: 'someone/dead', agents: 2, at: '2026-01-01T06:00:00.000Z' }] });
+  assert.match(out, /Not counted: someone\/dead last counted 2 agents at 2026-01-01 06:00 UTC; its engine is not ticking\./);
+});
+
+test('a project shows its limits in force, what runs by kind, its last tick and its tasks', () => {
+  const r = row({
+    issues: [task(1, 'in-progress'), task(2, 'ready'), task(3, 'ready'), task(4, 'blocked'), task(5, 'in-review')],
+    runs: { 1: [{ role: 'worker', at: ago(5) }] },
+  });
+  assert.deepEqual(r.running, { workers: 1, reviewers: 0, afterMerge: 0, agents: 1 });
+  assert.deepEqual(r.tasks, { ready: 2, readyWaiting: 0, blocked: 1, inReview: 1 });
+  const out = text([r]);
+  assert.match(out, /\n\nsomeone\/app\n {2}Limits: workers 3, reviewers 2, agents in total none, tasks started per 24 hours none\n/);
+  assert.match(out, / {2}Running: workers 1\/3, reviewers 0\/2, after-merge 0; 1 agents in total\n/);
+  assert.match(out, / {2}Engine last ticked 2026-01-01 11:50 UTC, 10 minutes ago\n/);
+  assert.match(out, / {2}Tasks: 2 ready, 1 blocked, 1 in review\n/);
+  assert.match(out, / {2}Nothing waits on the owner\./);
+  assert.doesNotMatch(out, /PAUSED|set on this machine|Needs a look/);
+});
+
+test('a ready task that waits for an open issue is counted as waiting', () => {
+  const waiting = { ...task(2, 'ready'), deps: [9] };
+  const r = row({ issues: [task(9, 'draft'), waiting] });
+  assert.equal(r.tasks.readyWaiting, 1);
+  assert.match(text([r]), /Tasks: 1 ready \(1 waiting for something\)/);
+});
+
+test('a paused project says since when and why', () => {
+  const r = row({ machine: { paused: { at: '2026-01-01T09:30:00.000Z', reason: 'machine is busy' } } });
+  assert.match(text([r]), /\n {2}PAUSED on this machine since 2026-01-01 09:30 UTC: machine is busy\. No agent is started; approved work still merges\.\n/);
+});
+
+test('a limit tightened on this machine shows the project\'s own beside it; one from the project does not', () => {
+  const r = row({ config: { maxAgents: 4 }, machine: { limits: { workers: 1, agents: 2 } } });
+  assert.deepEqual(r.limits.maxWorkers, { value: 1, project: 3, tightenedHere: true });
+  assert.deepEqual(r.limits.maxReviewers, { value: 2, project: 2, tightenedHere: false });
+  assert.match(
+    text([r]),
+    /Limits: workers 1 \(set on this machine; the project's own: 3\), reviewers 2, agents in total 2 \(set on this machine; the project's own: 4\), tasks started per 24 hours none/,
+  );
+  // A machine limit on what the project leaves unlimited.
+  const open = row({ machine: { limits: { startsPerDay: 5 } } });
+  assert.match(text([open]), /tasks started per 24 hours 5 \(set on this machine; the project's own: none\)/);
+});
+
+test('a project at its daily cap says when the next task may start', () => {
+  const r = row({ config: { maxStartsPerDay: 1 }, machine: { starts: [ago(60)] } });
+  assert.match(text([r]), /At its daily cap: 1 task started in the last 24 hours\. The next may start at 2026-01-02 11:00 UTC\./);
+});
+
+test('a project with two questions lists both by title, and the notes for the manager', () => {
+  const r = row({ issues: [question(7, 'Which sender address should mails come from?'), question(8, 'May the old export go?')], needsALook: 2 });
+  const out = text([r]);
+  assert.match(out, / {2}Waiting on the owner \(2\)\n {4}#7 Which sender address should mails come from\?\n {4}#8 May the old export go\?\n/);
+  assert.match(out, / {2}Needs a look: 2 issues with notes for the manager/);
+});
+
+test('a project whose engine never ticked here says so', () => {
+  const r = row({ record: { running: undefined } });
+  assert.equal(r.lastTick, null);
+  assert.match(text([r]), /The engine has not ticked on this machine\./);
+});
+
+test('a project that could not be read is listed with the reason, and the others still are', () => {
+  const out = text([unreadableRow({ repo: 'someone/gone' }, 'Could not resolve to a Repository with the name \'someone/gone\'.'), row({ repo: 'someone/fine' })]);
+  assert.match(out, /\n\nsomeone\/gone\n {2}Could not be read: Could not resolve to a Repository with the name 'someone\/gone'\.\n\nsomeone\/fine\n {2}Limits:/);
+});
+
+test('a machine without any project record says how one comes to be', () => {
+  assert.match(text([]), /This machine has no record of any project yet\./);
+});
+
+// ---- the records behind it ---------------------------------------------------------------------------------------
+
+test('a broken record is listed as broken instead of stopping the listing', () => {
+  writeState('someone/whole', { thread: 'T1' });
+  mkdirSync(join(home, 'projects'), { recursive: true });
+  writeFileSync(join(home, 'projects', 'someone__torn.json'), '{"running": {"agen');
+  const records = readRecords();
+  assert.equal(records.find((r) => r.repo === 'someone/whole').thread, 'T1');
+  assert.match(records.find((r) => r.repo === 'someone/torn').broken, /not valid JSON/);
+  rmSync(join(home, 'projects', 'someone__torn.json'));
+});
+
+test('a command run in a worktree saves the project\'s main checkout, and leaves the rest of the record', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'crew-overview-repo-'));
+  try {
+    const main = join(dir, 'main project');
+    const git = (args, cwd = main) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    mkdirSync(main);
+    git(['init', '-q']);
+    git(['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'start']);
+    const tree = join(dir, 'a worktree');
+    git(['worktree', 'add', '-q', '--detach', tree]);
+    const expected = git(['rev-parse', '--show-toplevel']).trim();
+    assert.equal(mainCheckout(tree), expected);
+
+    writeState('someone/remembered', { thread: 'T9' });
+    assert.equal(rememberFolder({ slug: 'someone/remembered', root: tree, ownFolder: true }), expected);
+    assert.deepEqual(readState('someone/remembered'), { thread: 'T9', folder: expected });
+
+    // --repo names another repository than the folder's: the folder is not that project's.
+    rememberFolder({ slug: 'someone/elsewhere', root: tree, ownFolder: false });
+    assert.equal(readState('someone/elsewhere').folder, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
