@@ -653,8 +653,8 @@ const commands = {
     if (also.length) data.also = also;
     if (flags.rework) {
       // The commit the rework was asked for. While the pull request still points at it, the worker has not pushed.
-      const open = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,body,headRefOid,closingIssuesReferences']);
-      const pr = open.find((p) => closedInBody(p.body)[0] === n || (p.closingIssuesReferences ?? []).some((i) => i.number === n));
+      const open = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,closingIssuesReferences']);
+      const pr = open.find((p) => (p.closingIssuesReferences ?? []).some((i) => i.number === n));
       if (pr) data.sha = pr.headRefOid;
     }
     if (typeof flags.reason === 'string') data.reason = flags.reason;

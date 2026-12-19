@@ -22,6 +22,9 @@ test('reads every task a pull request description closes, in the order written',
   assert.deepEqual(closedInBody('fixes #4 and #5. Resolves: #6, and #7. Mentions #8. closes #4'), [4, 5, 6, 7]);
   assert.deepEqual(closedInBody('Closes acme/tools#3, see #2'), []);
   assert.deepEqual(closedInBody(undefined), []);
+  // Code and comments are quoted syntax, not intent: GitHub skips them, and so does crew.
+  assert.deepEqual(closedInBody('Quotes `Closes #1` and `` fixes #2 ``.\n```md\nCloses #3\n```\n~~~\nresolves #4\n~~~\n<!-- closes #5 -->\nCloses #6'), [6]);
+  assert.deepEqual(closedInBody('```\r\nCloses #3\r\n```\r\nCloses #7'), [7]);
 });
 
 test('reads a list of task numbers as --also takes it', () => {
