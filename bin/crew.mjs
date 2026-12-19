@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, afterMergeStatus, briefProblems, isOutside, marker, mergeRules, parseFields, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, afterMergeStatus, briefProblems, closedInBody, isOutside, marker, mergeRules, numberList, parseFields, readMarkers, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
@@ -50,6 +50,16 @@ function number(value, what) {
   const n = Number(String(value ?? '').replace(/^#/, ''));
   if (!Number.isInteger(n) || n <= 0) throw new CrewError(`Expected ${what}, got "${value ?? ''}".`);
   return n;
+}
+
+/**
+ * The tasks given with `--also 13,14`: done together with task `n`, in the same pull request. [] without the flag.
+ */
+function alsoOf(flags, n) {
+  if (flags.also === undefined) return [];
+  const list = typeof flags.also === 'string' ? numberList(flags.also) : null;
+  if (!list?.length) throw new CrewError(`--also takes the numbers of the other tasks, like --also 13,14; got "${flags.also === true ? '' : flags.also}".`);
+  return list.filter((m) => m !== n);
 }
 
 /** Text for an issue, comment or pull request: from a file, from stdin (`-`), or inline with --text. */
@@ -209,7 +219,9 @@ function findPr(snap, prNumber) {
   if (pr.fork) throw new CrewError(`Pull request #${prNumber} comes from a fork. crew does not review, run or merge code from outside the repository; a person has to look at it.`);
   const task = snap.issues.find((i) => i.number === pr.issue);
   if (!task) throw new CrewError(`Pull request #${prNumber} is not linked to an open task. Its description needs "Closes #<task>".`);
-  return { pr, task };
+  // The other open tasks it closes: it is reviewed against them, and merging it finishes them, as for its first.
+  const others = (pr.issues ?? []).filter((n) => n !== task.number).map((n) => snap.issues.find((i) => i.number === n)).filter(Boolean);
+  return { pr, task, others };
 }
 
 const commands = {
@@ -252,10 +264,14 @@ const commands = {
     }));
     const tasks = snap.issues.filter((i) => i.kind === 'task');
     const by = (state) => tasks.filter((t) => t.state === state);
-    const prOf = (t) => snap.prs.find((x) => x.issue === t.number);
+    // A pull request covers every open task it closes; the first that does is the one shown.
+    const prOf = (t) => snap.prs.find((x) => (x.issues ?? [x.issue]).includes(t.number));
+    // A task an open pull request covers counts as in review, even one still labelled ready.
+    const reviewing = (t) => t.state === 'in-review' || (['ready', 'draft'].includes(t.state) && prOf(t) && !prOf(t).fork);
     const questions = snap.issues.filter((i) => i.labels.includes('needs-owner'));
-    const startNow = new Set(p.actions.filter((a) => a.do === 'start').map((a) => a.issue));
+    const startNow = new Set(p.actions.filter((a) => a.do === 'start').flatMap((a) => [a.issue, ...(a.also ?? [])]));
     const ready = by('ready')
+      .filter((t) => !reviewing(t))
       .map((t) => {
         const unmet = t.deps.filter((d) => snap.deps[d]?.state !== 'CLOSED');
         return { number: t.number, title: t.title, priority: t.priority, waitsFor: unmet };
@@ -268,10 +284,10 @@ const commands = {
       public: ctx.public,
       at: snap.now,
       working: by('in-progress').map((t) => ({ number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null })),
-      inReview: by('in-review').map((t) => ({ number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null, review: reviewWord(prOf(t)) })),
+      inReview: tasks.filter(reviewing).map((t) => ({ number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null, review: reviewWord(prOf(t)) })),
       ready,
       blocked: by('blocked').map((t) => ({ number: t.number, title: t.title })),
-      drafts: by('draft').map((t) => ({ number: t.number, title: t.title })),
+      drafts: by('draft').filter((t) => !reviewing(t)).map((t) => ({ number: t.number, title: t.title })),
       needsALook: flagged,
       waitingOnOwner: questions.map((q) => ({ number: q.number, title: q.title, shown: q.labels.includes('asked') })),
       doneLast24h: done,
@@ -405,12 +421,20 @@ const commands = {
     if (role === 'worker') {
       const task = snap.issues.find((i) => i.number === n && i.kind === 'task');
       if (!task) throw new CrewError(`#${n} is not an open task.`);
-      return print(workerBrief(ctx, cfg, snap, task));
+      // The tasks it goes with: as given, else as it was claimed (`crew claim <issue> --also ...`).
+      const claimed = (snap.runs[n] ?? []).filter((r) => r.role === 'worker').pop()?.also ?? [];
+      const also = flags.also !== undefined ? alsoOf(flags, n) : claimed.filter((m) => m !== n);
+      const others = also.map((m) => {
+        const t = snap.issues.find((i) => i.number === m && i.kind === 'task');
+        if (!t) throw new CrewError(`#${m} is not an open task.`);
+        return t;
+      });
+      return print(workerBrief(ctx, cfg, snap, task, others));
     }
-    const { pr, task } = findPr(snap, n);
-    if (role === 'reviewer') return print(reviewerBrief(ctx, cfg, snap, pr, task));
-    if (role === 'rework') return print(reworkBrief(ctx, cfg, snap, pr, task, typeof flags.reason === 'string' ? flags.reason : 'review'));
-    throw new CrewError('Usage: crew brief worker <issue> | reviewer <pr> | rework <pr> [--reason review|conflict|checks] | inbox | after-merge [--sha S]');
+    const { pr, task, others } = findPr(snap, n);
+    if (role === 'reviewer') return print(reviewerBrief(ctx, cfg, snap, pr, task, others));
+    if (role === 'rework') return print(reworkBrief(ctx, cfg, snap, pr, task, typeof flags.reason === 'string' ? flags.reason : 'review', others));
+    throw new CrewError('Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason review|conflict|checks] | inbox | after-merge [--sha S]');
   },
 
   /**
@@ -610,23 +634,43 @@ const commands = {
     if (issue.state !== 'OPEN' || !labels.includes('task')) throw new CrewError(`#${n} is not an open task.`);
     const attach = typeof flags.ref === 'string';
     if (!attach && !flags.rework && labels.includes('in-progress')) throw new CrewError(`#${n} is already in progress. If its worker is gone, run \`crew release ${n}\` first.`);
+    // Tasks done together with this one (`also` on the start action). Their run markers stay on this one, the lead;
+    // the second call (with --ref) keeps the group the first recorded.
+    let also = alsoOf(flags, n);
+    const previous = readMarkers(issue.comments, 'run').pop();
+    if (attach && flags.also === undefined && !previous?.ref) also = previous?.also ?? [];
+    const followers = also.map((m) => ({ m, issue: viewIssue(ctx, m) }));
+    for (const { m, issue: f } of followers) {
+      const fl = labelNames(f);
+      if (f.state !== 'OPEN' || !fl.includes('task')) throw new CrewError(`#${m} is not an open task, so it cannot go with #${n}.`);
+      if (!attach && !flags.rework && fl.includes('in-progress')) throw new CrewError(`#${m} is already in progress, so it cannot go with #${n}. If its worker is gone, run \`crew release ${m}\` first.`);
+    }
     if (!labels.includes('in-progress')) setState(ctx, n, 'in-progress');
     const role = flags.rework ? 'rework' : 'worker';
     const data = { role, at: now() };
     if (attach) data.ref = flags.ref;
     if (typeof flags.thread === 'string') data.thread = flags.thread;
+    if (also.length) data.also = also;
     if (flags.rework) {
       // The commit the rework was asked for. While the pull request still points at it, the worker has not pushed.
-      const open = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,closingIssuesReferences']);
-      const pr = open.find((p) => (p.closingIssuesReferences ?? []).some((i) => i.number === n));
+      const open = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,body,headRefOid,closingIssuesReferences']);
+      const pr = open.find((p) => closedInBody(p.body)[0] === n || (p.closingIssuesReferences ?? []).some((i) => i.number === n));
       if (pr) data.sha = pr.headRefOid;
     }
     if (typeof flags.reason === 'string') data.reason = flags.reason;
     const words = attach ? (flags.rework ? 'A worker is reworking the pull request.' : 'A worker has started.') : 'Reserved for a worker.';
-    comment(ctx, 'issue', n, `${words} ${marker('run', data)}`);
+    const withWords = also.length ? ` Together with ${also.map((m) => `#${m}`).join(', ')}.` : '';
+    comment(ctx, 'issue', n, `${words}${withWords} ${marker('run', data)}`);
+    // A rework leaves the others in review: their pull request is open, and only its lead goes back to work.
+    if (!attach && !flags.rework) {
+      for (const { m, issue: f } of followers) {
+        if (!labelNames(f).includes('in-progress')) setState(ctx, m, 'in-progress');
+        comment(ctx, 'issue', m, `Reserved for a worker, together with #${n}: one worker does both in one pull request. Its progress is recorded on #${n}.`);
+      }
+    }
     // A task reserved for a new worker counts against the daily cap. Reworks and the second call (with --ref) do not.
     if (!attach && !flags.rework) recordStart(ctx.slug, data.at);
-    print({ claimed: n, role, ref: data.ref ?? null });
+    print({ claimed: n, ...(also.length ? { also } : {}), role, ref: data.ref ?? null });
   },
 
   /** Takes a task back from a worker that is gone. It returns to `ready`, or to `blocked` with --block. */
@@ -634,9 +678,13 @@ const commands = {
     const { ctx } = load(flags);
     const n = number(pos[0], 'an issue number');
     const reason = typeof flags.reason === 'string' ? flags.reason : 'No reason given.';
-    setState(ctx, n, flags.block ? 'blocked' : 'ready');
-    comment(ctx, 'issue', n, `${flags.block ? 'Blocked' : 'Released'}: ${reason} ${marker('release', { at: now(), blocked: Boolean(flags.block) })}`);
-    print({ released: n, state: flags.block ? 'blocked' : 'ready' });
+    // With --also, the tasks done together with it: a group is given up as a whole.
+    const also = alsoOf(flags, n);
+    for (const m of [n, ...also]) {
+      setState(ctx, m, flags.block ? 'blocked' : 'ready');
+      comment(ctx, 'issue', m, `${flags.block ? 'Blocked' : 'Released'}: ${reason} ${marker('release', { at: now(), blocked: Boolean(flags.block) })}`);
+    }
+    print({ released: n, ...(also.length ? { also } : {}), state: flags.block ? 'blocked' : 'ready' });
   },
 
   block({ pos, flags }) {
@@ -645,10 +693,11 @@ const commands = {
 
   'review-start'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
-    const { pr, task } = findPr(fetchSnapshot(ctx, cfg), number(pos[0], 'a pull request number'));
+    const { pr, task, others } = findPr(fetchSnapshot(ctx, cfg), number(pos[0], 'a pull request number'));
     ghApi('POST', `repos/${ctx.slug}/statuses/${pr.sha}`, { state: 'pending', context: REVIEW_CONTEXT, description: 'A crew reviewer is on it' });
     comment(ctx, 'pr', pr.number, `Review started. ${marker('run', { role: 'reviewer', ref: flags.ref ?? null, thread: flags.thread ?? null, sha: pr.sha, at: now() })}`);
-    if (task.state !== 'in-review') setState(ctx, task.number, 'in-review');
+    // Every task it covers is in review, also one whose pull request was opened by hand.
+    for (const t of [task, ...others]) if (t.state !== 'in-review') setState(ctx, t.number, 'in-review');
     print({ reviewing: pr.number, sha: pr.sha });
   },
 
@@ -664,7 +713,7 @@ const commands = {
   merge({ pos, flags }) {
     const { ctx, cfg } = load(flags);
     const snap = fetchSnapshot(ctx, cfg);
-    const { pr, task } = findPr(snap, number(pos[0], 'a pull request number'));
+    const { pr, task, others } = findPr(snap, number(pos[0], 'a pull request number'));
     const refuse = (why) => print({ merged: false, pr: pr.number, why });
     if (pr.isDraft) return refuse('It is a draft.');
     if (pr.review?.state !== 'SUCCESS') return refuse(`The head commit ${pr.sha.slice(0, 7)} has no passing ${REVIEW_CONTEXT} verdict.`);
@@ -675,9 +724,11 @@ const commands = {
 
     // --match-head-commit: if anything was pushed since the verdict, GitHub refuses instead of merging unreviewed work.
     gh(['pr', 'merge', String(pr.number), ...ctx.R, '--squash', '--match-head-commit', pr.sha]);
-    const closed = viewIssue(ctx, task.number);
-    if (closed.state === 'OPEN') gh(['issue', 'close', String(task.number), ...ctx.R, '--reason', 'completed']);
-    editLabels(ctx, task.number, { remove: ['ready', 'in-progress', 'in-review', 'blocked'] });
+    // Every task it covers is done. GitHub closes those it linked; the rest are closed here.
+    for (const t of [task, ...others]) {
+      if (viewIssue(ctx, t.number).state === 'OPEN') gh(['issue', 'close', String(t.number), ...ctx.R, '--reason', 'completed']);
+      editLabels(ctx, t.number, { remove: ['ready', 'in-progress', 'in-review', 'blocked'] });
+    }
     // Delete the branch on GitHub only. `gh pr merge --delete-branch` also reaches into local worktrees.
     const stacked = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--base', pr.branch, '--json', 'number']);
     if (!stacked.length) sh('gh', ['api', '-X', 'DELETE', `repos/${ctx.slug}/git/refs/heads/${pr.branch}`], { allowFail: true });
@@ -690,7 +741,7 @@ const commands = {
       readHead: () => headOf(ctx, cfg),
       queue: (sha) => setAfterMerge(ctx, sha, 'pending', AFTER_MERGE_QUEUED),
     });
-    print({ merged: true, pr: pr.number, issue: task.number, commit, afterMerge, ...(queuedOn && queuedOn !== commit ? { afterMergeOn: queuedOn } : {}) });
+    print({ merged: true, pr: pr.number, issue: task.number, ...(others.length ? { also: others.map((t) => t.number) } : {}), commit, afterMerge, ...(queuedOn && queuedOn !== commit ? { afterMergeOn: queuedOn } : {}) });
   },
 
   /**
@@ -836,8 +887,12 @@ const commands = {
     git(['push', '-q', '-u', 'origin', 'HEAD'], { cwd: ctx.root });
 
     const existing = ghJson(['pr', 'list', ...ctx.R, '--head', branch, '--state', 'open', '--json', 'number,url'])[0];
-    const closes = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\\s+#${n}\\b`, 'i');
-    const withClose = (body) => (closes.test(body) ? body : `${body.trimEnd()}\n\nCloses #${n}\n`);
+    // With --also, the pull request covers those tasks too: its description closes them all, the first being this one.
+    const tasks = [n, ...alsoOf(flags, n)];
+    const withClose = (body) => {
+      const missing = tasks.filter((m) => !closedInBody(body).includes(m));
+      return missing.length ? `${body.trimEnd()}\n\nCloses ${missing.map((m) => `#${m}`).join(', ')}\n` : body;
+    };
     let url;
     if (existing) {
       url = existing.url;
@@ -851,8 +906,8 @@ const commands = {
       if (!title) throw new CrewError('A new pull request needs --title and --body-file.');
       url = gh(['pr', 'create', ...ctx.R, '--base', cfg.baseBranch, '--head', branch, '--title', title, '--body-file', '-'], { input: withClose(readText(flags)) }).trim();
     }
-    setState(ctx, n, 'in-review');
-    print({ submitted: n, pr: url, commit: git(['rev-parse', 'HEAD'], { cwd: ctx.root }) });
+    for (const m of tasks) setState(ctx, m, 'in-review');
+    print({ submitted: n, ...(tasks.length > 1 ? { also: tasks.slice(1) } : {}), pr: url, commit: git(['rev-parse', 'HEAD'], { cwd: ctx.root }) });
   },
 
   /** The reviewer's decision, tied to the commit it reviewed. */
@@ -1062,12 +1117,12 @@ Manager
                                          tighten this project's limits on this machine, from the next tick
   pause [--reason "..."]                 start no agents for this project on this machine      resume
   answer <question> --body-file F | --text "..."
-  block <issue> --reason "..."
+  block <issue> --reason "..." [--also 13,14]
 
 Engine
-  brief worker <issue> | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S]
-  claim <issue> [--ref R --thread T] [--rework --reason R]
-  release <issue> --reason "..." [--block]
+  brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S]
+  claim <issue> [--also 13,14] [--ref R --thread T] [--rework --reason R]
+  release <issue> --reason "..." [--block] [--also 13,14]
   review-start <pr> --ref R [--thread T]      review-clear <pr>
   merge <pr>                                  queues the after-merge steps, if the playbook has any
   chore <key>                                 file a recurring chore from .crew/chores.json as a ready task
@@ -1077,7 +1132,7 @@ Engine
   engine [--thread T --schedule S --project P]
 
 Worker and reviewer
-  submit <task> --title T --body-file F       (again after rework: submit <task> --comment-file F)
+  submit <task> [--also 13,14] --title T --body-file F   (again after rework: submit <task> [--also 13,14] --comment-file F)
   verdict <pr> --sha S --approve|--reject --body-file F
 
 After-merge agent

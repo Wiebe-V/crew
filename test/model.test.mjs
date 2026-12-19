@@ -1,14 +1,33 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, afterMergeStatus, briefProblems, marker, mergeRules, parseFields, readMarkers, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
+import { MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, afterMergeStatus, briefProblems, closedInBody, marker, mergeRules, numberList, parseFields, readMarkers, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
 import { withPointer } from '../lib/setup.mjs';
 
 test('reads dependencies and areas in the forms people write them', () => {
-  assert.deepEqual(parseFields('## Goal\nx\n\n---\nDepends on: #12, #15\nArea: API, web\n'), { deps: [12, 15], area: ['api', 'web'] });
-  assert.deepEqual(parseFields('- **Depends on:** #3 and #3 again\n- **Area:** render'), { deps: [3], area: ['render'] });
-  assert.deepEqual(parseFields('**Depends on**: none\nArea: —'), { deps: [], area: [] });
-  assert.deepEqual(parseFields('nothing here, though it mentions #9'), { deps: [], area: [] });
-  assert.deepEqual(parseFields(undefined), { deps: [], area: [] });
+  assert.deepEqual(parseFields('## Goal\nx\n\n---\nDepends on: #12, #15\nArea: API, web\n'), { deps: [12, 15], area: ['api', 'web'], together: [] });
+  assert.deepEqual(parseFields('- **Depends on:** #3 and #3 again\n- **Area:** render'), { deps: [3], area: ['render'], together: [] });
+  assert.deepEqual(parseFields('**Depends on**: none\nArea: —'), { deps: [], area: [], together: [] });
+  assert.deepEqual(parseFields('nothing here, though it mentions #9'), { deps: [], area: [], together: [] });
+  assert.deepEqual(parseFields(undefined), { deps: [], area: [], together: [] });
+});
+
+test('reads the tasks a task is to be done together with, only of its own repository', () => {
+  assert.deepEqual(parseFields('Depends on: none\nTogether with: #13, #14\nArea: api').together, [13, 14]);
+  assert.deepEqual(parseFields('- **Together with:** #13 and #13, acme/tools#4, acme/board#5', 'acme/board').together, [13, 5]);
+  assert.deepEqual(parseFields('Together with: none').together, []);
+});
+
+test('reads every task a pull request description closes, in the order written', () => {
+  assert.deepEqual(closedInBody('Notes.\n\nCloses #12, #13, #14\n'), [12, 13, 14]);
+  assert.deepEqual(closedInBody('fixes #4 and #5. Resolves: #6, and #7. Mentions #8. closes #4'), [4, 5, 6, 7]);
+  assert.deepEqual(closedInBody('Closes acme/tools#3, see #2'), []);
+  assert.deepEqual(closedInBody(undefined), []);
+});
+
+test('reads a list of task numbers as --also takes it', () => {
+  assert.deepEqual(numberList('13,14'), [13, 14]);
+  assert.deepEqual(numberList('#13, #14 13'), [13, 14]);
+  assert.equal(numberList('13,x'), null);
 });
 
 test('reads dependencies in other repositories, mixed with local ones', () => {
