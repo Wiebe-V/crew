@@ -105,6 +105,12 @@ Ready (2)
 
 With several projects on one machine, `crew overview`, run from anywhere, shows them all at once: the limits in force, what runs, and what waits on you.
 
+### One board for every project
+
+To see it without a chat, give the machine a GitHub Project: `crew project create --title "My crew"` in one project folder, `crew project link` in the others. Every task and question of every project then sits on that one board, in a `Status` column: `Draft`, `Ready`, `In progress`, `In review`, `Blocked`, `Waiting on you`, `Done`.
+
+The board is a mirror. Labels stay the truth, and each engine tick (at most every two minutes) writes its project's states into the board: it adds what is missing and sets `Status` where it differs, and never removes an item or touches another field. If the board cannot be reached, the tick goes on as before and its notes say so. Which project is the board belongs to the machine (`machine.project` in `defaults.json`), so a public repository never names it. `crew project` prints its address; `crew project off` keeps one project out of it. The `gh` login needs the `project` scope.
+
 ## Quick start
 
 **You need**
@@ -168,6 +174,7 @@ A task starts only when everything it depends on is closed, questions for you in
 | `afterMergeTimeoutMinutes` | 90 | The same for the agent running the after-merge steps |
 | `heartbeatMinutes` | 30 | The safety net. The engine is woken at once when a worker or reviewer finishes or the manager changes the board; the heartbeat only catches what went silent, and pauses when the board is quiet |
 | `titlePattern` | none | Regular expression pull request titles must match |
+| `mergeMethod` | `squash` | How `crew merge` merges. `squash` makes the pull request one commit, its title the subject. `merge` keeps every commit of the branch, unchanged, under a merge commit, for a project that keeps one commit per task or checks every commit; workers and reviewers are then told that each commit must stand on its own. `crew doctor` reports any other value and `crew merge` refuses it |
 | `branchPrefix` | `t/` | Branches are `t/<issue>-<slug>` |
 | `models` | this machine's defaults | `{ provider, model, effort }` for `engine`, `worker`, `reviewer` |
 
