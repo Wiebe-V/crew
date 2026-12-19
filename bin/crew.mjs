@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
-import { AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, briefProblems, marker, mergeRules, parseFields, sections, setDependsOn, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, briefProblems, isOutside, marker, mergeRules, parseFields, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
 import { afterMergeSteps, comment, currentBranch, fetchSnapshot, issueComments, loadConfig, pickPlaybook, repoContext, setState } from '../lib/snapshot.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
@@ -241,7 +241,7 @@ const commands = {
       ...block('Waiting on the owner', board.waitingOnOwner.map((q) => line(q, q.shown ? '' : ' · not shown yet'))),
       ...block('Blocked', board.blocked.map((t) => line(t))),
       ...block('Ready', [
-        ...shownReady.map((t) => line(t, `${t.priority ? ' · priority' : ''}${t.waitsFor.length ? ` · waits for ${t.waitsFor.map((d) => `#${d}`).join(', ')}` : startNow.has(t.number) ? ' · starts on the next tick' : ''}`)),
+        ...shownReady.map((t) => line(t, `${t.priority ? ' · priority' : ''}${t.waitsFor.length ? ` · waits for ${t.waitsFor.map(refText).join(', ')}` : startNow.has(t.number) ? ' · starts on the next tick' : ''}`)),
         ...(ready.length > shownReady.length ? [`  … and ${ready.length - shownReady.length} more`] : []),
       ], ready.length),
       ...block('Drafts, not ready yet', board.drafts.map((t) => line(t))),
@@ -260,15 +260,26 @@ const commands = {
     const n = number(pos[0], 'an issue number');
     const issue = viewIssue(ctx, n);
     const labels = labelNames(issue);
-    const { deps } = parseFields(issue.body);
+    const { deps } = parseFields(issue.body, ctx.slug);
     const out = [`#${issue.number} ${issue.title}`, `${issue.state.toLowerCase()} · ${labels.join(', ') || 'no labels'} · ${issue.url}`, '', (issue.body ?? '').trim(), ''];
 
     if (deps.length) {
       out.push('--- Depends on ---');
       for (const d of deps) {
-        const dep = viewIssue(ctx, d);
+        let dep;
+        if (isOutside(d)) {
+          // An issue of another repository. One that cannot be read holds the task back; say so rather than fail.
+          const { repo, number: m } = splitRef(d);
+          try {
+            dep = viewIssue({ slug: repo, R: ['-R', repo] }, m);
+          } catch (e) {
+            if (!(e instanceof CrewError)) throw e;
+            out.push(`${d} · cannot be read (no such issue, or no access to that repository)`);
+            continue;
+          }
+        } else dep = viewIssue(ctx, d);
+        out.push(`${isOutside(d) ? d : `#${dep.number}`} ${dep.title} · ${dep.state.toLowerCase()}`);
         const isDecision = labelNames(dep).includes('decision');
-        out.push(`#${dep.number} ${dep.title} · ${dep.state.toLowerCase()}`);
         if (isDecision) {
           // An answered question is a decision this task must follow, so show the answer itself.
           const answer = dep.comments.filter(trusted).map((c) => c.body).filter((b) => b.includes('crew:answer')).pop();
@@ -279,7 +290,7 @@ const commands = {
     }
     if (labels.includes('needs-owner') || labels.includes('decision')) {
       const waiting = ghJson(['issue', 'list', ...ctx.R, '--state', 'open', '--label', 'task', '--limit', '1000', '--json', 'number,title,body'])
-        .filter((t) => parseFields(t.body).deps.includes(n));
+        .filter((t) => parseFields(t.body, ctx.slug).deps.includes(n));
       if (waiting.length) out.push('--- Waiting on this ---', ...waiting.map((t) => `#${t.number} ${t.title}`), '');
     }
     // On a public repository anyone can comment. Only what the project's own people wrote is shown to an agent:
@@ -351,7 +362,8 @@ const commands = {
     const { ctx } = load(flags);
     if (typeof flags.title !== 'string') throw new CrewError('Give the task a --title.');
     let body = readText(flags);
-    if (typeof flags.depends === 'string') body = setDependsOn(body, [...flags.depends.matchAll(/\d+/g)].map((m) => Number(m[0])));
+    // `--depends 1,2` or `--depends "#1, owner/name#34"`: read as a `Depends on:` line, with bare numbers allowed.
+    if (typeof flags.depends === 'string') body = setDependsOn(body, parseFields(`Depends on: ${flags.depends.replace(/(^|[\s,])(\d+)/g, '$1#$2')}`, ctx.slug).deps);
     // A draft may be a stub; it is checked when it becomes ready.
     const problems = flags.ready ? briefProblems(body) : [];
     if (problems.length && !flags.force) throw new CrewError(`This brief is not ready for a worker:\n- ${problems.join('\n- ')}\nFix it, file it without --ready as a draft, or pass --force.`);
@@ -441,7 +453,7 @@ const commands = {
     if (flags.blocks !== undefined) {
       const n = number(flags.blocks, 'the number of the task this blocks');
       const task = viewIssue(ctx, n);
-      gh(['issue', 'edit', String(n), ...ctx.R, '--body-file', '-'], { input: setDependsOn(task.body ?? '', [...parseFields(task.body).deps, question]) });
+      gh(['issue', 'edit', String(n), ...ctx.R, '--body-file', '-'], { input: setDependsOn(task.body ?? '', [...parseFields(task.body, ctx.slug).deps, question]) });
       // Back to `ready`: the dependency holds it until the answer comes, then the engine starts it again by itself.
       // An open pull request stays `in-review`; a question does not undo work already handed in.
       const hasPr = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,closingIssuesReferences']).some((p) =>

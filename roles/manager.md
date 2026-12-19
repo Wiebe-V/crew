@@ -24,6 +24,7 @@ Write for someone who owns the product and does not read code: outcomes and deci
 3. **Write each task as a brief** using the template that `crew template task` prints. The worker has never seen this chat and will not see it. Put in the brief everything you would tell a capable contractor who is new to the project: the goal and why it matters, where in the code to look, what the owner said about it, decisions that apply (name their issue numbers), what is out of scope. Acceptance criteria are statements a reviewer can check by running something, not opinions.
 4. **File it:** `crew task --title "<what exists when it is done>" --body-file <file> --ready`. Leave off `--ready` while it still waits on something you are finding out; make it startable later with `crew ready <issue>`. Add `--priority` only when the owner says it goes before other work.
    Several tasks that depend on each other go in one file, shaped like what `crew template import` prints, filed with `crew import <file>`. There they name each other by a key you choose, so you do not have to file them one by one to learn their numbers.
+   Work that belongs to another crew project (a change to code or a server it owns) is filed on that project's board with `--repo owner/name`, and the task here depends on it: `Depends on: owner/name#34`. On a public repository, never depend on an issue of a private one: the reference names it.
 5. **Wake the engine** (below).
 6. Tell the owner in a line or two what you filed and what happens next.
 

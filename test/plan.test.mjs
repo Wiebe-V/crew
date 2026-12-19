@@ -28,10 +28,12 @@ function pr(number, issue, over = {}) {
   return { number, issue, title: `pr ${number}`, sha: `sha${number}`, isDraft: false, mergeable: 'MERGEABLE', checks: [], review: null, reviewRuns: [], verdicts: [], ...over };
 }
 
-function snap({ issues = [], prs = [], runs = {}, releases = {}, closed = [], afterMerge = null, machine } = {}) {
+function snap({ issues = [], prs = [], runs = {}, releases = {}, closed = [], outside = {}, afterMerge = null, machine } = {}) {
   const deps = {};
   for (const i of issues) deps[i.number] = { state: 'OPEN' };
   for (const n of closed) deps[n] = { state: 'CLOSED' };
+  // Issues of other repositories, as lib/snapshot.mjs looks them up: OPEN, CLOSED or MISSING (unreadable).
+  for (const [ref, state] of Object.entries(outside)) deps[ref] = { state };
   return { now: NOW, issues, prs, deps, runs, releases, playbook: null, afterMerge, machine };
 }
 
@@ -75,6 +77,25 @@ test('a dependency that does not exist is reported, not silently treated as met'
   const p = plan(snap({ issues: [task(1, 'ready', { deps: [77] })] }), cfg());
   assert.deepEqual(kinds(p), []);
   assert.match(p.notes.join(' '), /#77, which does not exist/);
+});
+
+test('a dependency in another repository holds a task back while it is open, and lets it start once closed', () => {
+  const issues = [task(1, 'ready', { deps: ['acme/tools#34'] }), task(2, 'ready', { deps: [9, 'acme/tools#35'] })];
+  const open = plan(snap({ issues, closed: [9], outside: { 'acme/tools#34': 'OPEN', 'acme/tools#35': 'OPEN' } }), cfg());
+  assert.deepEqual(kinds(open), []);
+  assert.equal(open.queue.waitingOnDependencies, 2);
+  const closed = plan(snap({ issues, closed: [9], outside: { 'acme/tools#34': 'CLOSED', 'acme/tools#35': 'CLOSED' } }), cfg());
+  assert.deepEqual(kinds(closed), ['start:1', 'start:2']);
+});
+
+test('a dependency in another repository that cannot be read is not met, and the note names it', () => {
+  const p = plan(snap({ issues: [task(1, 'ready', { deps: [2, 'acme/secret#3'] }), task(2, 'ready')], outside: { 'acme/secret#3': 'MISSING' } }), cfg());
+  assert.deepEqual(kinds(p), ['start:2']);
+  assert.match(p.notes.join(' '), /Task #1 depends on acme\/secret#3, which cannot be read from here/);
+  // Not looked up at all counts the same.
+  const none = plan(snap({ issues: [task(1, 'ready', { deps: ['acme/tools#4'] })] }), cfg());
+  assert.deepEqual(kinds(none), []);
+  assert.match(none.notes.join(' '), /acme\/tools#4, which cannot be read/);
 });
 
 test('drafts and blocked tasks are never started', () => {

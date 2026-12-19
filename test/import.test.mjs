@@ -30,6 +30,19 @@ test('a dependency may be given as an issue number', () => {
   assert.deepEqual(parseFields(bodyFor(p.create[0], new Map())).deps, [7, 9]);
 });
 
+test('a dependency may be an issue of another repository', () => {
+  const p = planImport([entry('b', ['a', 'acme/tools#34']), entry('a')]);
+  assert.deepEqual(keys(p.create), ['a', 'b']);
+  assert.deepEqual(parseFields(bodyFor(p.create[1], new Map([['a', 5]]))).deps, [5, 'acme/tools#34']);
+});
+
+test('an update keeps an outside dependency that was added on the board', () => {
+  const e = entry('a', ['#1']);
+  const issues = new Map([['a', { number: 10, title: e.title, body: bodyFor(entry('a', ['#1', 'acme/tools#34']), new Map()), state: 'OPEN', labels: ['task', 'ready'] }]]);
+  const u = planUpdates([e], issues, new Map([['a', 10]]));
+  assert.deepEqual(u.unchanged, ['a']);
+});
+
 test('refuses a circle and names it', () => {
   assert.throws(() => planImport([entry('a', ['b']), entry('b', ['c']), entry('c', ['a'])]), /circle: a → b → c → a/);
 });
