@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG } from '../lib/model.mjs';
 import { plan } from '../lib/plan.mjs';
-import { STATUSES, SYNC_EVERY_MS, boardChanges, missingOptions, parseProjectRef, statusOf, syncBeforePlan, syncDue, withNote } from '../lib/project.mjs';
+import { CrewError } from '../lib/sh.mjs';
+import { STATUSES, SYNC_EVERY_MS, boardChanges, boardOrder, missingOptions, moveTarget, parseProjectRef, savedOrder, statusOf, syncBeforePlan, syncDue, withNote } from '../lib/project.mjs';
 
 const REPO = 'acme/tools';
 const issue = (number, labels, state = 'OPEN') => ({ id: `I_${number}`, number, labels: labels.map((name) => ({ name })), state });
@@ -39,6 +40,12 @@ test('the seven outcomes are the seven options, and other open issues have none'
 
 test('a task missing from the board is added with its status', () => {
   assert.deepEqual(boardChanges(REPO, [issue(1, ['task', 'ready'])], []), { add: [{ contentId: 'I_1', number: 1, status: 'Ready' }], set: [] });
+});
+
+test('cards are added oldest first, so tasks filed together start in the order they were filed', () => {
+  // `gh issue list` gives issues newest first; GitHub puts each added card at the bottom of the board.
+  const issues = [issue(122, ['task', 'ready']), issue(121, ['task', 'ready']), issue(5, ['task', 'ready']), issue(120, ['needs-owner'])];
+  assert.deepEqual(boardChanges(REPO, issues, [item(5, 'Ready')]).add.map((a) => a.number), [120, 121, 122]);
 });
 
 test('a task whose status changed is set, and one that did not change produces nothing', () => {
@@ -183,4 +190,72 @@ test('a broken machine setting or record is one note too, never an exception', (
 test('without a note the plan is returned as it is', () => {
   const p = plan(snapshot(), { ...DEFAULT_CONFIG });
   assert.equal(withNote(p, null), p);
+});
+
+// ---- the board's order ----------------------------------------------------------------------------------------------
+
+test('the order is this repository\'s open tasks, in the order of the board\'s items', () => {
+  const items = [
+    item(7, 'Ready'),
+    item(3, 'Ready', { repo: 'acme/other' }),
+    item(5, 'Waiting on you'),
+    { id: 'PVTI_d', type: 'DRAFT_ISSUE', repo: null, number: null, state: null, status: 'Ready' },
+    item(2, 'Done', { state: 'CLOSED' }),
+    item(4, 'In progress'),
+    item(1, 'Ready', { repo: 'ACME/Tools' }),
+  ];
+  // #5 is a question, #2 is closed, #3 is another repository's #3, #9 is not on the board.
+  assert.deepEqual(boardOrder(REPO, items, [1, 2, 3, 4, 7, 9]), [7, 4, 1]);
+  assert.deepEqual(boardOrder(REPO, [], [1, 2]), []);
+});
+
+test('the saved order is used only with a project, a repository on it, and a last sync that worked', () => {
+  const sync = (over) => ({ projectSync: { at: new Date(NOW).toISOString(), ok: true, order: [3, 1], ...over } });
+  assert.deepEqual(savedOrder({ project: PROJECT, record: sync() }), [3, 1]);
+  assert.equal(savedOrder({ project: null, record: sync() }), null);
+  assert.equal(savedOrder({ project: PROJECT, record: { ...sync(), projectOff: true } }), null);
+  assert.equal(savedOrder({ project: PROJECT, record: sync({ ok: false, error: 'no network' }) }), null);
+  assert.equal(savedOrder({ project: PROJECT, record: sync({ order: undefined }) }), null);
+  assert.equal(savedOrder({ project: PROJECT, record: sync({ order: ['3'] }) }), null);
+  assert.equal(savedOrder({ project: PROJECT, record: {} }), null);
+});
+
+test('a sync that works saves the board\'s order with it; a failed one saves none, so the old order is not used', () => {
+  const saved = [];
+  syncBeforePlan({ project: () => PROJECT, record: () => ({}), now: NOW, sync: () => ({ tracked: 3, order: [4, 2, 9] }), save: (s) => saved.push(s) });
+  assert.deepEqual(saved, [{ at: new Date(NOW).toISOString(), ok: true, order: [4, 2, 9] }]);
+  assert.deepEqual(savedOrder({ project: PROJECT, record: { projectSync: saved[0] } }), [4, 2, 9]);
+  const failed = [];
+  const fail = () => {
+    throw new Error('no network');
+  };
+  syncBeforePlan({ project: () => PROJECT, record: () => ({ projectSync: saved[0] }), now: NOW + SYNC_EVERY_MS, sync: fail, save: (s) => failed.push(s) });
+  assert.equal(failed[0].ok, false);
+  assert.equal(savedOrder({ project: PROJECT, record: { projectSync: failed[0] } }), null);
+});
+
+test('a saved order reaches the planner: the top card starts first', () => {
+  const snap = { ...snapshot(), order: savedOrder({ project: PROJECT, record: { projectSync: { ok: true, order: [2, 1] } } }) };
+  const starts = plan(snap, { ...DEFAULT_CONFIG, maxWorkers: 1 }).actions.filter((a) => a.do === 'start').map((a) => a.issue);
+  assert.deepEqual(starts, [2]);
+});
+
+test('a card goes to the top, or just before or after another card', () => {
+  const items = [item(1, 'Ready'), item(9, 'Ready', { repo: 'acme/other' }), item(2, 'Ready'), item(3, 'Ready'), item(4, 'Ready')];
+  assert.deepEqual(moveTarget(REPO, items, 4, { top: true }), { itemId: 'PVTI_4', afterId: null });
+  assert.deepEqual(moveTarget(REPO, items, 4, { after: 1 }), { itemId: 'PVTI_4', afterId: 'PVTI_1' });
+  // Before #2 is after the card above it, whichever repository that card is from.
+  assert.deepEqual(moveTarget(REPO, items, 4, { before: 2 }), { itemId: 'PVTI_4', afterId: 'PVTI_9' });
+  // Before the first card is the top.
+  assert.deepEqual(moveTarget(REPO, items, 4, { before: 1 }), { itemId: 'PVTI_4', afterId: null });
+  // Before the card just under it leaves it where it is: after the card above it, never after itself.
+  assert.deepEqual(moveTarget(REPO, items, 2, { before: 3 }), { itemId: 'PVTI_2', afterId: 'PVTI_9' });
+});
+
+test('moving a card that is not on the board, or next to itself, says what to do', () => {
+  const items = [item(1, 'Ready'), item(2, 'Ready'), item(7, 'Ready', { repo: 'acme/other' })];
+  assert.throws(() => moveTarget(REPO, items, 5, { top: true }), (e) => e instanceof CrewError && /#5 is not on the board yet\. `crew project sync`/.test(e.message));
+  // Another repository's #7 is not this repository's #7.
+  assert.throws(() => moveTarget(REPO, items, 1, { before: 7 }), /#7 is not on the board yet/);
+  assert.throws(() => moveTarget(REPO, items, 1, { after: 1 }), /next to itself/);
 });

@@ -61,6 +61,48 @@ test('a priority task goes before older ones', () => {
   assert.deepEqual(kinds(p), ['start:2']);
 });
 
+// ---- the board's order: the owner drags cards on the GitHub Project, and the last sync saved where they are ----------
+
+const ordered = (order, over) => ({ ...snap(over), order });
+
+test('ready tasks start in the board\'s order, not in number order', () => {
+  const issues = [task(1, 'ready'), task(2, 'ready'), task(3, 'ready')];
+  assert.deepEqual(kinds(plan(ordered([3, 1, 2], { issues }), cfg({ maxWorkers: 3 }))), ['start:3', 'start:1', 'start:2']);
+  // With one worker free, the top card is the one that starts.
+  assert.deepEqual(kinds(plan(ordered([2, 3, 1], { issues }), cfg({ maxWorkers: 1 }))), ['start:2']);
+});
+
+test('a priority task still goes first, wherever its card is', () => {
+  const issues = [task(1, 'ready'), task(2, 'ready'), task(3, 'ready', { priority: true })];
+  assert.deepEqual(kinds(plan(ordered([2, 1, 3], { issues }), cfg({ maxWorkers: 3 }))), ['start:3', 'start:2', 'start:1']);
+  // Among priority tasks, the board's order holds too.
+  const urgent = [task(1, 'ready', { priority: true }), task(2, 'ready', { priority: true })];
+  assert.deepEqual(kinds(plan(ordered([2, 1], { issues: urgent }), cfg({ maxWorkers: 2 }))), ['start:2', 'start:1']);
+});
+
+test('a task the order does not know goes after those it knows, by number', () => {
+  const issues = [task(1, 'ready'), task(2, 'ready'), task(3, 'ready'), task(4, 'ready'), task(5, 'ready')];
+  assert.deepEqual(kinds(plan(ordered([5, 3], { issues }), cfg({ maxWorkers: 5 }))), ['start:5', 'start:3', 'start:1', 'start:2', 'start:4']);
+  // Numbers of tasks that are not ready, or not open, change nothing.
+  assert.deepEqual(kinds(plan(ordered([9, 4, 8], { issues }), cfg({ maxWorkers: 2 }))), ['start:4', 'start:1']);
+});
+
+test('without a saved order, or with an empty one, tasks start by number as before', () => {
+  const issues = [task(3, 'ready'), task(1, 'ready'), task(2, 'ready')];
+  for (const order of [undefined, null, []]) {
+    assert.deepEqual(kinds(plan(ordered(order, { issues }), cfg({ maxWorkers: 3 }))), ['start:1', 'start:2', 'start:3']);
+  }
+});
+
+test('dependencies and areas hold a task back, however high its card is', () => {
+  const issues = [task(1, 'ready'), task(2, 'ready', { deps: [1] }), task(3, 'ready', { area: ['api'] }), task(4, 'in-progress', { area: ['api'] }), task(5, 'ready')];
+  const runs = { 4: [{ role: 'worker', at: ago(5), ref: 'agent-4' }] };
+  const p = plan(ordered([2, 3, 5, 1], { issues, runs }), cfg({ maxWorkers: 3 }));
+  assert.deepEqual(kinds(p), ['start:5', 'start:1']);
+  assert.equal(p.queue.waitingOnDependencies, 1);
+  assert.match(p.notes.join(' '), /same area: #3/);
+});
+
 test('a task waits until everything it depends on is closed', () => {
   const issues = [task(1, 'ready'), task(2, 'ready', { deps: [1] }), task(3, 'ready', { deps: [9] })];
   const p = plan(snap({ issues, closed: [9] }), cfg());
