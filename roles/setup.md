@@ -23,6 +23,7 @@ For the agent asked to put crew on a project. The owner does none of these steps
 
    `models` apply to every project that has not chosen its own; provider names differ from machine to machine, so they are kept here and not in a repository. `projectsDir` is where `crew new` creates folders. Any other key (`maxWorkers`, say) is written into the config of projects created on this machine.
 4. **Private terms**, `~/.crew/private-terms.txt`, needed before crew touches any public repository. See "A public repository" below.
+5. **Rules for every project on this machine**, `~/.crew/playbook.md`, when projects here share something they could step on each other over: a container runtime, a memory limit, a server several of them use. It has the same `## ` sections as a project's playbook (`Everyone`, `Workers`, `Reviewers`, `Engine`); every brief shows them first, under their own heading, and `crew next` gives the engine its section. Write it with `crew playbook --machine --set-file <file>`, read it with `crew playbook --machine`. It describes a private setup, so crew never sends it to GitHub; do not copy it into a repository or a project's playbook either.
 
 ## A project that does not exist yet
 
@@ -84,6 +85,6 @@ If they described what the project should do, you are now its manager: run `crew
 ## Changing things later
 
 - **Limits and checks** (`maxWorkers`, `checks`, `titlePattern`, ...) are in the project's `.crew/config.json`. Change them through a task, like any other change to the repository.
-- **Standing rules** for a project are in its playbook: `crew playbook`.
+- **Standing rules** for a project are in its playbook: `crew playbook`. Rules for every project on this machine are in the machine's: `crew playbook --machine`.
 - **Stopping the crew:** disable its heartbeat (`schedule_task({ scheduledTaskId, enabled: false })`, id from `crew engine`). Workers already running finish; nothing new starts until the engine is woken.
 - **Moving to another machine:** the board is on GitHub and moves by itself. Only the engine thread and `~/.crew` are local: install crew there and do "Start the engine" again.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { briefProblems, marker, parseFields, readMarkers, sections, setDependsOn, slugify, stripMarkers } from '../lib/model.mjs';
+import { MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, briefProblems, marker, mergeRules, parseFields, readMarkers, sections, setDependsOn, slugify, stripMarkers } from '../lib/model.mjs';
 import { withPointer } from '../lib/setup.mjs';
 
 test('reads dependencies and areas in the forms people write them', () => {
@@ -53,6 +53,25 @@ test('a marker that records its own time keeps it', () => {
 test('splits a playbook into its sections', () => {
   const s = sections('intro\n\n## Everyone\nrule a\n\n## After a merge\nrun deploy\n\n## Engine\n');
   assert.deepEqual(s, { everyone: 'rule a', 'after a merge': 'run deploy', engine: '' });
+});
+
+test('merges the machine\'s rules and the project\'s, the machine\'s first under their own heading', () => {
+  const machine = { everyone: 'machine rule', engine: 'machine engine rule' };
+  const project = { everyone: 'project rule', workers: 'project worker rule', engine: '' };
+  // A section present in both: the machine's text first, then the project's, each under its heading.
+  assert.equal(mergeRules(machine, project, ['everyone']), `${MACHINE_RULES_HEADING}\nmachine rule\n\n${PROJECT_RULES_HEADING}\nproject rule`);
+  // Several sections from each, in the order asked for.
+  assert.equal(
+    mergeRules(machine, project, ['everyone', 'workers']),
+    `${MACHINE_RULES_HEADING}\nmachine rule\n\n${PROJECT_RULES_HEADING}\nproject rule\n\nproject worker rule`,
+  );
+  // Present only in the project's, or only in the machine's (an empty section counts as absent).
+  assert.equal(mergeRules(machine, project, ['workers']), `${PROJECT_RULES_HEADING}\nproject worker rule`);
+  assert.equal(mergeRules(machine, project, ['engine']), `${MACHINE_RULES_HEADING}\nmachine engine rule`);
+  // In neither.
+  assert.equal(mergeRules(machine, project, ['reviewers']), '');
+  assert.equal(mergeRules({}, {}, ['everyone']), '');
+  assert.equal(mergeRules(undefined, undefined, ['everyone']), '');
 });
 
 test('branch slugs are short and plain', () => {
