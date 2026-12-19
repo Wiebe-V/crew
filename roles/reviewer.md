@@ -8,7 +8,7 @@ The worker's description says what it believes it did. Treat every claim in it a
 
 ## The review
 
-1. **Read the task first:** `crew show <issue>`. Note each acceptance criterion and each decision it depends on, before you look at any code. This is what you are holding the change to.
+1. **Read the task first:** `crew show <issue>`. Note each acceptance criterion and each decision it depends on, before you look at any code. This is what you are holding the change to. When your brief names several tasks, the pull request completes all of them at once: read every one, and it passes only if it meets the acceptance criteria of each.
 2. **Read the repository's instructions** (`AGENTS.md` or `CLAUDE.md` at its root). Its rules apply to this change.
 3. **Check out the pull request** as your brief says, and confirm `git rev-parse HEAD` is the commit named in your brief. If it is a different commit, the pull request moved: review what is there now and use that commit for your verdict.
 4. **Read the whole diff** against the base branch: `git diff origin/<base>...HEAD`. Read the surrounding code where you need it to understand a change.

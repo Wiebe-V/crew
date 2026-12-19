@@ -642,3 +642,117 @@ test('what is wrong with the chores file is in the notes and does not stop the t
   assert.deepEqual(kinds(p), ['start:1', 'chore:']);
   assert.match(p.notes.join(' '), /Chore "tidy" .* is not filed/);
 });
+
+// ---- several tasks in one pull request ---------------------------------------------------------------------------
+
+test('a ready task with "Together with" starts as one action that carries the tasks it names', () => {
+  const issues = [task(12, 'ready', { together: [13, 14] }), task(13, 'ready'), task(14, 'ready'), task(15, 'ready')];
+  const p = plan(snap({ issues }), cfg({ maxWorkers: 3 }));
+  assert.deepEqual(p.actions.filter((a) => a.do === 'start'), [
+    { do: 'start', issue: 12, title: 'task 12', also: [13, 14] },
+    { do: 'start', issue: 15, title: 'task 15' },
+  ]);
+  // A group is one worker and one start, and all its tasks leave the queue.
+  assert.equal(p.queue.startable, 0);
+});
+
+test('a task named in "Together with" starts with the task that names it, even when it would come first', () => {
+  const issues = [task(12, 'ready', { together: [13] }), task(13, 'ready', { priority: true })];
+  const p = plan(snap({ issues }), cfg({ maxWorkers: 1 }));
+  assert.deepEqual(p.actions, [{ do: 'start', issue: 12, title: 'task 12', also: [13] }]);
+});
+
+test('a named task that is not ready, or whose dependencies are open, is left out of the group with a note', () => {
+  const issues = [task(12, 'ready', { together: [13, 14, 15, 16] }), task(13, 'draft'), task(14, 'ready', { deps: [9] }), task(15, 'ready'), question(9, true), task(16, 'blocked')];
+  const p = plan(snap({ issues }), cfg({ maxWorkers: 1 }));
+  assert.deepEqual(p.actions, [{ do: 'start', issue: 12, title: 'task 12', also: [15] }]);
+  const notes = p.notes.join('\n');
+  assert.match(notes, /Task #12 names #13 in "Together with", but it is draft; #12 starts without it\./);
+  assert.match(notes, /Task #12 names #14 in "Together with", but it waits for #9; #12 starts without it\./);
+  assert.match(notes, /#16 .* but it is blocked/);
+  const missing = plan(snap({ issues: [task(12, 'ready', { together: [99] })] }), cfg());
+  assert.deepEqual(missing.actions, [{ do: 'start', issue: 12, title: 'task 12' }]);
+  assert.match(missing.notes.join(' '), /#99 .* it is not an open task/);
+});
+
+test('a group waits as a whole while any of its tasks would work in a busy area', () => {
+  const issues = [task(1, 'in-progress', { area: ['api'] }), task(12, 'ready', { together: [13], area: ['web'] }), task(13, 'ready', { area: ['api'] })];
+  const p = plan(snap({ issues, runs: { 1: [{ role: 'worker', at: ago(5) }] } }), cfg());
+  assert.deepEqual(kinds(p), []);
+  assert.match(p.notes.join(' '), /same area: #12/);
+});
+
+test('tasks covered by an open pull request are never started, and hold their areas', () => {
+  // #13 still says ready: a pull request closing it was opened by hand. It counts as in review all the same.
+  const issues = [task(12, 'in-review', { area: ['api'] }), task(13, 'ready', { area: ['web'] }), task(14, 'ready', { area: ['web'] }), task(15, 'ready', { together: [13] })];
+  const p = plan(snap({ issues, prs: [pr(20, 12, { issues: [12, 13], review: { state: 'PENDING', at: ago(5) } })] }), cfg());
+  assert.deepEqual(kinds(p), ['start:15']);
+  assert.match(p.notes.join(' '), /same area: #14/);
+  assert.match(p.notes.join(' '), /names #13 in "Together with", but pull request #20 covers it/);
+});
+
+test('the tasks of a group are one worker, and only its lead is ever checked', () => {
+  const issues = [task(12, 'in-progress'), task(13, 'in-progress', { updatedAt: ago(500) }), task(14, 'ready')];
+  const runs = { 12: [{ role: 'worker', also: [13], ref: 'R', at: ago(500) }] };
+  const p = plan(snap({ issues, runs }), cfg({ maxWorkers: 2 }));
+  assert.equal(p.running.workers, 1);
+  assert.deepEqual(p.actions, [
+    { do: 'start', issue: 14, title: 'task 14' },
+    { do: 'check', role: 'worker', issue: 12, title: 'task 12', also: [13], ref: 'R', ageMinutes: 500 },
+  ]);
+});
+
+const group = (over = {}) => pr(20, 12, { issues: [12, 13, 14], ...over });
+const inReview = () => [task(12, 'in-review'), task(13, 'in-review'), task(14, 'in-review')];
+
+test('a review and a merge of a pull request that covers several tasks name every one of them', () => {
+  const review = plan(snap({ issues: inReview(), prs: [group()] }), cfg());
+  assert.deepEqual(review.actions, [{ do: 'review', pr: 20, issue: 12, title: 'task 12', also: [13, 14], sha: 'sha20', round: 1 }]);
+  const merge = plan(snap({ issues: inReview(), prs: [group({ review: { state: 'SUCCESS', at: ago(1) } })] }), cfg());
+  assert.deepEqual(merge.actions, [{ do: 'merge', pr: 20, issue: 12, title: 'task 12', also: [13, 14] }]);
+});
+
+test('a rework of a pull request that covers several tasks names every one of them', () => {
+  const runs = { 12: [{ role: 'worker', also: [13, 14], thread: 'T1', at: ago(60) }] };
+  const p = plan(snap({ issues: inReview(), runs, prs: [group({ review: { state: 'FAILURE', at: ago(1) }, verdicts: [{ result: 'reject' }] })] }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'rework', pr: 20, issue: 12, title: 'task 12', also: [13, 14], reason: 'review', round: 1, thread: 'T1' }]);
+  // While the lead is reworked, the others stay in review and count as no worker.
+  const busy = plan(snap({ issues: [task(12, 'in-progress'), task(13, 'in-review'), task(14, 'in-review')], runs: { 12: [...runs[12], { role: 'rework', sha: 'sha20', thread: 'T1', at: ago(5) }] }, prs: [group({ review: { state: 'FAILURE', at: ago(6) }, verdicts: [{ result: 'reject' }] })] }), cfg());
+  assert.deepEqual(kinds(busy), []);
+  assert.equal(busy.running.workers, 1);
+});
+
+test('an escalation of a pull request that covers several tasks names every one of them', () => {
+  const verdicts = [{ result: 'reject' }, { result: 'reject' }, { result: 'reject' }];
+  const p = plan(snap({ issues: inReview(), prs: [group({ review: { state: 'FAILURE', at: ago(1) }, verdicts })] }), cfg({ maxReviewRounds: 3 }));
+  assert.deepEqual(p.actions, [{ do: 'escalate', pr: 20, issue: 12, title: 'task 12', also: [13, 14], reason: 'Pull request #20 was sent back 3 times and still does not pass review.' }]);
+});
+
+test('when the pull request of a group is closed, one release names every task of the group', () => {
+  const runs = { 12: [{ role: 'worker', also: [13, 14], at: ago(60) }] };
+  const p = plan(snap({ issues: inReview(), runs }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'release', issue: 12, title: 'task 12', also: [13, 14], reason: 'Its pull request was closed without merging.' }]);
+});
+
+test('a task closed by two open pull requests counts with the first', () => {
+  const issues = [task(12, 'in-review'), task(13, 'in-review'), task(14, 'in-review')];
+  const p = plan(snap({ issues, prs: [pr(20, 12, { issues: [12, 13] }), pr(21, 14, { issues: [14, 13] })] }), cfg());
+  assert.deepEqual(p.actions, [
+    { do: 'review', pr: 20, issue: 12, title: 'task 12', also: [13], sha: 'sha20', round: 1 },
+    { do: 'review', pr: 21, issue: 14, title: 'task 14', sha: 'sha21', round: 1 },
+  ]);
+  assert.match(p.notes.join(' '), /Task #13 is closed by two open pull requests \(#20 and #21\)/);
+});
+
+test('a task that takes numbers never goes with another: it starts on its own, and may lead a group', () => {
+  const takes = [{ name: 'migration', count: 1 }];
+  const issues = [task(12, 'ready', { together: [13, 14] }), task(13, 'ready', { takes }), task(14, 'ready'), task(15, 'ready', { takes, together: [16] }), task(16, 'ready')];
+  // The project counts migrations, so their numbers can be handed out.
+  const p = plan({ ...snap({ issues }), counters: { migration: 7 } }, cfg({ maxWorkers: 3 }));
+  assert.deepEqual(p.actions, [
+    { do: 'start', issue: 12, title: 'task 12', also: [14] },
+    { do: 'start', issue: 13, title: 'task 13' },
+    { do: 'start', issue: 15, title: 'task 15', also: [16] },
+  ]);
+  assert.match(p.notes.join(' '), /Task #12 names #13 in "Together with", but it takes numbers \(`Takes:`\)/);
+});

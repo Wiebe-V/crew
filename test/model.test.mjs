@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, afterMergeStatus, briefProblems, marker, mergeRules, parseFields, readMarkers, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
+import { MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, afterMergeStatus, briefProblems, closedInBody, marker, mergeRules, numberList, parseFields, readMarkers, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
 import { withPointer } from '../lib/setup.mjs';
 
-// A body without a `Takes:` line asks for no numbers (test/counters.test.mjs has the rest).
-const NO_TAKES = { takes: [], badTakes: [] };
+// A body without a `Takes:` line asks for no numbers (test/counters.test.mjs has the rest), and names no task to go with.
+const NO_TAKES = { together: [], takes: [], badTakes: [] };
 
 test('reads dependencies and areas in the forms people write them', () => {
   assert.deepEqual(parseFields('## Goal\nx\n\n---\nDepends on: #12, #15\nArea: API, web\n'), { deps: [12, 15], area: ['api', 'web'], ...NO_TAKES });
@@ -12,6 +12,28 @@ test('reads dependencies and areas in the forms people write them', () => {
   assert.deepEqual(parseFields('**Depends on**: none\nArea: —'), { deps: [], area: [], ...NO_TAKES });
   assert.deepEqual(parseFields('nothing here, though it mentions #9'), { deps: [], area: [], ...NO_TAKES });
   assert.deepEqual(parseFields(undefined), { deps: [], area: [], ...NO_TAKES });
+});
+
+test('reads the tasks a task is to be done together with, only of its own repository', () => {
+  assert.deepEqual(parseFields('Depends on: none\nTogether with: #13, #14\nArea: api').together, [13, 14]);
+  assert.deepEqual(parseFields('- **Together with:** #13 and #13, acme/tools#4, acme/board#5', 'acme/board').together, [13, 5]);
+  assert.deepEqual(parseFields('Together with: none').together, []);
+});
+
+test('reads every task a pull request description closes, in the order written', () => {
+  assert.deepEqual(closedInBody('Notes.\n\nCloses #12, #13, #14\n'), [12, 13, 14]);
+  assert.deepEqual(closedInBody('fixes #4 and #5. Resolves: #6, and #7. Mentions #8. closes #4'), [4, 5, 6, 7]);
+  assert.deepEqual(closedInBody('Closes acme/tools#3, see #2'), []);
+  assert.deepEqual(closedInBody(undefined), []);
+  // Code and comments are quoted syntax, not intent: GitHub skips them, and so does crew.
+  assert.deepEqual(closedInBody('Quotes `Closes #1` and `` fixes #2 ``.\n```md\nCloses #3\n```\n~~~\nresolves #4\n~~~\n<!-- closes #5 -->\nCloses #6'), [6]);
+  assert.deepEqual(closedInBody('```\r\nCloses #3\r\n```\r\nCloses #7'), [7]);
+});
+
+test('reads a list of task numbers as --also takes it', () => {
+  assert.deepEqual(numberList('13,14'), [13, 14]);
+  assert.deepEqual(numberList('#13, #14 13'), [13, 14]);
+  assert.equal(numberList('13,x'), null);
 });
 
 test('reads dependencies in other repositories, mixed with local ones', () => {
