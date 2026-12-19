@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG } from '../lib/model.mjs';
-import { plan } from '../lib/plan.mjs';
+import { limitsInForce, plan } from '../lib/plan.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
@@ -28,11 +28,11 @@ function pr(number, issue, over = {}) {
   return { number, issue, title: `pr ${number}`, sha: `sha${number}`, isDraft: false, mergeable: 'MERGEABLE', checks: [], review: null, reviewRuns: [], verdicts: [], ...over };
 }
 
-function snap({ issues = [], prs = [], runs = {}, releases = {}, closed = [], afterMerge = null } = {}) {
+function snap({ issues = [], prs = [], runs = {}, releases = {}, closed = [], afterMerge = null, machine } = {}) {
   const deps = {};
   for (const i of issues) deps[i.number] = { state: 'OPEN' };
   for (const n of closed) deps[n] = { state: 'CLOSED' };
-  return { now: NOW, issues, prs, deps, runs, releases, playbook: null, afterMerge };
+  return { now: NOW, issues, prs, deps, runs, releases, playbook: null, afterMerge, machine };
 }
 
 // The after-merge state of the default branch's head, as lib/snapshot.mjs reads it.
@@ -334,4 +334,109 @@ test('without maxAgents only the per-role limits apply', () => {
   assert.equal(cfg().maxAgents, null);
   assert.deepEqual(kinds(p), ['review:5', 'after-merge:', 'start:4']);
   assert.equal(p.notes.some((n) => n.includes('limit of')), false);
+});
+
+// ---- limits set on this machine, a pause, a daily cap --------------------------------------------------------------
+
+test('the limit in force is the smaller of the project\'s and the machine\'s', () => {
+  const project = cfg({ maxWorkers: 3, maxReviewers: 2, maxAgents: 4, maxStartsPerDay: null });
+  assert.deepEqual(limitsInForce(project, { workers: 1, reviewers: 1, agents: 2, startsPerDay: 5 }), { maxWorkers: 1, maxReviewers: 1, maxAgents: 2, maxStartsPerDay: 5 });
+  // A machine value larger than the project's changes nothing; one left out leaves the project's.
+  assert.deepEqual(limitsInForce(project, { workers: 9, reviewers: 9, agents: 9 }), { maxWorkers: 3, maxReviewers: 2, maxAgents: 4, maxStartsPerDay: null });
+  assert.deepEqual(limitsInForce(project, null), { maxWorkers: 3, maxReviewers: 2, maxAgents: 4, maxStartsPerDay: null });
+});
+
+test('a machine limit on workers holds starts to it; a larger one changes nothing', () => {
+  const issues = [task(1, 'ready'), task(2, 'ready'), task(3, 'ready')];
+  const tight = plan(snap({ issues, machine: { limits: { workers: 1 } } }), cfg({ maxWorkers: 3 }));
+  assert.deepEqual(kinds(tight), ['start:1']);
+  assert.equal(tight.running.maxWorkers, 1);
+  assert.deepEqual(tight.limits.tightenedHere, ['maxWorkers']);
+  const loose = plan(snap({ issues, machine: { limits: { workers: 10 } } }), cfg({ maxWorkers: 2 }));
+  assert.deepEqual(kinds(loose), ['start:1', 'start:2']);
+  assert.equal(loose.running.maxWorkers, 2);
+  assert.deepEqual(loose.limits.tightenedHere, []);
+});
+
+test('a machine limit on reviewers holds reviews to it; a larger one changes nothing', () => {
+  const issues = [task(1, 'in-review'), task(2, 'in-review'), task(3, 'in-review')];
+  const prs = [pr(10, 1), pr(11, 2), pr(12, 3)];
+  assert.deepEqual(kinds(plan(snap({ issues, prs, machine: { limits: { reviewers: 1 } } }), cfg({ maxReviewers: 2 }))), ['review:1']);
+  assert.deepEqual(kinds(plan(snap({ issues, prs, machine: { limits: { reviewers: 5 } } }), cfg({ maxReviewers: 2 }))), ['review:1', 'review:2']);
+});
+
+test('a machine limit on agents in total holds new agents to it, also where the project sets none; a larger one changes nothing', () => {
+  const none = plan(snap({ ...busy(), machine: { limits: { agents: 4 } } }), cfg(roomy));
+  assert.deepEqual(kinds(none), ['review:5']);
+  assert.equal(none.running.maxAgents, 4);
+  assert.match(none.notes.join(' '), /limit of 4 agents at once \(3 running\)/);
+  const smaller = plan(snap({ ...busy(), machine: { limits: { agents: 4 } } }), cfg({ ...roomy, maxAgents: 5 }));
+  assert.deepEqual(kinds(smaller), ['review:5']);
+  const larger = plan(snap({ ...busy(), machine: { limits: { agents: 9 } } }), cfg({ ...roomy, maxAgents: 4 }));
+  assert.deepEqual(kinds(larger), ['review:5']);
+  assert.equal(larger.running.maxAgents, 4);
+});
+
+// Something of every kind to do: a task to start, a review, a rework, after-merge steps, and an approved pull request.
+function everything() {
+  const issues = [task(1, 'ready'), task(2, 'in-review'), task(3, 'in-review'), task(4, 'in-review')];
+  const prs = [
+    pr(20, 2),
+    pr(21, 3, { review: { state: 'FAILURE', at: ago(1) }, verdicts: [{ result: 'reject' }] }),
+    pr(22, 4, { review: { state: 'SUCCESS', at: ago(1) } }),
+  ];
+  return { issues, prs, runs: { 3: [{ role: 'worker', thread: 'T3', at: ago(60) }] }, afterMerge: am('queued') };
+}
+
+test('paused: no agent starts, the approved pull request still merges, a note says so and the heartbeat rests', () => {
+  assert.deepEqual(kinds(plan(snap(everything()), cfg())), ['merge:4', 'rework:3', 'review:2', 'after-merge:', 'start:1']);
+  const p = plan(snap({ ...everything(), machine: { paused: { at: ago(30), reason: 'memory is short today' } } }), cfg());
+  assert.deepEqual(kinds(p), ['merge:4']);
+  for (const kind of ['start', 'review', 'rework', 'after-merge']) assert.equal(p.actions.some((a) => a.do === kind), false, kind);
+  assert.equal(p.heartbeat, 'pause');
+  assert.match(p.notes.join(' '), /paused on this machine since 2026-01-01 11:30 UTC \(memory is short today\)/);
+  assert.equal(p.paused.reason, 'memory is short today');
+});
+
+test('paused with nothing to merge plans nothing that starts an agent', () => {
+  const p = plan(snap({ issues: [task(1, 'ready'), task(2, 'ready')], machine: { paused: { at: ago(1), reason: null } } }), cfg());
+  assert.deepEqual(p.actions, []);
+  assert.equal(p.heartbeat, 'pause');
+  assert.match(p.notes.join(' '), /paused/);
+});
+
+test('at the daily cap no task starts and a note names when the next may; a review is still planned', () => {
+  const issues = [task(1, 'ready'), task(2, 'ready'), task(3, 'in-review')];
+  const machine = { starts: [ago(600), ago(60)] };
+  const p = plan(snap({ issues, prs: [pr(10, 3)], machine }), cfg({ maxStartsPerDay: 2 }));
+  assert.deepEqual(kinds(p), ['review:3']);
+  // The older of the two starts was 10 hours ago, so a start is free again 14 hours from now.
+  assert.equal(p.limits.nextStartAt, '2026-01-02T02:00:00.000Z');
+  assert.match(p.notes.join(' '), /daily cap of 2 started tasks \(2 in the last 24 hours\): #1, #2; the next may start at 2026-01-02 02:00 UTC/);
+  assert.equal(p.running.startsLast24h, 2);
+  assert.equal(p.heartbeat, 'run');
+});
+
+test('the daily cap also holds when it was set on this machine only', () => {
+  const p = plan(snap({ issues: [task(1, 'ready')], machine: { limits: { startsPerDay: 2 }, starts: [ago(600), ago(60)] } }), cfg());
+  assert.deepEqual(p.actions, []);
+  assert.equal(p.limits.atDailyCap, true);
+  assert.deepEqual(p.limits.tightenedHere, ['maxStartsPerDay']);
+  // Nothing else would wake the engine when the cap frees a start.
+  assert.equal(p.heartbeat, 'run');
+});
+
+test('a start older than 24 hours does not count against the daily cap', () => {
+  const issues = [task(1, 'ready'), task(2, 'ready')];
+  const p = plan(snap({ issues, machine: { starts: [ago(25 * 60), ago(60)] } }), cfg({ maxStartsPerDay: 2 }));
+  assert.deepEqual(kinds(p), ['start:1']);
+  assert.equal(p.limits.atDailyCap, false);
+  assert.match(p.notes.join(' '), /daily cap of 2 started tasks \(1 in the last 24 hours\): #2/);
+});
+
+test('a rework is not held by the daily cap', () => {
+  const issues = [task(1, 'ready'), task(3, 'in-review')];
+  const prs = [pr(10, 3, { review: { state: 'FAILURE', at: ago(1) }, verdicts: [{ result: 'reject' }] })];
+  const p = plan(snap({ issues, prs, runs: { 3: [{ role: 'worker', thread: 'T3', at: ago(60) }] }, machine: { starts: [ago(5)] } }), cfg({ maxStartsPerDay: 1 }));
+  assert.deepEqual(kinds(p), ['rework:3']);
 });

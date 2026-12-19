@@ -5,16 +5,16 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
 import { AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, briefProblems, marker, mergeRules, parseFields, sections, setDependsOn, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
-import { plan, requiredChecksState } from '../lib/plan.mjs';
+import { limitsInForce, plan, requiredChecksState } from '../lib/plan.mjs';
 import { afterMergeSteps, comment, currentBranch, fetchSnapshot, issueComments, loadConfig, pickPlaybook, repoContext, setState } from '../lib/snapshot.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, machineDefaults, machinePlaybookPath, privateTermsPath, readMachinePlaybook, readState as readProjectState, writeMachinePlaybook, writeState } from '../lib/state.mjs';
+import { HOME, listStates, machineDefaults, machinePlaybookPath, privateTermsPath, readMachinePlaybook, readState as readProjectState, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { bodyFor, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect } from '../lib/setup.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -113,6 +113,18 @@ function readAfterMergeSteps(ctx) {
 const setAfterMerge = (ctx, sha, state, description) =>
   ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, { state, context: AFTER_MERGE_CONTEXT, description: statusDescription(description) });
 
+// `crew limit` flags and the key each is kept under in the project's record on this machine.
+const LIMIT_FLAGS = { workers: 'workers', reviewers: 'reviewers', agents: 'agents', 'starts-per-day': 'startsPerDay' };
+// The config key each of those tightens.
+const LIMIT_KEYS = { workers: 'maxWorkers', reviewers: 'maxReviewers', agents: 'maxAgents', startsPerDay: 'maxStartsPerDay' };
+
+/** The limits of a project: its own, those set on this machine, and the ones in force. */
+function limitsReport(ctx, cfg) {
+  const { limits = null, paused = null } = readProjectState(ctx.slug);
+  const project = Object.fromEntries(Object.values(LIMIT_KEYS).map((k) => [k, cfg[k] ?? null]));
+  return { repo: ctx.slug, inForce: limitsInForce(cfg, limits), project, machine: limits, paused };
+}
+
 function findPr(snap, prNumber) {
   const pr = snap.prs.find((p) => p.number === prNumber);
   if (!pr) throw new CrewError(`Pull request #${prNumber} is not open.`);
@@ -185,6 +197,8 @@ const commands = {
       doneLast24h: done,
       answeredLast24h: answered,
       capacity: p.running,
+      limits: p.limits,
+      paused: p.paused,
       engine: engineState(ctx),
       protected: isProtected(ctx),
       notes: p.notes,
@@ -194,9 +208,20 @@ const commands = {
     const line = (i, extra = '') => `  #${i.number} ${i.title}${extra}`;
     const block = (title, rows, count = rows.length) => (rows.length ? [`${title} (${count})`, ...rows, ''] : []);
     const shownReady = ready.slice(0, 15);
+    const utc = (iso) => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
+    // What holds this project back on this machine today, beyond what its config says.
+    const limitWords = { maxWorkers: 'workers', maxReviewers: 'reviewers', maxAgents: 'agents in total', maxStartsPerDay: 'tasks started per 24 hours' };
+    const holds = [
+      ...(p.paused ? [`PAUSED on this machine since ${utc(p.paused.at ?? snap.now)}${p.paused.reason ? `: ${p.paused.reason}` : ''}. No agent is started; approved work still merges. \`crew resume\` lifts it.`] : []),
+      ...(p.limits.tightenedHere.length
+        ? [`Limits set on this machine: ${p.limits.tightenedHere.map((k) => `${limitWords[k]}: ${p.limits.inForce[k]} (the project's own: ${cfg[k] ?? 'none'})`).join(', ')}. \`crew limit --clear\` removes them.`]
+        : []),
+      ...(p.limits.atDailyCap ? [`At its daily cap: ${p.running.startsLast24h} task(s) started in the last 24 hours. The next may start at ${utc(p.limits.nextStartAt)}.`] : []),
+    ];
     const text = [
       `${ctx.slug}${ctx.public ? ' (PUBLIC: anyone can read what is written here)' : ''} · ${snap.now.slice(0, 16).replace('T', ' ')} UTC`,
       '',
+      ...(holds.length ? [...holds, ''] : []),
       ...block(`Working ${p.running.workers}/${p.running.maxWorkers}`, board.working.map((t) => line(t, t.pullRequest ? ` · reworking PR #${t.pullRequest}` : ''))),
       ...block('In review', board.inReview.map((t) => line(t, ` · PR #${t.pullRequest ?? '?'} ${t.review}`))),
       ...block('Needs a look', flagged.flatMap((f) => [line(f), ...f.notes.map((n) => `      ${n}`)]), flagged.length),
@@ -487,6 +512,8 @@ const commands = {
     if (typeof flags.reason === 'string') data.reason = flags.reason;
     const words = attach ? (flags.rework ? 'A worker is reworking the pull request.' : 'A worker has started.') : 'Reserved for a worker.';
     comment(ctx, 'issue', n, `${words} ${marker('run', data)}`);
+    // A task reserved for a new worker counts against the daily cap. Reworks and the second call (with --ref) do not.
+    if (!attach && !flags.rework) recordStart(ctx.slug, data.at);
     print({ claimed: n, role, ref: data.ref ?? null });
   },
 
@@ -588,6 +615,42 @@ const commands = {
       return print({ afterMerge: ok ? 'success' : 'failure', commit: sha, description: statusDescription(note) });
     }
     throw new CrewError(usage);
+  },
+
+  /**
+   * Limits for this project on this machine, from the next tick: `crew limit [--workers N] [--reviewers N]
+   * [--agents N] [--starts-per-day N]`, or `--clear`. They can only tighten the project's own, and need no pull
+   * request: what a machine can take changes from day to day. Without flags it prints the limits in force.
+   */
+  limit({ flags }) {
+    const { ctx, cfg } = load(flags);
+    const given = Object.keys(LIMIT_FLAGS).filter((f) => flags[f] !== undefined);
+    if (flags.clear && given.length) throw new CrewError('Give either --clear or new limits, not both.');
+    if (flags.clear) writeState(ctx.slug, { limits: null });
+    else if (given.length) {
+      const limits = { ...(readProjectState(ctx.slug).limits ?? {}) };
+      for (const f of given) {
+        const n = typeof flags[f] === 'string' ? Number(flags[f]) : NaN;
+        if (!Number.isInteger(n) || n < 1) throw new CrewError(`--${f} takes a whole number of at least 1, got "${flags[f] === true ? '' : flags[f]}". To stop all new work, use \`crew pause\`.`);
+        limits[LIMIT_FLAGS[f]] = n;
+      }
+      writeState(ctx.slug, { limits });
+    }
+    print(limitsReport(ctx, cfg));
+  },
+
+  /** Starts no more agents for this project on this machine until `crew resume`. Running agents finish. */
+  pause({ flags }) {
+    const { ctx, cfg } = load(flags);
+    const reason = typeof flags.reason === 'string' && flags.reason.trim() ? flags.reason.trim() : null;
+    writeState(ctx.slug, { paused: { at: now(), reason } });
+    print(limitsReport(ctx, cfg));
+  },
+
+  resume({ flags }) {
+    const { ctx, cfg } = load(flags);
+    writeState(ctx.slug, { paused: null });
+    print(limitsReport(ctx, cfg));
   },
 
   /** Local facts about the engine on this machine: `crew engine --thread <id> --schedule <id> --project <id>`. */
@@ -793,6 +856,10 @@ const commands = {
       defaults: machineDefaults(),
       privateTerms: privateTerms().length,
       machinePlaybook: existsSync(machinePlaybookPath()) ? machinePlaybookPath().replace(/\\/g, '/') : null,
+      // Limits and pauses set on this machine with `crew limit` and `crew pause`, per project that has any.
+      projects: listStates()
+        .filter((r) => r.limits || r.paused)
+        .map((r) => ({ repo: r.repo, limits: r.limits ?? null, paused: r.paused ?? null })),
       documentation: HOMEPAGE || null,
     });
   },
@@ -843,6 +910,9 @@ Manager
   ready <issue...>                       a draft becomes startable
   ask --title T --body-file F [--blocks <task>]
   after-merge queue                      run the playbook's after-merge steps again, for the head of the base branch
+  limit [--workers N] [--reviewers N] [--agents N] [--starts-per-day N] | --clear
+                                         tighten this project's limits on this machine, from the next tick
+  pause [--reason "..."]                 start no agents for this project on this machine      resume
   answer <question> --body-file F | --text "..."
   block <issue> --reason "..."
 
