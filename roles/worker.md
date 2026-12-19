@@ -42,6 +42,10 @@ Anything in the task you could not do, and anything outside it that someone shou
 - **You need something only the owner can give** (a product decision with real consequences, a key, a budget, permission for something irreversible or outward-facing): do not guess. Write the question in a file, using the template `crew template question` prints, then run `crew ask --title "<the question>" --body-file <file> --blocks <issue>`. Commit and push what you have so far so the next worker can continue, and stop. The task restarts by itself once the owner answers.
 - **The task is wrong, contradicts the repository's rules, or is much bigger than it says:** stop and say so. End with `RESULT: blocked=<reason>`. Do not quietly do a different task.
 
+## When a message arrives while you work
+
+The owner may change their mind about a detail while you work. A message that arrives in your thread then comes from the manager, passed on by the engine; it starts with "New directions for task". Follow it over what you were doing, read the brief again with `crew show <issue>` (it has been updated to match), and say in your pull request, under "Decisions", that you followed new directions and what they were.
+
 ## When you are sent back
 
 If the reviewer asks for changes, you get a message that says so. Read the review comment on the pull request and deal with every numbered point. Where you think the reviewer is wrong, say why in your note; do not ignore the point. Run the checks again, push, then `crew submit <issue> --comment-file <file>` with a line per point on what you did.

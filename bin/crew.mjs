@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, afterMergeStatus, briefProblems, closedInBody, isOutside, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readMarkers, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, CANCEL_HEADING, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeStatus, briefProblems, closedInBody, isOutside, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
@@ -19,7 +19,7 @@ import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'here']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -808,6 +808,87 @@ const commands = {
     commands.release({ pos, flags: { ...flags, block: true } });
   },
 
+  /**
+   * The manager stops work on a task: `crew cancel <issue> --reason "..." [--draft]`. Only the engine can reach the
+   * agents, so this records the request; the next tick stops them (`stop` in `crew next`) and runs `crew stopped`.
+   */
+  cancel({ pos, flags }) {
+    const { ctx } = load(flags);
+    const n = number(pos[0], 'an issue number');
+    if (typeof flags.reason !== 'string' || !flags.reason.trim()) throw new CrewError('Say why with --reason "...": it goes on the task and on its pull request, if it has one.');
+    const issue = viewIssue(ctx, n);
+    const labels = labelNames(issue);
+    if (issue.state !== 'OPEN' || !labels.includes('task')) throw new CrewError(`#${n} is not an open task.`);
+    const state = ['ready', 'in-progress', 'in-review'].find((s) => labels.includes(s));
+    if (!state) throw new CrewError(`#${n} is ${labels.includes('blocked') ? 'blocked' : 'a draft'}: nothing is running for it, so there is nothing to stop. Edit its brief, or close it.`);
+    const draft = Boolean(flags.draft);
+    comment(ctx, 'issue', n, `${CANCEL_HEADING} ${flags.reason.trim()}\n\n${marker('cancel', { at: now(), draft })}`);
+    print({ cancel: n, state, then: draft ? 'draft' : 'ready', next: 'Wake the engine: it stops the agents on this task and puts it back.' });
+  },
+
+  /**
+   * The engine has stopped the agents of a cancelled task: `crew stopped <issue> [--also 13,14] [--draft]`. The task
+   * goes back to `ready`, or to a draft if the request asked for it. Its open pull request is closed with a comment
+   * that says why; the branch is kept, since the next worker may want what is on it.
+   */
+  stopped({ pos, flags }) {
+    const { ctx, cfg } = load(flags);
+    const n = number(pos[0], 'an issue number');
+    const also = alsoOf(flags, n);
+    const issue = viewIssue(ctx, n);
+    const { cancel, stopped } = readRequests(issue.comments);
+    const request = cancel[cancel.length - 1];
+    const done = stopped[stopped.length - 1];
+    if (!request || (done && Date.parse(done.at) >= Date.parse(request.at))) throw new CrewError(`No cancel request is waiting on #${n}. \`crew cancel ${n} --reason "..."\` makes one.`);
+    const state = request.draft || flags.draft ? 'draft' : 'ready';
+    const tasks = [n, ...also];
+    const prefix = `${cfg.branchPrefix}${n}-`;
+    const open = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,headRefName,isCrossRepository,closingIssuesReferences']);
+    // A stranger's pull request is never the crew's to close, even when it names the task.
+    const prs = open.filter((p) => !p.isCrossRepository && ((p.closingIssuesReferences ?? []).some((i) => tasks.includes(i.number)) || p.headRefName.startsWith(prefix)));
+    for (const p of prs) {
+      comment(ctx, 'pr', p.number, `Closed: task #${n} was cancelled, so this work is not wanted as it is. ${request.reason || 'No reason given.'}\n\nThe branch \`${p.headRefName}\` is kept.`);
+      // No --delete-branch: the branch stays, and that flag reaches into local worktrees (AGENTS.md rule 7).
+      gh(['pr', 'close', String(p.number), ...ctx.R]);
+    }
+    for (const m of tasks) setState(ctx, m, state);
+    const words = state === 'draft' ? 'back to a draft' : 'back to ready; a new worker starts from the brief as it is now';
+    comment(ctx, 'issue', n, `Stopped: ${words}.${prs.length ? ` Closed ${prs.map((p) => `#${p.number}`).join(', ')}.` : ''} ${marker('stopped', { at: now(), state })}`);
+    for (const m of also) comment(ctx, 'issue', m, `Stopped together with #${n}: ${words}.`);
+    print({ stopped: n, ...(also.length ? { also } : {}), state, closed: prs.map((p) => p.number) });
+  },
+
+  /**
+   * The manager has new directions for the worker on a task: `crew steer <issue> --body-file <file>`. The next tick
+   * sends them into the worker's thread (`steer` in `crew next`) and runs `crew steered`.
+   */
+  steer({ pos, flags }) {
+    const { ctx } = load(flags);
+    const n = number(pos[0], 'an issue number');
+    const text = readText(flags).trim();
+    if (!text) throw new CrewError('The directions are empty.');
+    const issue = viewIssue(ctx, n);
+    const labels = labelNames(issue);
+    if (issue.state !== 'OPEN' || !labels.includes('task')) throw new CrewError(`#${n} is not an open task.`);
+    comment(ctx, 'issue', n, `${STEER_HEADING}\n\n${text}\n\n${marker('steer', { at: now() })}`);
+    const working = labels.includes('in-progress');
+    print({
+      steer: n,
+      working,
+      next: working
+        ? 'Wake the engine: it sends the directions to the worker.'
+        : `No worker is on #${n} now, so the engine will not send them unless one takes it up again. To stop the work instead: \`crew cancel ${n}\`.`,
+    });
+  },
+
+  /** The engine has sent the manager's new directions to the worker, or the manager drops them: `crew steered <issue>`. */
+  steered({ pos, flags }) {
+    const { ctx } = load(flags);
+    const n = number(pos[0], 'an issue number');
+    comment(ctx, 'issue', n, `The new directions are handled; they are not sent again. ${marker('steered', { at: now() })}`);
+    print({ steered: n });
+  },
+
   'review-start'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
     const { pr, task, others } = findPr(fetchSnapshot(ctx, cfg), number(pos[0], 'a pull request number'));
@@ -1365,6 +1446,8 @@ Manager
   answer <question> --body-file F | --text "..."
   counter [set <name> <number>]          the numbers handed out to tasks that carry Takes:
   block <issue> --reason "..." [--also 13,14]
+  cancel <issue> --reason "..." [--draft]  stop the work on a task; it goes back to ready (or a draft) and starts afresh
+  steer <issue> --body-file F | --text "..."   new directions for the worker on a task
 
 Engine
   brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S]
@@ -1376,6 +1459,8 @@ Engine
   after-merge start --ref R [--sha S] [--thread T]   record that an agent runs the after-merge steps of S (default: the head)
   flag <issue|playbook> --note "..."          leave a note for the manager      unflag <issue...>
   asked <question...> [--thread T]            mark questions as shown to the owner
+  stopped <issue> [--also 13,14]              the agents of a cancelled task are stopped: put it back, close its pull request
+  steered <issue>                             the new directions were sent (the manager: drop them)
   engine [--thread T --schedule S --project P]
 
 Worker and reviewer

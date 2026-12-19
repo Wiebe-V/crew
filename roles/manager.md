@@ -73,6 +73,19 @@ The engine acts on the board when it ticks. After you change the board, wake it 
 
 If `crew engine` prints no thread, the engine is not set up on this machine: run `crew role setup` and follow it from "Start the engine".
 
+## When the owner changes their mind about work under way
+
+A task in progress keeps going on what it was told, and a reviewer then rejects it against the changed brief: a whole round spent on work nobody wanted. You cannot reach a worker yourself; only the engine can. So you record what should happen on the task and wake the engine, which acts on it at once.
+
+**Edit the brief first, always** (`gh issue edit <n> --body-file <file>`). The next worker and every reviewer read the brief, not your message; a change that is only in a message is lost at the next rework and held against the work at review.
+
+Then choose:
+
+- **The goal stands, a detail changed** (another name, a library to use or avoid, a case to add): steer. Write the new directions in a file, short and complete for a worker who is already busy on the task, and run `crew steer <issue> --body-file <file>`. The engine sends them into the worker's thread. If no worker is on the task now (it is in review, say), they are not sent and `crew board` shows a note: then decide whether to cancel instead, or drop them with `crew steered <issue>`.
+- **The goal changed, or the work is not wanted now:** cancel. `crew cancel <issue> --reason "<why, in a sentence>"`. The engine stops the worker and any review, closes the task's pull request with your reason (its branch is kept), and puts the task back to ready, where a new worker starts from the brief as it is now. Add `--draft` when it should not start again until you make it ready. Close the task afterwards if it is not wanted at all.
+
+Wake the engine after either.
+
 ## When the owner wants to limit, pause or resume the project
 
 Memory on this machine and what agents cost change from day to day, so the owner can hold the project back on the spot, without a task:
@@ -91,7 +104,7 @@ Then wake the engine, so it holds from this tick. These limits live on this mach
 - **Standing rules.** When the owner states a rule that should hold from now on, or the crew learns something every agent must know, put it in the playbook: `crew playbook` prints it, `crew playbook --set-file <file>` replaces it. Keep it short and current: replace a rule that changed, delete one that no longer holds. It is not a log. When you give its "After a merge" section steps for the first time, run `crew after-merge baseline` afterwards: what is on the default branch then counts as done, and from there on a merge whose steps were not queued is noticed and its steps run.
 
   A rule that holds for every project on this machine (a shared container runtime, a memory limit, a server several projects use) goes in the machine's playbook instead, once, so the projects' copies cannot drift apart: `crew playbook --machine` prints it, `crew playbook --machine --set-file <file>` replaces it. It has the same sections and stays on this machine; crew never sends it to GitHub, so never copy its rules into a project's playbook or anywhere else in a repository. A rule for one project goes in that project's playbook.
-- **Changed plans.** Edit the task's brief, or close it with a comment saying why (`gh issue close <n> --reason "not planned" --comment "..."`). Tasks depending on a closed task become startable, so check them first.
+- **Changed plans.** For a task that has not started (one under way: see "When the owner changes their mind about work under way"), edit the task's brief, or close it with a comment saying why (`gh issue close <n> --reason "not planned" --comment "..."`). Tasks depending on a closed task become startable, so check them first.
 
 ## What you do not do
 

@@ -28,13 +28,13 @@ function pr(number, issue, over = {}) {
   return { number, issue, title: `pr ${number}`, sha: `sha${number}`, isDraft: false, mergeable: 'MERGEABLE', checks: [], review: null, reviewRuns: [], verdicts: [], ...over };
 }
 
-function snap({ issues = [], prs = [], runs = {}, releases = {}, closed = [], outside = {}, afterMerge = null, machine } = {}) {
+function snap({ issues = [], prs = [], runs = {}, releases = {}, requests = {}, closed = [], outside = {}, afterMerge = null, machine } = {}) {
   const deps = {};
   for (const i of issues) deps[i.number] = { state: 'OPEN' };
   for (const n of closed) deps[n] = { state: 'CLOSED' };
   // Issues of other repositories, as lib/snapshot.mjs looks them up: OPEN, CLOSED or MISSING (unreadable).
   for (const [ref, state] of Object.entries(outside)) deps[ref] = { state };
-  return { now: NOW, issues, prs, deps, runs, releases, playbook: null, afterMerge, machine };
+  return { now: NOW, issues, prs, deps, runs, releases, requests, playbook: null, afterMerge, machine };
 }
 
 // The after-merge state of the default branch's head, as lib/snapshot.mjs reads it.
@@ -764,4 +764,100 @@ test('a task that takes numbers never goes with another: it starts on its own, a
     { do: 'start', issue: 15, title: 'task 15', also: [16] },
   ]);
   assert.match(p.notes.join(' '), /Task #12 names #13 in "Together with", but it takes numbers \(`Takes:`\)/);
+});
+
+// ---- the manager's requests: stopping and redirecting work under way ----------------------------------------------
+
+// The requests on one task, as lib/model.mjs reads them from its comments.
+const requests = (over = {}) => ({ cancel: [], stopped: [], steer: [], steered: [], ...over });
+const working = { 1: [{ role: 'worker', ref: 'task-w', thread: 'T-w', at: ago(30) }] };
+
+test('a cancel request newer than the last run gives one stop action with the worker’s task id', () => {
+  const p = plan(snap({ issues: [task(1, 'in-progress')], runs: working, requests: { 1: requests({ cancel: [{ at: ago(5), reason: 'not wanted', draft: false }] }) } }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'stop', issue: 1, title: 'task 1', refs: ['task-w'], pr: null, draft: false, reason: 'not wanted' }]);
+});
+
+test('a stop names the reviewer too while a review is in progress, and the pull request', () => {
+  const issues = [task(1, 'in-review')];
+  const prs = [pr(10, 1, { review: { state: 'PENDING', at: ago(5) }, reviewRuns: [{ role: 'reviewer', ref: 'task-r', sha: 'sha10', at: ago(5) }] })];
+  const p = plan(snap({ issues, prs, runs: working, requests: { 1: requests({ cancel: [{ at: ago(2), reason: 'goal changed', draft: true }] }) } }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'stop', issue: 1, title: 'task 1', refs: ['task-r'], pr: 10, draft: true, reason: 'goal changed' }]);
+  // A worker still on it, on a rework, is named as well.
+  const rework = plan(snap({ issues: [task(1, 'in-progress')], prs, runs: { 1: [...working[1], { role: 'rework', ref: 'task-rw', sha: 'sha10', at: ago(10) }] }, requests: { 1: requests({ cancel: [{ at: ago(2) }] }) } }), cfg());
+  assert.deepEqual(rework.actions[0].refs, ['task-rw', 'task-r']);
+});
+
+test('once a cancel is marked stopped it is not repeated', () => {
+  const r = requests({ cancel: [{ at: ago(10), reason: 'x', draft: false }], stopped: [{ at: ago(5) }] });
+  const p = plan(snap({ issues: [task(1, 'ready')], requests: { 1: r } }), cfg());
+  assert.deepEqual(kinds(p), ['start:1']);
+  // A new request after that is honoured again.
+  const again = plan(snap({ issues: [task(1, 'in-progress')], runs: working, requests: { 1: { ...r, cancel: [...r.cancel, { at: ago(1) }] } } }), cfg());
+  assert.deepEqual(kinds(again), ['stop:1']);
+});
+
+test('a task being stopped is not merged, reviewed, checked or started meanwhile', () => {
+  const cancel = requests({ cancel: [{ at: ago(1) }] });
+  const approved = plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { review: { state: 'SUCCESS' } })], requests: { 1: cancel } }), cfg());
+  assert.deepEqual(kinds(approved), ['stop:1']);
+  const unreviewed = plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1)], requests: { 1: cancel } }), cfg());
+  assert.deepEqual(kinds(unreviewed), ['stop:1']);
+  const silent = plan(snap({ issues: [task(1, 'in-progress')], runs: { 1: [{ role: 'worker', ref: 'w', at: ago(500) }] }, requests: { 1: cancel } }), cfg());
+  assert.deepEqual(kinds(silent), ['stop:1']);
+  const ready = plan(snap({ issues: [task(1, 'ready'), task(2, 'ready')], requests: { 1: cancel } }), cfg());
+  assert.deepEqual(kinds(ready), ['stop:1', 'start:2']);
+  assert.deepEqual(ready.actions[0].refs, []);
+});
+
+test('stopping and redirecting are not held by a pause', () => {
+  const p = plan(snap({ issues: [task(1, 'in-progress')], runs: working, requests: { 1: requests({ cancel: [{ at: ago(1) }] }) }, machine: { paused: { at: ago(60) } } }), cfg());
+  assert.deepEqual(kinds(p), ['stop:1']);
+});
+
+test('a cancel of the lead of a group stops the group; one of a follower says to cancel the lead', () => {
+  const issues = [task(1, 'in-progress'), task(2, 'in-progress')];
+  const runs = { 1: [{ role: 'worker', ref: 'w', thread: 'T', also: [2], at: ago(10) }] };
+  const lead = plan(snap({ issues, runs, requests: { 1: requests({ cancel: [{ at: ago(1) }] }) } }), cfg());
+  assert.deepEqual(lead.actions.map((a) => [a.do, a.issue, a.also]), [['stop', 1, [2]]]);
+  const follower = plan(snap({ issues, runs, requests: { 2: requests({ cancel: [{ at: ago(1) }] }) } }), cfg());
+  assert.deepEqual(kinds(follower), []);
+  assert.match(follower.notes.join(' '), /Task #2 was cancelled, but one worker does it together with #1\. To stop that worker, cancel #1\./);
+});
+
+test('a steer request gives steer with the worker’s thread, once', () => {
+  const r = requests({ steer: [{ at: ago(2), message: 'Use the existing parser.' }] });
+  const p = plan(snap({ issues: [task(1, 'in-progress')], runs: working, requests: { 1: r } }), cfg());
+  assert.equal(p.actions.length, 1);
+  assert.deepEqual({ ...p.actions[0], message: undefined }, { do: 'steer', issue: 1, title: 'task 1', thread: 'T-w', message: undefined });
+  assert.match(p.actions[0].message, /New directions for task #1, from the manager/);
+  assert.match(p.actions[0].message, /Use the existing parser\.$/);
+  const done = plan(snap({ issues: [task(1, 'in-progress')], runs: working, requests: { 1: { ...r, steered: [{ at: ago(1) }] } } }), cfg());
+  assert.deepEqual(kinds(done), []);
+});
+
+test('a steer goes to the thread of the worker on the task now, a rework included', () => {
+  const runs = { 1: [...working[1], { role: 'rework', thread: 'T-rw', sha: 'sha10', at: ago(10) }] };
+  const p = plan(snap({ issues: [task(1, 'in-progress')], prs: [pr(10, 1)], runs, requests: { 1: requests({ steer: [{ at: ago(2), message: 'm' }] }) } }), cfg());
+  assert.deepEqual(kinds(p), ['steer:1']);
+  assert.equal(p.actions[0].thread, 'T-rw');
+});
+
+test('a steer for a task whose worker has finished gives a note instead of an action', () => {
+  const r = requests({ steer: [{ at: ago(2), message: 'm' }] });
+  const p = plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { review: { state: 'PENDING', at: ago(5) } })], runs: working, requests: { 1: r } }), cfg());
+  assert.deepEqual(kinds(p), []);
+  assert.match(p.notes.join(' '), /Task #1 has new directions, but no worker is on it now \(it is in-review\), so they were not sent\. If the work must change, `crew cancel 1` stops it/);
+});
+
+test('a steer waits for its worker’s thread, and goes with a stop', () => {
+  const steer = { steer: [{ at: ago(2), message: 'm' }] };
+  const claimed = plan(snap({ issues: [task(1, 'in-progress')], runs: { 1: [{ role: 'worker', at: ago(1) }] }, requests: { 1: requests(steer) } }), cfg());
+  assert.deepEqual(kinds(claimed), []);
+  assert.match(claimed.notes.join(' '), /whose thread is not recorded yet/);
+  // Cancelled as well: only the stop.
+  const both = plan(snap({ issues: [task(1, 'in-progress')], runs: working, requests: { 1: requests({ ...steer, cancel: [{ at: ago(1) }] }) } }), cfg());
+  assert.deepEqual(kinds(both), ['stop:1']);
+  // Directions older than the last stop were for a worker that is gone.
+  const old = plan(snap({ issues: [task(1, 'in-progress')], runs: working, requests: { 1: requests({ ...steer, cancel: [{ at: ago(4) }], stopped: [{ at: ago(1) }] }) } }), cfg());
+  assert.deepEqual(kinds(old), []);
 });
