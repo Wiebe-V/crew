@@ -175,6 +175,14 @@ The config is what the project intends, and changing it is a task with a review.
 
 `crew board` shows such limits, a pause, and when the daily cap is reached. crew cannot see how many tokens an agent uses; what it can count is how much work it starts.
 
+Several projects on one machine each plan alone, so their limits add up: three projects allowing three agents each can run nine. To cap the machine as a whole, set `machine.maxAgents` in the machine's `defaults.json` (left out, there is no such limit):
+
+```json
+{ "machine": { "maxAgents": 4 } }
+```
+
+Every `crew next` writes how many agents its project runs, with the agents that tick starts, into the project's record on the machine. A project starts a new agent only while the machine has room: the limit, less what the other projects run, less what it runs itself. Its own limits still apply, merges never wait, and whoever ticks first takes the room. A count more than three hours old is not counted, because that project's engine is not ticking; the notes say so. `crew where` shows the limit and each project's count.
+
 What belongs to your machine and not to a repository lives in `~/.crew`: your usual models (`defaults.json`), where each project's engine thread is, your private terms, the limits and pauses above, and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
 
 Each project also has a **playbook**, an issue holding its standing rules in sections per role. Agents get the sections that concern them in their brief. It is short on purpose and it is not a log.
@@ -206,7 +214,6 @@ Early. crew was built in December 2026 to run Xeek's own projects, and it runs i
 
 On the way:
 
-- One limit on agents across all projects on a machine
 - Tasks that depend on a task in another repository
 - Recurring chores, filed by the engine when they are due
 - A report of what each task cost
