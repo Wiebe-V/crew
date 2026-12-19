@@ -158,6 +158,10 @@ Together with: #47
 
 A task starts only when everything it depends on is closed, questions for you included. Two tasks with the same area never run at the same time, which is how you keep agents out of each other's way. `Together with` names small tasks in the same part of the code that one worker does in the same pull request: they start together when they are ready, the reviewer checks the change against every one of them, and all of them close when it merges. One that cannot start yet is left out, and the board says so.
 
+### Jobs
+
+Some work ends in a result, not in a change to the code: running something long and paid for, changing a setting on a server, moving data. The manager files it as a **job** (`crew task --job`), a task labelled `job` whose brief also has a required `## What must not happen` section. Its worker follows [`roles/job.md`](roles/job.md): it does exactly the steps the brief gives, records every command and what it printed, stops at the first surprise, and does anything irreversible, outward-facing or costing money only when the brief names your answer that approved it. It hands in with `crew report <issue> --result done|failed`, which posts the record on the issue. A new agent then checks that report against the world, reading only, and records its verdict on the issue (`crew verdict --job`). An approved job is closed (`crew close`); a rejected one goes back to its worker, with the same limit on rounds as a pull request; a failure the reviewer confirmed comes to you. As everywhere, a report or verdict by someone without write access is ignored.
+
 ## Configuration
 
 `.crew/config.json` in the project:
