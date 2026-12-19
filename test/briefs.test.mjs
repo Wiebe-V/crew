@@ -30,3 +30,13 @@ test('the roles use the engine thread title, and the manager knows how to rerun 
   assert.match(firstRun, /t3_thread_update\(\{ action: "rename", title: <threadTitle> \}\)/);
   assert.match(readFileSync(`${KIT}/roles/manager.md`, 'utf8'), /`crew after-merge queue`/);
 });
+
+test('the engine takes a questions thread out of its group, between the launch and crew asked', () => {
+  const engine = readFileSync(`${KIT}/roles/engine.md`, 'utf8');
+  const askOwner = engine.slice(engine.indexOf('### `ask-owner`'), engine.indexOf('## First run'));
+  const launch = askOwner.indexOf('t3_thread_launch(');
+  const ungroup = askOwner.indexOf('t3_thread_group({ action: "ungroup", threadId: <new thread id> })');
+  const asked = askOwner.indexOf('crew asked');
+  assert.ok(launch >= 0 && ungroup > launch && asked > ungroup);
+  assert.match(askOwner, /If the call fails, go on/);
+});
