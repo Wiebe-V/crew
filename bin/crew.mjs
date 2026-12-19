@@ -4,13 +4,13 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, CANCEL_HEADING, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeStatus, briefProblems, closedInBody, isOutside, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeStatus, briefProblems, closedInBody, isOutside, jobBriefProblems, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { queueAfterMerge } from '../lib/after-merge.mjs';
-import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, engineThreadTitle, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
+import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, listStates, machineDefaults, machineLoad, machinePlaybookPath, machineProject, setMachineProject, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
@@ -271,6 +271,23 @@ function findPr(snap, prNumber) {
   return { pr, task, others };
 }
 
+/**
+ * An open job (a task labelled `job`) with where it stands: its labels, its reports, the verdicts on them, and its
+ * newest report. Throws for anything else, with what to do instead.
+ */
+function openJob(ctx, n) {
+  const issue = viewIssue(ctx, n);
+  const labels = labelNames(issue);
+  if (issue.state !== 'OPEN' || !labels.includes('task')) throw new CrewError(`#${n} is not an open task.`);
+  if (!labels.includes('job')) throw new CrewError(`#${n} is a task, not a job: it ends in a pull request (\`crew submit\`, \`crew verdict <pr>\`, \`crew merge\`).`);
+  const job = readJob(issue.comments);
+  const report = job.reports[job.reports.length - 1] ?? null;
+  return { issue, labels, job, report, verdicts: report ? job.verdicts.filter((v) => v.report === report.at) : [] };
+}
+
+/** The issue number given with `--job <issue>`, or null without the flag. */
+const jobFlag = (flags) => (flags.job === undefined ? null : number(flags.job === true ? '' : flags.job, 'the job\'s issue number after --job'));
+
 const commands = {
   // ---- reading the board -------------------------------------------------------------------------------------
 
@@ -335,12 +352,21 @@ const commands = {
       // What can start comes first, in the order the engine will take it.
       .sort((a, b) => Math.sign(a.waitsFor.length) - Math.sign(b.waitsFor.length) || Number(b.priority) - Number(a.priority) || a.number - b.number);
     const reviewWord = (pr) => ({ SUCCESS: 'approved', FAILURE: `sent back (round ${pr.verdicts.length})`, PENDING: 'being reviewed' })[pr?.review?.state] ?? 'waiting for a reviewer';
+    // A job's newest report, as the planner judges it: a verdict on it, a reviewer on it, or neither yet.
+    const jobWord = (t) => {
+      const j = snap.jobs?.[t.number] ?? {};
+      const report = (j.reports ?? []).at(-1);
+      if (!report) return 'no report';
+      const v = (j.verdicts ?? []).filter((x) => x.report === report.at).at(-1);
+      if (v) return v.result === 'approve' ? (report.result === 'done' ? 'approved' : 'failure confirmed') : `sent back (round ${(j.verdicts ?? []).filter((x) => x.result === 'reject').length})`;
+      return (j.reviewRuns ?? []).some((r) => r.report === report.at) ? 'being reviewed' : 'waiting for a reviewer';
+    };
     const board = {
       repo: ctx.slug,
       public: ctx.public,
       at: snap.now,
       working: by('in-progress').map((t) => ({ number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null })),
-      inReview: tasks.filter(reviewing).map((t) => ({ number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null, review: reviewWord(prOf(t)) })),
+      inReview: tasks.filter(reviewing).map((t) => (t.job ? { number: t.number, title: t.title, job: true, pullRequest: null, review: jobWord(t) } : { number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null, review: reviewWord(prOf(t)) })),
       ready,
       blocked: by('blocked').map((t) => ({ number: t.number, title: t.title })),
       drafts: by('draft').filter((t) => !reviewing(t)).map((t) => ({ number: t.number, title: t.title })),
@@ -375,7 +401,7 @@ const commands = {
       '',
       ...(holds.length ? [...holds, ''] : []),
       ...block(`Working ${p.running.workers}/${p.running.maxWorkers}`, board.working.map((t) => line(t, t.pullRequest ? ` · reworking PR #${t.pullRequest}` : ''))),
-      ...block('In review', board.inReview.map((t) => line(t, ` · PR #${t.pullRequest ?? '?'} ${t.review}`))),
+      ...block('In review', board.inReview.map((t) => line(t, t.job ? ` · job report ${t.review}` : ` · PR #${t.pullRequest ?? '?'} ${t.review}`))),
       ...block('Needs a look', flagged.flatMap((f) => [line(f), ...f.notes.map((n) => `      ${n}`)]), flagged.length),
       ...block('Waiting on the owner', board.waitingOnOwner.map((q) => line(q, q.shown ? '' : ' · not shown yet'))),
       ...block('Blocked', board.blocked.map((t) => line(t))),
@@ -482,6 +508,17 @@ const commands = {
       if (!open.length) throw new CrewError('No questions are waiting on the owner.');
       return print(inboxBrief(ctx, open));
     }
+    // A job is reviewed and reworked on its issue: there is no pull request to name.
+    const jobN = jobFlag(flags);
+    if (jobN != null && (role === 'reviewer' || role === 'rework')) {
+      const task = snap.issues.find((i) => i.number === jobN && i.job);
+      if (!task) throw new CrewError(`#${jobN} is not an open job.`);
+      if (role === 'rework') return print(jobReworkBrief(ctx, cfg, snap, task));
+      const j = snap.jobs?.[jobN] ?? readJob(issueComments(ctx, jobN));
+      const report = j.reports.at(-1);
+      if (!report) throw new CrewError(`Job #${jobN} has no report to review yet.`);
+      return print(jobReviewerBrief(ctx, cfg, snap, task, report, j.verdicts.length + 1));
+    }
     const n = number(pos[1], 'an issue or pull request number');
     // The numbers handed out to the task are in its claim comment. The engine asks for a worker's brief right after
     // `crew claim`, while GitHub's listings by label may not show the task under any label yet, so the snapshot can
@@ -490,6 +527,10 @@ const commands = {
     if (role === 'worker') {
       const task = snap.issues.find((i) => i.number === n && i.kind === 'task');
       if (!task) throw new CrewError(`#${n} is not an open task.`);
+      if (task.job) {
+        if (flags.also !== undefined) throw new CrewError(`#${n} is a job: it is done on its own, never together with other tasks.`);
+        return print(jobBrief(ctx, cfg, withOwnRuns(task), task));
+      }
       // The tasks it goes with: as given, else as it was claimed (`crew claim <issue> --also ...`).
       const own = withOwnRuns(task);
       const claimed = (own.runs[n] ?? []).filter((r) => r.role === 'worker').pop()?.also ?? [];
@@ -504,7 +545,7 @@ const commands = {
     const { pr, task, others } = findPr(snap, n);
     if (role === 'reviewer') return print(reviewerBrief(ctx, cfg, withOwnRuns(task), pr, task, others));
     if (role === 'rework') return print(reworkBrief(ctx, cfg, snap, pr, task, typeof flags.reason === 'string' ? flags.reason : 'review', others));
-    throw new CrewError('Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason review|conflict|checks] | inbox | after-merge [--sha S]');
+    throw new CrewError('Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|checks] | rework --job <issue> | inbox | after-merge [--sha S]');
   },
 
   /**
@@ -539,12 +580,23 @@ const commands = {
     let body = readText(flags);
     // `--depends 1,2` or `--depends "#1, owner/name#34"`: read as a `Depends on:` line, with bare numbers allowed.
     if (typeof flags.depends === 'string') body = setDependsOn(body, parseFields(`Depends on: ${flags.depends.replace(/(^|[\s,])(\d+)/g, '$1#$2')}`, ctx.slug).deps);
+    // A job's limits are checked even on a draft, and --force does not skip them: what must not happen is decided
+    // before anything else about a job, because a job acts on the world, often beyond undoing.
+    const job = flags.job === true;
+    if (flags.job !== undefined && !job) throw new CrewError('--job takes no value: `crew task --job --title T --body-file F`.');
+    const limits = job ? jobBriefProblems(body) : [];
+    if (limits.length) throw new CrewError(`This job's brief is refused:\n- ${limits.join('\n- ')}`);
     // A draft may be a stub; it is checked when it becomes ready.
     const problems = flags.ready ? briefProblems(body) : [];
     if (problems.length && !flags.force) throw new CrewError(`This brief is not ready for a worker:\n- ${problems.join('\n- ')}\nFix it, file it without --ready as a draft, or pass --force.`);
-    const labels = ['task', ...(flags.ready ? ['ready'] : []), ...(flags.priority ? ['priority'] : [])];
+    // A project set up before jobs existed has no `job` label yet.
+    if (job) {
+      const [name, color, description] = LABELS.find(([l]) => l === 'job');
+      gh(['label', 'create', name, ...ctx.R, '--color', color, '--description', description, '--force']);
+    }
+    const labels = ['task', ...(job ? ['job'] : []), ...(flags.ready ? ['ready'] : []), ...(flags.priority ? ['priority'] : [])];
     const url = gh(['issue', 'create', ...ctx.R, '--title', flags.title, '--label', labels.join(','), '--body-file', '-'], { input: body }).trim();
-    print({ issue: Number(url.split('/').pop()), url, state: flags.ready ? 'ready' : 'draft' });
+    print({ issue: Number(url.split('/').pop()), url, state: flags.ready ? 'ready' : 'draft', ...(job ? { job: true } : {}) });
   },
 
   /**
@@ -618,6 +670,9 @@ const commands = {
       const issue = viewIssue(ctx, n);
       const problems = [...briefProblems(issue.body), ...numberProblemsOf(ctx, issue)];
       if (problems.length && !flags.force) throw new CrewError(`#${n} is not ready for a worker:\n- ${problems.join('\n- ')}`);
+      // Not skipped by --force: see `crew task --job`.
+      const limits = labelNames(issue).includes('job') ? jobBriefProblems(issue.body) : [];
+      if (limits.length) throw new CrewError(`Job #${n} is not ready for a worker:\n- ${limits.join('\n- ')}`);
       setState(ctx, n, 'ready');
       done.push(n);
     }
@@ -870,6 +925,14 @@ const commands = {
 
   'review-start'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
+    const jobN = jobFlag(flags);
+    if (jobN != null) {
+      // A job has no commit to put a status on: the reviewer is recorded on its issue, against the report it verifies.
+      const { report } = openJob(ctx, jobN);
+      if (!report) throw new CrewError(`Job #${jobN} has no report to review yet.`);
+      comment(ctx, 'issue', jobN, `Review started. ${marker('run', { role: 'reviewer', ref: flags.ref ?? null, thread: flags.thread ?? null, report: report.at, at: now() })}`);
+      return print({ reviewing: jobN, job: true, report: report.at });
+    }
     const { pr, task, others } = findPr(fetchSnapshot(ctx, cfg), number(pos[0], 'a pull request number'));
     ghApi('POST', `repos/${ctx.slug}/statuses/${pr.sha}`, { state: 'pending', context: REVIEW_CONTEXT, description: 'A crew reviewer is on it' });
     comment(ctx, 'pr', pr.number, `Review started. ${marker('run', { role: 'reviewer', ref: flags.ref ?? null, thread: flags.thread ?? null, sha: pr.sha, at: now() })}`);
@@ -881,6 +944,12 @@ const commands = {
   /** A reviewer died without a verdict: clear the pending mark so the next tick starts another. */
   'review-clear'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
+    const jobN = jobFlag(flags);
+    if (jobN != null) {
+      openJob(ctx, jobN);
+      comment(ctx, 'issue', jobN, `The review did not finish; another will start. ${marker('review-cleared', { at: now() })}`);
+      return print({ cleared: jobN, job: true });
+    }
     const { pr } = findPr(fetchSnapshot(ctx, cfg), number(pos[0], 'a pull request number'));
     ghApi('POST', `repos/${ctx.slug}/statuses/${pr.sha}`, { state: 'error', context: REVIEW_CONTEXT, description: 'The review did not finish; another will start' });
     print({ cleared: pr.number });
@@ -1189,10 +1258,55 @@ const commands = {
     print({ submitted: n, ...(tasks.length > 1 ? { also: tasks.slice(1) } : {}), pr: url, commit: git(['rev-parse', 'HEAD'], { cwd: ctx.root }) });
   },
 
+  /**
+   * Hands a job in: `crew report <issue> --result done|failed --body-file <file>`. The record of what was done goes on
+   * the issue as a comment, and the job moves to review, where a new agent verifies it against the world.
+   */
+  report({ pos, flags }) {
+    const { ctx } = load(flags);
+    const n = number(pos[0], 'the job\'s issue number');
+    if (!JOB_RESULTS.includes(flags.result)) throw new CrewError(`Pass --result ${JOB_RESULTS.join(' or --result ')}.`);
+    const { labels } = openJob(ctx, n);
+    if (!labels.includes('in-progress')) throw new CrewError(`Job #${n} is not in progress, so there is no worker's report to hand in.`);
+    const body = readText(flags).trim();
+    if (!body) throw new CrewError('The report is empty. It is the record of every command and what it printed.');
+    const at = now();
+    comment(ctx, 'issue', n, `## Job report: ${flags.result}\n\n${body}\n\n${marker('report', { result: flags.result, at })}`);
+    setState(ctx, n, 'in-review');
+    print({ reported: n, result: flags.result, at, state: 'in-review' });
+  },
+
+  /** Closes a job whose newest report says it is done and was approved by a reviewer: `crew close <issue>`. */
+  close({ pos, flags }) {
+    const { ctx } = load(flags);
+    const n = number(pos[0], 'the job\'s issue number');
+    const { report, verdicts } = openJob(ctx, n);
+    const refuse = (why) => print({ closed: false, job: n, why });
+    if (!report) return refuse('It has no report.');
+    const verdict = verdicts[verdicts.length - 1];
+    if (verdict?.result !== 'approve') return refuse(`Its report of ${report.at} has no approving verdict.`);
+    if (report.result !== 'done') return refuse(`Its report says it ${report.result}: a confirmed failure goes to the owner, not to done.`);
+    gh(['issue', 'close', String(n), ...ctx.R, '--reason', 'completed']);
+    editLabels(ctx, n, { remove: ['ready', 'in-progress', 'in-review', 'blocked'] });
+    print({ closed: true, job: n, report: report.at });
+  },
+
   /** The reviewer's decision, tied to the commit it reviewed. */
   verdict({ pos, flags }) {
     const { ctx, cfg } = load(flags);
     if (Boolean(flags.approve) === Boolean(flags.reject)) throw new CrewError('Give exactly one of --approve or --reject.');
+    const jobN = jobFlag(flags);
+    if (jobN != null) {
+      // On a job, the verdict is a comment on its issue that names the report it was given on. Like every marker, it
+      // counts only when its author has write access.
+      const { labels, report } = openJob(ctx, jobN);
+      if (!labels.includes('in-review') || !report) throw new CrewError(`Job #${jobN} has no report waiting for review.`);
+      const body = readText(flags).trim();
+      const result = flags.approve ? 'approve' : 'reject';
+      const heading = flags.approve ? '## Job review: approved' : '## Job review: changes needed';
+      comment(ctx, 'issue', jobN, `${heading}\n\nOn the report of ${report.at} (${report.result}).\n\n${body}\n\n${marker('verdict', { result, report: report.at, at: now() })}`);
+      return print({ verdict: result, job: jobN, report: report.at, result: report.result });
+    }
     if (typeof flags.sha !== 'string') throw new CrewError('Pass --sha <the commit you reviewed>.');
     const { pr } = findPr(fetchSnapshot(ctx, cfg), number(pos[0], 'a pull request number'));
     if (!pr.sha.startsWith(flags.sha) || flags.sha.length < 7) {
@@ -1311,10 +1425,10 @@ const commands = {
     print({ repo: ctx.slug, dir, playbook: playbook.number, ruleset, afterMergeBaseline, next: 'Run `crew role setup` and follow it from "Start the engine".' });
   },
 
-  /** Prints a role's instructions: `crew role engine|manager|worker|reviewer|after-merge|setup`. Agents read their role this way. */
+  /** Prints a role's instructions: `crew role engine|manager|worker|job|reviewer|after-merge|setup`. Agents read their role this way. */
   role({ pos }) {
     const file = join(KIT, 'roles', `${pos[0]}.md`);
-    if (!pos[0] || !/^[a-z-]+$/.test(pos[0]) || !existsSync(file)) throw new CrewError('Usage: crew role engine | manager | worker | reviewer | after-merge | setup');
+    if (!pos[0] || !/^[a-z-]+$/.test(pos[0]) || !existsSync(file)) throw new CrewError('Usage: crew role engine | manager | worker | job | reviewer | after-merge | setup');
     print(readFileSync(file, 'utf8').trimEnd());
   },
 
@@ -1388,7 +1502,8 @@ Read the board
   playbook --machine [--set-file <file>] the rules for every project on this machine (never sent to GitHub)
 
 Manager
-  task --title T --body-file F [--ready] [--priority] [--depends 1,2]
+  task --title T --body-file F [--ready] [--priority] [--depends 1,2] [--job]
+                                         --job: work that ends in a reviewed report, not a pull request
   import <file.json> [--update] [--dry-run]   many tasks at once, referring to each other by key
   ready <issue...>                       a draft becomes startable
   ask --title T --body-file F [--blocks <task>]
@@ -1408,10 +1523,12 @@ Manager
 
 Engine
   brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S]
+  brief reviewer --job <issue> | rework --job <issue>
   claim <issue> [--also 13,14] [--ref R --thread T] [--rework --reason R]
   release <issue> --reason "..." [--block] [--also 13,14]
-  review-start <pr> --ref R [--thread T]      review-clear <pr>
+  review-start <pr> --ref R [--thread T]      review-clear <pr>      (for a job: --job <issue> instead of <pr>)
   merge <pr>                                  queues the after-merge steps, if the playbook has any
+  close <issue>                               closes a job whose report is done and approved
   chore <key>                                 file a recurring chore from .crew/chores.json as a ready task
   after-merge start --ref R [--sha S] [--thread T]   record that an agent runs the after-merge steps of S (default: the head)
   flag <issue|playbook> --note "..."          leave a note for the manager      unflag <issue...>
@@ -1423,6 +1540,8 @@ Engine
 Worker and reviewer
   submit <task> [--also 13,14] --title T --body-file F   (again after rework: submit <task> [--also 13,14] --comment-file F)
   verdict <pr> --sha S --approve|--reject --body-file F
+  report <job> --result done|failed --body-file F        hand a job in
+  verdict --job <issue> --approve|--reject --body-file F
 
 After-merge agent
   after-merge done --sha S --result ok|failed [--note "..."]

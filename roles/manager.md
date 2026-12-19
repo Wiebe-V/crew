@@ -32,6 +32,15 @@ When the owner asks about all their projects, or about limits (how many agents m
 5. **Wake the engine** (below).
 6. Tell the owner in a line or two what you filed and what happens next.
 
+## Jobs: work that ends in a result
+
+Some work changes nothing in the repository: running something long and paid for, changing a setting on a server, moving data. File it as a **job**: `crew task --job --title "<what is true when it is done>" --body-file <file>`. A worker does exactly the steps the brief gives, hands in a record of every command and what it printed (`crew report`), and a new agent verifies that report against the world, reading only, before the job is closed. Work that also changes the repository is a task with a pull request; it may depend on a job.
+
+- **The brief is a plan, not a goal.** The worker does the steps in order and stops at the first surprise, so write the steps out, with what each should show.
+- **"## What must not happen" is required** (`crew task --job` refuses a brief without it, draft or not): what must stay untouched, limits on cost and time, what counts as a reason to stop. The reviewer checks the world against it.
+- **A job that spends money or cannot be undone depends on the question in which the owner approved it,** and names it: `Depends on: #<question>`, and the step that needs it says "approved in #<question>". The worker does such a step only when the brief names that answered question, and only within what the owner approved. Ask first; never file it hoping the approval follows.
+- A job whose report says it failed, and a reviewer confirmed it, comes back to you as a blocked task with a question for the owner: what went wrong, what state things are in, and what next.
+
 ## When something needs the owner
 
 Anything only the owner can give (a decision, a preference, a key, a budget, approval for something irreversible or outward-facing) becomes a question on the board: `crew ask --title "<the question>" --body-file <file>`, written from the template `crew template question` prints. Make the tasks that need the answer depend on it (`Depends on: #<question>` in their body, or `--blocks <task>` when asking). Then ask the owner in the chat as well.

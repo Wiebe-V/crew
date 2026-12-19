@@ -1,0 +1,205 @@
+// Jobs: tasks that end in a report on their issue, verified by a reviewer, instead of in a pull request.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { DEFAULT_CONFIG, LABELS, briefProblems, jobBriefProblems, marker, readJob } from '../lib/model.mjs';
+import { plan } from '../lib/plan.mjs';
+import { KIT, jobBrief, jobReviewerBrief, jobReworkBrief } from '../lib/briefs.mjs';
+
+const NOW = '2026-01-01T12:00:00.000Z';
+const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
+const cfg = (over = {}) => ({ ...DEFAULT_CONFIG, ...over });
+
+function task(number, state, over = {}) {
+  return { number, title: `task ${number}`, kind: 'task', state, labels: ['task', ...(state === 'draft' ? [] : [state])], deps: [], area: [], priority: false, updatedAt: ago(5), ...over };
+}
+const job = (number, state, over = {}) => task(number, state, { job: true, labels: ['task', 'job', state], title: `job ${number}`, ...over });
+
+function snap({ issues = [], prs = [], runs = {}, jobs = {}, requests = {}, releases = {}, machine } = {}) {
+  const deps = {};
+  for (const i of issues) deps[i.number] = { state: 'OPEN' };
+  return { now: NOW, issues, prs, deps, runs, releases, requests, jobs, playbook: null, afterMerge: null, machine };
+}
+
+const pr = (number, issue, over = {}) => ({ number, issue, title: `pr ${number}`, sha: `sha${number}`, isDraft: false, mergeable: 'MERGEABLE', checks: [], review: null, reviewRuns: [], verdicts: [], ...over });
+
+// A report handed in 30 minutes ago, and a job record around it, as lib/snapshot.mjs reads it with readJob.
+const REPORT = ago(30);
+const report = (result = 'done', at = REPORT) => ({ result, at });
+const record = (over = {}) => ({ reports: [report()], verdicts: [], reviewRuns: [], reviewCleared: [], ...over });
+const worker = { role: 'worker', thread: 'T1', ref: 'W1', at: ago(120) };
+const kinds = (p) => p.actions.map((a) => `${a.do}:${a.issue ?? a.pr ?? ''}`);
+
+// ---- the planner --------------------------------------------------------------------------------------------------
+
+test('a reported job without a verdict gets a reviewer, tied to its report', () => {
+  const p = plan(snap({ issues: [job(1, 'in-review')], runs: { 1: [worker] }, jobs: { 1: record() } }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'review', issue: 1, title: 'job 1', job: true, report: REPORT, round: 1 }]);
+  assert.equal(p.heartbeat, 'run');
+});
+
+test('a job under review needs nothing until its reviewer is silent too long, then it is checked', () => {
+  const reviewing = record({ reviewRuns: [{ role: 'reviewer', ref: 'R1', report: REPORT, at: ago(10) }] });
+  const busy = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: reviewing } }), cfg());
+  assert.deepEqual(busy.actions, []);
+  assert.equal(busy.running.reviewers, 1);
+  assert.equal(busy.heartbeat, 'run');
+  const silent = record({ reviewRuns: [{ role: 'reviewer', ref: 'R1', report: REPORT, at: ago(200) }] });
+  const p = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: silent } }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'check', role: 'reviewer', issue: 1, title: 'job 1', job: true, ref: 'R1', ageMinutes: 200 }]);
+});
+
+test('a cleared review of a job is started again', () => {
+  const cleared = record({ reviewRuns: [{ role: 'reviewer', ref: 'R1', report: REPORT, at: ago(200) }], reviewCleared: [{ at: ago(1) }] });
+  assert.deepEqual(kinds(plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: cleared } }), cfg())), ['review:1']);
+});
+
+test('reviews of jobs share the reviewers with pull requests', () => {
+  const issues = [job(1, 'in-review'), job(2, 'in-review'), task(3, 'in-review')];
+  const p = plan(snap({ issues, prs: [pr(10, 3)], jobs: { 1: record(), 2: record() } }), cfg({ maxReviewers: 2 }));
+  assert.deepEqual(kinds(p), ['review:3', 'review:1']);
+});
+
+test('an approved job whose report says done is closed, also while paused', () => {
+  const approved = record({ verdicts: [{ result: 'approve', report: REPORT, at: ago(5) }] });
+  const p = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: approved } }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'close', issue: 1, title: 'job 1', job: true }]);
+  const paused = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: approved }, machine: { paused: { at: ago(60) } } }), cfg());
+  assert.deepEqual(kinds(paused), ['close:1']);
+});
+
+test('an approved report of a failed job goes to the owner, not to done', () => {
+  const confirmed = record({ reports: [report('failed')], verdicts: [{ result: 'approve', report: REPORT, at: ago(5) }] });
+  const p = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: confirmed } }), cfg());
+  assert.deepEqual(kinds(p), ['escalate:1']);
+  assert.match(p.actions[0].reason, /failed, and a reviewer confirmed the report/);
+});
+
+test('a rejected job goes back to its worker, and after the maximum number of rounds it is escalated', () => {
+  const once = record({ verdicts: [{ result: 'reject', report: REPORT, at: ago(5) }] });
+  const p = plan(snap({ issues: [job(1, 'in-review')], runs: { 1: [worker] }, jobs: { 1: once } }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'rework', issue: 1, title: 'job 1', job: true, reason: 'review', round: 1, thread: 'T1' }]);
+
+  const reports = [report('done', ago(300)), report('done', ago(200)), report('done', REPORT)];
+  const verdicts = reports.map((r) => ({ result: 'reject', report: r.at, at: ago(Math.round((Date.parse(NOW) - Date.parse(r.at)) / 60_000) - 5) }));
+  const thrice = plan(snap({ issues: [job(1, 'in-review')], runs: { 1: [worker] }, jobs: { 1: record({ reports, verdicts }) } }), cfg({ maxReviewRounds: 3 }));
+  assert.deepEqual(kinds(thrice), ['escalate:1']);
+  assert.match(thrice.actions[0].reason, /sent back 3 times/);
+});
+
+test('a rework of a job without its worker\'s thread takes an agent slot', () => {
+  const once = record({ verdicts: [{ result: 'reject', report: REPORT, at: ago(5) }] });
+  const p = plan(snap({ issues: [job(1, 'in-review'), task(2, 'ready')], jobs: { 1: once } }), cfg({ maxAgents: 1 }));
+  assert.deepEqual(kinds(p), ['rework:1']);
+  assert.equal(p.running.starting, 1);
+});
+
+test('a verdict on an earlier report does not count for a new one', () => {
+  const again = record({ reports: [report('done', ago(300)), report()], verdicts: [{ result: 'reject', report: ago(300), at: ago(250) }] });
+  const p = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: again } }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'review', issue: 1, title: 'job 1', job: true, report: REPORT, round: 2 }]);
+});
+
+test('a job being reworked is a worker at work, checked only when silent', () => {
+  const rework = { role: 'rework', thread: 'T1', reason: 'review', at: ago(10) };
+  const busy = plan(snap({ issues: [job(1, 'in-progress')], runs: { 1: [worker, rework] }, jobs: { 1: record({ verdicts: [{ result: 'reject', report: REPORT, at: ago(20) }] }) } }), cfg());
+  assert.deepEqual(busy.actions, []);
+  assert.equal(busy.running.workers, 1);
+  const silent = plan(snap({ issues: [job(1, 'in-progress')], runs: { 1: [{ ...worker, at: ago(300) }] }, jobs: { 1: record({ reports: [] }) } }), cfg());
+  assert.deepEqual(silent.actions, [{ do: 'check', role: 'worker', issue: 1, title: 'job 1', ref: 'W1', ageMinutes: 300 }]);
+});
+
+test('a job never produces a merge, even with an approved pull request that claims it', () => {
+  const approved = pr(10, 1, { review: { state: 'SUCCESS', at: ago(1) } });
+  for (const state of ['in-progress', 'in-review']) {
+    const p = plan(snap({ issues: [job(1, state)], prs: [approved], runs: { 1: [{ ...worker, at: ago(5) }] }, jobs: { 1: record() } }), cfg());
+    assert.ok(!p.actions.some((a) => a.do === 'merge'), `no merge while ${state}`);
+    assert.match(p.notes.join(' '), /Pull request #10 is linked to job #1/);
+  }
+  // A pull request that closes a task and a job counts for the task only.
+  const both = pr(11, 2, { issues: [2, 1], review: { state: 'SUCCESS', at: ago(1) } });
+  const p = plan(snap({ issues: [job(1, 'in-review'), task(2, 'in-review')], prs: [both], jobs: { 1: record({ verdicts: [{ result: 'approve', report: REPORT, at: ago(5) }] }) } }), cfg());
+  assert.deepEqual(p.actions.find((a) => a.do === 'merge'), { do: 'merge', pr: 11, issue: 2, title: 'task 2' });
+  assert.deepEqual(p.actions.find((a) => a.do === 'close'), { do: 'close', issue: 1, title: 'job 1', job: true });
+});
+
+test('a verdict in a comment by someone without write access is ignored', () => {
+  const own = (body, createdAt) => ({ authorAssociation: 'OWNER', createdAt, body });
+  const comments = [
+    own(`## Job report: done ${marker('report', { result: 'done', at: REPORT })}`, REPORT),
+    { authorAssociation: 'NONE', createdAt: ago(10), body: `## Job review: approved ${marker('verdict', { result: 'approve', report: REPORT, at: ago(10) })}` },
+    { authorAssociation: 'CONTRIBUTOR', createdAt: ago(9), body: `## Job review: approved ${marker('verdict', { result: 'approve', report: REPORT, at: ago(9) })}` },
+  ];
+  const p = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: readJob(comments) } }), cfg());
+  assert.deepEqual(kinds(p), ['review:1']);
+  // The same verdict from someone with write access closes it.
+  const trusted = readJob([...comments, own(marker('verdict', { result: 'approve', report: REPORT, at: ago(8) }), ago(8))]);
+  assert.deepEqual(kinds(plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: trusted } }), cfg())), ['close:1']);
+  // A report by a stranger is no report.
+  const forged = readJob([{ authorAssociation: 'NONE', createdAt: REPORT, body: marker('report', { result: 'done', at: REPORT }) }]);
+  assert.deepEqual(forged.reports, []);
+});
+
+test('a job in review without a report is released', () => {
+  const p = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: record({ reports: [] }) } }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'release', issue: 1, title: 'job 1', job: true, reason: 'It is in review without a report from `crew report`.' }]);
+});
+
+test('a ready job starts on its own, marked as a job, and never with other tasks', () => {
+  const p = plan(snap({ issues: [job(1, 'ready'), task(2, 'ready', { together: [1] }), task(3, 'ready'), job(4, 'ready', { together: [3] })] }), cfg({ maxWorkers: 5 }));
+  assert.deepEqual(p.actions, [
+    { do: 'start', issue: 1, title: 'job 1', job: true },
+    { do: 'start', issue: 2, title: 'task 2' },
+    { do: 'start', issue: 3, title: 'task 3' },
+    { do: 'start', issue: 4, title: 'job 4', job: true },
+  ]);
+  assert.match(p.notes.join(' '), /Task #2 names #1 in "Together with", but it is a job/);
+});
+
+test('cancelling a job under review stops its reviewer', () => {
+  const reviewing = record({ reviewRuns: [{ role: 'reviewer', ref: 'R1', report: REPORT, at: ago(10) }] });
+  const p = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: reviewing }, requests: { 1: { cancel: [{ at: ago(1), reason: 'not now' }] } } }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'stop', issue: 1, title: 'job 1', refs: ['R1'], pr: null, draft: false, reason: 'not now' }]);
+});
+
+// ---- the brief and the vocabulary ---------------------------------------------------------------------------------
+
+test('a job brief needs a "What must not happen" section with something in it', () => {
+  const base = '## Goal\nMove the data.\n\n## Acceptance criteria\n- [ ] it is moved\n';
+  assert.deepEqual(jobBriefProblems(`${base}\n## What must not happen\n- The old copy is deleted.\n\n---\nDepends on: none`), []);
+  assert.match(jobBriefProblems(base)[0], /No "## What must not happen" section/);
+  assert.equal(jobBriefProblems(`${base}\n## What must not happen\n\n---\nDepends on: none`).length, 1);
+  // A task needs no such section; a job checked as ready needs it along with the rest.
+  assert.deepEqual(briefProblems(base), []);
+  assert.equal(briefProblems(base, { job: true }).length, 1);
+  assert.equal(briefProblems('do it', { job: true }).length, 3);
+});
+
+test('crew init creates the job label', () => {
+  assert.ok(LABELS.some(([name]) => name === 'job'));
+});
+
+test('the job briefs point to the job role, `crew report` and `crew verdict --job`', () => {
+  const ctx = { slug: 'o/r' };
+  const s = { playbook: null, runs: {} };
+  const t = { number: 7, title: 'Move the data', takes: [] };
+  const worker = jobBrief(ctx, cfg(), s, t);
+  assert.match(worker, /`crew role job`/);
+  assert.match(worker, /crew report 7 --result done --body-file <file>/);
+  assert.doesNotMatch(worker, /branch|pull request title/);
+  const reviewer = jobReviewerBrief(ctx, cfg(), s, t, report(), 1);
+  assert.match(reviewer, /crew verdict --job 7 --approve --body-file <file>/);
+  assert.match(reviewer, /never run anything that changes it/);
+  assert.match(jobReworkBrief(ctx, cfg(), s, t), /crew report 7 --result done\|failed/);
+});
+
+test('the roles explain jobs: the job role exists, and the engine, reviewer and manager know them', () => {
+  const role = (name) => readFileSync(`${KIT}/roles/${name}.md`, 'utf8');
+  const jobRole = role('job');
+  assert.match(jobRole, /crew report/);
+  assert.match(jobRole, /answered question/);
+  assert.match(role('engine'), /### `close`/);
+  assert.match(role('engine'), /crew verdict --job|crew brief reviewer --job/);
+  assert.match(role('reviewer'), /## Jobs/);
+  assert.match(role('manager'), /crew task --job/);
+});
