@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, afterMergeStatus, briefProblems, isOutside, marker, mergeRules, parseFields, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, afterMergeStatus, briefProblems, isOutside, marker, mergeArgs, mergeMethodProblem, mergeRules, parseFields, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
@@ -698,9 +698,12 @@ const commands = {
     print({ cleared: pr.number });
   },
 
-  /** Squash-merges a pull request, but only if the reviewer passed exactly the commit that is its head now. */
+  /** Merges a pull request with the project's `mergeMethod`, but only if the reviewer passed exactly the commit that is its head now. */
   merge({ pos, flags }) {
     const { ctx, cfg } = load(flags);
+    // A broken setting is the project's to fix, not something the next tick will see differently: fail loudly.
+    const problem = mergeMethodProblem(cfg);
+    if (problem) throw new CrewError(`Not merged: ${problem}`);
     const snap = fetchSnapshot(ctx, cfg);
     const { pr, task } = findPr(snap, number(pos[0], 'a pull request number'));
     const refuse = (why) => print({ merged: false, pr: pr.number, why });
@@ -711,8 +714,7 @@ const commands = {
     if (pr.mergeable !== 'MERGEABLE') return refuse(`GitHub says it is ${String(pr.mergeable).toLowerCase()}.`);
     if (cfg.titlePattern && !new RegExp(cfg.titlePattern).test(pr.title)) return refuse(`Its title does not match ${cfg.titlePattern}.`);
 
-    // --match-head-commit: if anything was pushed since the verdict, GitHub refuses instead of merging unreviewed work.
-    gh(['pr', 'merge', String(pr.number), ...ctx.R, '--squash', '--match-head-commit', pr.sha]);
+    gh(mergeArgs(cfg, pr.number, ctx.R, pr.sha));
     const closed = viewIssue(ctx, task.number);
     if (closed.state === 'OPEN') gh(['issue', 'close', String(task.number), ...ctx.R, '--reason', 'completed']);
     editLabels(ctx, task.number, { remove: ['ready', 'in-progress', 'in-review', 'blocked'] });
@@ -1139,6 +1141,7 @@ const commands = {
     if (missing.length) problems.push(`Labels missing: ${missing.join(', ')}. Run \`crew init\`.`);
     if (cfg.missing) problems.push('No .crew/config.json on the default branch. Run `crew init` (and merge its pull request if it opened one).');
     if (!agents.out.includes('crew:start')) problems.push('AGENTS.md has no crew pointer on the default branch, so a new chat will not know it is the manager.');
+    if (!cfg.missing && mergeMethodProblem(cfg)) problems.push(mergeMethodProblem(cfg));
     if (!cfg.missing && !cfg.checks.length && !cfg.requiredChecks.length) problems.push('No checks configured: reviewers have nothing fixed to run. Set "checks" in .crew/config.json.');
     const books = openPlaybooks(ctx);
     if (books.length > 1) problems.push(`More than one open playbook: ${books.map((n) => `#${n}`).join(', ')}. crew uses #${books[0]}, the oldest; move anything the others say into it and close them.`);
