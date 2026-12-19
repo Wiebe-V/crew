@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, CANCEL_HEADING, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeStatus, briefProblems, closedInBody, isOutside, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
-import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
+import { limitsInForce, othersRunning, plan, questionWaitsFor, requiredChecksState, waitsForWork } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { queueAfterMerge } from '../lib/after-merge.mjs';
@@ -327,7 +327,9 @@ const commands = {
     const prOf = (t) => snap.prs.find((x) => (x.issues ?? [x.issue]).includes(t.number));
     // A task an open pull request covers counts as in review, even one still labelled ready.
     const reviewing = (t) => t.state === 'in-review' || (['ready', 'draft'].includes(t.state) && prOf(t) && !prOf(t).fork);
+    // A question that waits for work (`crew ask --after`) is not on the owner yet: it is shown with the work it names.
     const questions = snap.issues.filter((i) => i.labels.includes('needs-owner'));
+    const forWork = questions.filter((q) => waitsForWork(q, snap.deps));
     const startNow = new Set(p.actions.filter((a) => a.do === 'start').flatMap((a) => [a.issue, ...(a.also ?? [])]));
     const ready = by('ready')
       .filter((t) => !reviewing(t))
@@ -348,7 +350,8 @@ const commands = {
       blocked: by('blocked').map((t) => ({ number: t.number, title: t.title })),
       drafts: by('draft').filter((t) => !reviewing(t)).map((t) => ({ number: t.number, title: t.title })),
       needsALook: flagged,
-      waitingOnOwner: questions.map((q) => ({ number: q.number, title: q.title, shown: q.labels.includes('asked') })),
+      waitingOnOwner: questions.filter((q) => !forWork.includes(q)).map((q) => ({ number: q.number, title: q.title, shown: q.labels.includes('asked') })),
+      waitingForWork: forWork.map((q) => ({ number: q.number, title: q.title, waitsFor: questionWaitsFor(q, snap.deps) })),
       doneLast24h: done,
       answeredLast24h: answered,
       capacity: p.running,
@@ -381,6 +384,7 @@ const commands = {
       ...block('In review', board.inReview.map((t) => line(t, ` · PR #${t.pullRequest ?? '?'} ${t.review}`))),
       ...block('Needs a look', flagged.flatMap((f) => [line(f), ...f.notes.map((n) => `      ${n}`)]), flagged.length),
       ...block('Waiting on the owner', board.waitingOnOwner.map((q) => line(q, q.shown ? '' : ' · not shown yet'))),
+      ...block('Questions waiting for work', board.waitingForWork.map((q) => line(q, ` · put to the owner when ${q.waitsFor.map(refText).join(', ')} ${q.waitsFor.length === 1 ? 'is' : 'are'} done`))),
       ...block('Blocked', board.blocked.map((t) => line(t))),
       ...block('Ready', [
         ...shownReady.map((t) => line(t, `${t.priority ? ' · priority' : ''}${t.waitsFor.length ? ` · waits for ${t.waitsFor.map(refText).join(', ')}` : startNow.has(t.number) ? ' · starts on the next tick' : ''}`)),
@@ -481,7 +485,8 @@ const commands = {
       return print(afterMergeBrief(ctx, cfg, snap, afterMergeCommit(ctx, cfg, flags), steps));
     }
     if (role === 'inbox') {
-      const open = snap.issues.filter((i) => i.labels.includes('needs-owner'));
+      // A question that waits for work is not the owner's yet; the tick after that work closes asks it.
+      const open = snap.issues.filter((i) => i.labels.includes('needs-owner') && !waitsForWork(i, snap.deps));
       if (!open.length) throw new CrewError('No questions are waiting on the owner.');
       return print(inboxBrief(ctx, open));
     }
@@ -629,15 +634,28 @@ const commands = {
 
   /**
    * A question for the owner. With --blocks, the named task waits for the answer and its worker is freed.
-   * With --here, a manager puts it to the owner in its own chat: it is filed already marked as shown, as `crew asked`
-   * marks it, so the engine never opens a second thread to ask it again.
+   * With --after, the question waits for the named issues instead: it is put to the owner once they are closed, for a
+   * question that only makes sense once some work is done. With --here, a manager puts it to the owner in its own
+   * chat: it is filed already marked as shown, as `crew asked` marks it, so the engine never opens a second thread to
+   * ask it again.
    */
   ask({ flags }) {
     const { ctx } = load(flags);
     if (typeof flags.title !== 'string') throw new CrewError('Give the question a --title that is the question itself.');
+    let body = readText(flags);
+    if (flags.after !== undefined) {
+      if (flags.here) {
+        throw new CrewError('--after and --here do not go together: --here says the owner is being shown the question now, --after that they are shown it once the work is done. Leave off --here and the engine asks it then.');
+      }
+      const after = typeof flags.after === 'string' ? numberList(flags.after) : null;
+      if (!after?.length) throw new CrewError(`--after takes the numbers of the issues the question waits for, like --after 12 or --after 12,13; got "${flags.after === true ? '' : flags.after}".`);
+      // Checked before the question is filed: one that waits for an issue that does not exist would never be asked.
+      for (const m of after) viewIssue(ctx, m);
+      body = setDependsOn(body, [...parseFields(body, ctx.slug).deps, ...after]);
+    }
     // The label goes on as the issue is made: a tick in between would otherwise see a question nobody was shown.
     const labels = flags.here ? 'needs-owner,asked' : 'needs-owner';
-    const url = gh(['issue', 'create', ...ctx.R, '--title', flags.title, '--label', labels, '--body-file', '-'], { input: readText(flags) }).trim();
+    const url = gh(['issue', 'create', ...ctx.R, '--title', flags.title, '--label', labels, '--body-file', '-'], { input: body }).trim();
     const question = Number(url.split('/').pop());
     const out = { question, url };
     if (flags.here) {
@@ -1432,8 +1450,9 @@ Manager
   task --title T --body-file F [--ready] [--priority] [--depends 1,2]
   import <file.json> [--update] [--dry-run]   many tasks at once, referring to each other by key
   ready <issue...>                       a draft becomes startable
-  ask --title T --body-file F [--blocks <task>] [--here]
+  ask --title T --body-file F [--blocks <task>] [--after <issue,...>] [--here]
                                          --here: you put it to the owner yourself; no second thread asks it
+                                         --after: it is put to the owner once those issues are closed
   asked --clear <question...>            hand questions back to the engine, which opens a thread for them
   after-merge queue                      run the playbook's after-merge steps again, for the head of the base branch
   after-merge baseline                   the head counts as done; run it when the playbook first gets after-merge steps
