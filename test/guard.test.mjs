@@ -45,6 +45,30 @@ test('only calls that change something on GitHub are checked', () => {
   assert.equal(isWrite(['label', 'create', 'task']), false);
 });
 
+test('a GraphQL query is a read, a GraphQL mutation is a write', () => {
+  const body = (query) => JSON.stringify({ query, variables: {} });
+  // Given inline, as crew reads issues.
+  assert.equal(isWrite(['api', 'graphql', '-f', 'query=query($o: String!) { repository(owner: $o, name: "x") { id } }', '-f', 'o=acme']), false);
+  assert.equal(isWrite(['api', 'graphql', '-f', 'query={ viewer { login } }']), false);
+  assert.equal(isWrite(['api', 'graphql', '-f', 'query=mutation { addProjectV2ItemById(input: {}) { item { id } } }']), true);
+  // Sent as the body, as crew talks to a project.
+  assert.equal(isWrite(['api', 'graphql', '--input', '-'], body('query($id: ID!) { node(id: $id) { id } }')), false);
+  assert.equal(isWrite(['api', 'graphql', '--input', '-'], body('mutation { m0: updateProjectV2ItemFieldValue(input: {}) { projectV2Item { id } } }')), true);
+  assert.equal(isWrite(['api', 'graphql', '--input', '-'], body('  # a comment\n mutation($t: String!) { createProjectV2(input: {title: $t}) { projectV2 { id } } }')), true);
+  // The word inside a selection, a string or a comment names no operation.
+  assert.equal(isWrite(['api', 'graphql', '--input', '-'], body('query { mutation: viewer { login } search(query: "} mutation {") { issueCount } } # mutation')), false);
+  // A body that cannot be read counts as a write: the cautious answer.
+  assert.equal(isWrite(['api', 'graphql', '--input', '-'], 'not json'), true);
+  assert.equal(isWrite(['api', 'graphql', '--input', '-']), true);
+});
+
+test('the guard checks a GraphQL mutation for private terms, and lets a query through', () => {
+  const guard = makeOutgoingGuard(terms);
+  const body = (query, variables = {}) => JSON.stringify({ query, variables });
+  assert.throws(() => guard(['api', 'graphql', '--input', '-'], body('mutation($t: String!) { createProjectV2(input: {title: $t}) { projectV2 { id } } }', { t: 'Acme Billing board' })), /Not sent/);
+  assert.doesNotThrow(() => guard(['api', 'graphql', '--input', '-'], body('query($q: String!) { search(query: $q) { issueCount } }', { q: 'Acme Billing' })));
+});
+
 test('the guard stops a write that carries a private term, in the text or the arguments', () => {
   const guard = makeOutgoingGuard(terms);
   assert.throws(() => guard(['issue', 'comment', '3', '--body-file', '-'], 'as in Acme Billing'), /Not sent.*"Acme Billing"/s);

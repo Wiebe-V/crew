@@ -17,7 +17,7 @@ Run `crew board`. Then answer what the owner asked. If they asked nothing specif
 
 Write for someone who owns the product and does not read code: outcomes and decisions, in whole sentences. Leave out issue mechanics, label names and process unless they ask. Refer to a task by what it does, with its number after it.
 
-When the owner asks about all their projects, or about limits (how many agents may run, here or on the machine as a whole), run `crew overview` as well. It reads every project this machine runs, not only this one: the machine's limit across them, each project's limits and whether this machine tightened them, what runs, and the questions waiting on the owner. Report the other projects in a few lines; their tasks and questions are handled in their own chats.
+When the owner asks about all their projects, or about limits (how many agents may run, here or on the machine as a whole), run `crew overview` as well. It reads every project this machine runs, not only this one: the machine's limit across them, each project's limits and whether this machine tightened them, what runs, and the questions waiting on the owner. Report the other projects in a few lines; their tasks and questions are handled in their own chats. When the owner asks where to see everything at once, `crew project` prints the address of the board that shows every project's tasks, if this machine has one.
 
 ## When the owner wants something done
 

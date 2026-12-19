@@ -11,13 +11,14 @@ import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { queueAfterMerge } from '../lib/after-merge.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, engineThreadTitle, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, listStates, machineDefaults, machineLoad, machinePlaybookPath, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
+import { HOME, listStates, machineDefaults, machineLoad, machinePlaybookPath, machineProject, setMachineProject, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
+import { STATUSES, createBoard, ids, linkRepo, missingOptions, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -203,6 +204,34 @@ function overviewRow(record) {
   }
 }
 
+/**
+ * What stops crew keeping the machine's GitHub Project true: a login without the `project` scope, a project it cannot
+ * read, a Status field without one of the options crew sets. Nothing when the machine has no project.
+ */
+function boardProblems() {
+  let ref;
+  try {
+    ref = machineProject();
+  } catch (e) {
+    if (!(e instanceof CrewError)) throw e;
+    return [e.message];
+  }
+  if (!ref) return [];
+  const problems = [];
+  const scopes = tokenScopes();
+  if (scopes && !scopes.includes('project')) problems.push('The `gh` login lacks the `project` scope, so crew cannot keep the GitHub Project true. Run `gh auth refresh -s project`.');
+  try {
+    const project = readProject(ref);
+    const missing = missingOptions(project);
+    if (!project.status) problems.push(`The machine's GitHub Project (${project.url}) has no single-select "Status" field.`);
+    else if (missing.length) problems.push(`The "Status" field of the machine's GitHub Project (${project.url}) lacks ${missing.map((m) => `"${m}"`).join(', ')}. It needs all of: ${STATUSES.join(', ')}.`);
+  } catch (e) {
+    if (!(e instanceof CrewError)) throw e;
+    problems.push(`The machine's GitHub Project (${ref.owner}/${ref.number}) cannot be read: ${reasonOf(e)}`);
+  }
+  return problems;
+}
+
 function findPr(snap, prNumber) {
   const pr = snap.prs.find((p) => p.number === prNumber);
   if (!pr) throw new CrewError(`Pull request #${prNumber} is not open.`);
@@ -218,8 +247,17 @@ const commands = {
   /** What the engine should do now. */
   next({ flags }) {
     const { ctx, cfg } = load(flags);
+    // The machine's GitHub Project, brought in line first. It is for people: whatever goes wrong there is one note,
+    // and the plan below is the same with or without it.
+    const boardNote = syncBeforePlan({
+      project: machineProject,
+      record: () => readProjectState(ctx.slug),
+      now: Date.now(),
+      sync: (ref) => syncRepo(ref, ctx.slug),
+      save: (projectSync) => writeState(ctx.slug, { projectSync }),
+    });
     const snap = fetchSnapshot(ctx, cfg);
-    const p = plan(snap, cfg);
+    const p = withNote(plan(snap, cfg), boardNote);
     // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
     recordRunning(ctx.slug, p.running.agents + p.running.starting, snap.now);
     const book = sections(snap.playbook?.body ?? '');
@@ -789,6 +827,76 @@ const commands = {
   },
 
   /**
+   * The GitHub Project that shows every crew project of this machine on one board (lib/project.mjs). Which project
+   * is `machine.project` in this machine's defaults; `--project <owner>/<number>` names another, for trying things.
+   *   crew project                  its address, whether this repository is on it, and the last sync
+   *   crew project sync             bring it in line with this repository's tasks and questions
+   *   crew project create --title T [--default]   a new private project, linked to this repository
+   *   crew project link             link this repository to it
+   *   crew project off | on         keep this repository off the board on this machine, or bring it back
+   */
+  project({ pos, flags }) {
+    const sub = pos[0] ?? 'show';
+    const ctx = context(flags);
+    const given = flags.project !== undefined ? parseProjectRef(flags.project) : null;
+    const ref = () => {
+      const found = given ?? machineProject();
+      if (!found) throw new CrewError('This machine has no GitHub Project. Make one with `crew project create --title "..."`, or pass --project <owner>/<number>.');
+      return found;
+    };
+    const record = readProjectState(ctx.slug);
+
+    if (sub === 'off' || sub === 'on') {
+      writeState(ctx.slug, { projectOff: sub === 'off' });
+      return print({ repo: ctx.slug, onBoard: sub === 'on', note: sub === 'off' ? '`crew next` no longer syncs this repository to the board on this machine. Items already there stay.' : '`crew next` syncs this repository to the board again.' });
+    }
+    if (sub === 'create') {
+      const title = typeof flags.title === 'string' ? flags.title.trim() : '';
+      if (!title) throw new CrewError('Usage: crew project create --title "..." [--default]');
+      const made = createBoard(ctx.slug, title);
+      const before = machineProject();
+      const becomesDefault = Boolean(flags.default) || !before;
+      if (becomesDefault) setMachineProject({ owner: made.owner, number: made.number });
+      return print({
+        created: `${made.owner}/${made.number}`,
+        url: made.url,
+        linked: made.repos.includes(ctx.slug),
+        statusOptions: Object.keys(made.status?.options ?? {}),
+        machineProject: becomesDefault ? `${made.owner}/${made.number}` : `${before.owner}/${before.number} (unchanged; --default makes the new one the machine's)`,
+      });
+    }
+    if (sub === 'link') {
+      const project = readProject(ref());
+      linkRepo(project, ids(ctx.slug).repoId);
+      return print({ linked: ctx.slug, project: project.url });
+    }
+    if (sub === 'sync') {
+      if (!given && record.projectOff) throw new CrewError('This repository is kept off the board on this machine. `crew project on` brings it back.');
+      const at = now();
+      try {
+        const result = syncRepo(ref(), ctx.slug);
+        if (!given) writeState(ctx.slug, { projectSync: { at, ok: true } });
+        return print({ synced: true, ...result });
+      } catch (e) {
+        if (!given && e instanceof CrewError) writeState(ctx.slug, { projectSync: { at, ok: false, error: reasonOf(e) } });
+        throw e;
+      }
+    }
+    if (sub !== 'show') throw new CrewError('Usage: crew project [sync | create --title "..." [--default] | link | off | on] [--project <owner>/<number>]');
+    const project = readProject(ref());
+    print({
+      project: `${project.owner}/${project.number}`,
+      title: project.title,
+      url: project.url,
+      repo: ctx.slug,
+      linked: project.repos.includes(ctx.slug),
+      // Whether `crew next` keeps this repository's tasks on the board here.
+      synced: !record.projectOff,
+      lastSync: given ? null : (record.projectSync ?? null),
+    });
+  },
+
+  /**
    * Files a recurring chore from `.crew/chores.json` as a ready task, marked with the chore's key: `crew chore <key>`.
    * The engine runs it when `crew next` says the chore is due; from then on it is an ordinary task. Files nothing while
    * an open task already carries the key.
@@ -1037,6 +1145,7 @@ const commands = {
     if (!isProtected(ctx)) problems.push('Merges are not gated. Run `crew protect`.');
     if (!state.thread) problems.push('No engine registered on this machine. See roles/setup.md, "Start the engine".');
     problems.push(...loadChores(ctx).problems);
+    problems.push(...boardProblems());
     print({ repo: ctx.slug, ok: problems.length === 0, problems, config: cfg.missing ? null : cfg, engine: state });
   },
 
@@ -1061,6 +1170,9 @@ Manager
   limit [--workers N] [--reviewers N] [--agents N] [--starts-per-day N] | --clear
                                          tighten this project's limits on this machine, from the next tick
   pause [--reason "..."]                 start no agents for this project on this machine      resume
+  project [sync | link | off | on] [--project owner/number]
+                                         the GitHub Project showing every crew project of this machine
+  project create --title T [--default]   a new private one, linked to this repository
   answer <question> --body-file F | --text "..."
   block <issue> --reason "..."
 
