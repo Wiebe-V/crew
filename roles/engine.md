@@ -106,6 +106,8 @@ A stuck agent is replaced, not nursed. Do not send it encouragement or wait anot
 
 ### `ask-owner` (questions the owner has not been shown)
 
+These are questions nobody has put to the owner yet (a worker's, your own, or one a manager handed back); a manager that asks one in its own chat files it as already shown, so it never comes here.
+
 1. `crew brief inbox`
 2. `t3_thread_launch({ title: "Questions for you · <repo name>", message: <that text> })`. This opens a separate thread where a manager sorts the questions, decides the ones that are its own to decide, puts the rest to the owner, and records the answers. That manager also notifies the owner; you do not.
 3. `t3_thread_group({ action: "ungroup", threadId: <new thread id> })`. T3 Code puts a thread an agent launches into a group, where the owner can overlook it; this one must stand on its own in the sidebar. If the call fails, go on: the question is asked either way.
