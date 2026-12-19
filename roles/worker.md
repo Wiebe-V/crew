@@ -6,7 +6,7 @@ You start with no history. The person who wrote the task is not reachable, and n
 
 ## The work
 
-1. **Read the task with `crew show <issue>`.** It prints the brief, the issues it depends on, and the owner's answers to questions it depends on. Those answers are decisions: follow them.
+1. **Read the task with `crew show <issue>`.** It prints the brief, the issues it depends on, and the owner's answers to questions it depends on. Those answers are decisions: follow them. When your brief names several tasks, they are one job in one pull request: read each, meet every acceptance criterion of all of them, and hand in with `--also` as your brief shows.
 2. **Read the repository's instructions and the code around what you will change.** Match what is there: its structure, naming, tests and tone.
 3. **Make your branch** from the latest base branch, with the name your brief gave you: `git fetch origin && git switch -c <branch> origin/<base>`.
 4. **Do what the task asks, all of it, and nothing else.** Every acceptance criterion must be met. Do not add features, refactor neighbouring code, or fix unrelated things you notice: a reviewer has to check every line you change against the task, and extra changes are how regressions get in. Mention what you noticed in your pull request notes instead.

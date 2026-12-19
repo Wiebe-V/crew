@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { missedOnHead, pickPlaybook } from '../lib/snapshot.mjs';
+import { missedOnHead, normalisePr, pickPlaybook } from '../lib/snapshot.mjs';
 
 const issue = (number, kind) => ({ number, kind });
 
@@ -27,4 +27,46 @@ test('a head without an after-merge status in a branch that never had one missed
 
 test('a head that has a status by the time the history is read missed nothing', () => {
   assert.deepEqual(missedOnHead([c('a', true), c('b', true)]), { sha: 'a'.repeat(40), missed: false });
+});
+
+const rawPr = (over = {}) => ({ number: 30, title: 'pr', url: 'u', headRefName: 't/12-three-things', headRefOid: 'abc', isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', comments: [], statusCheckRollup: [], closingIssuesReferences: [], body: '', ...over });
+const prCfg = { branchPrefix: 't/' };
+
+test('a pull request that closes three tasks carries all three, in the order written', () => {
+  // GitHub links all three, but lists them in its own order.
+  const linked = [{ number: 12 }, { number: 13 }, { number: 14 }];
+  const raw = rawPr({ headRefName: 'three-things', body: 'Three small things.\n\nCloses #14, #12, #13\n', closingIssuesReferences: linked });
+  const pr = normalisePr(raw, prCfg, new Set([12, 13, 14]));
+  assert.deepEqual(pr.issues, [14, 12, 13]);
+  assert.equal(pr.issue, 14);
+  // A worker's branch names the task it was started on: that one leads, the rest keep the order written.
+  const fromWorker = normalisePr({ ...raw, headRefName: 't/13-three-things' }, prCfg, new Set([12, 13, 14]));
+  assert.deepEqual([fromWorker.issue, fromWorker.issues], [13, [13, 14, 12]]);
+});
+
+test('a closing keyword quoted in code, in a comment or in passing covers no task and does not move the lead', () => {
+  const body = [
+    '- crew submit now appends `Closes #29` when missing.',
+    '- This does not resolve #31; it stays open.',
+    '',
+    '```',
+    'Closes #32',
+    '```',
+    '<!-- fixes #33 -->',
+    '',
+    'Closes #30',
+  ].join('\r\n');
+  const pr = normalisePr(rawPr({ headRefName: 't/30-x', body, closingIssuesReferences: [{ number: 30 }] }), prCfg, new Set([29, 30, 31, 32, 33]));
+  assert.deepEqual([pr.issue, pr.issues], [30, [30]]);
+});
+
+test('a pull request covers only the open tasks GitHub links, and falls back on its branch', () => {
+  const tasks = new Set([12, 13, 15]);
+  // #12 is written but not linked, #99 is not a task: only #15 is covered, and the branch's #12 does not lead.
+  const one = normalisePr(rawPr({ body: 'Fixes #12 and #99', closingIssuesReferences: [{ number: 15 }, { number: 99 }] }), prCfg, tasks);
+  assert.deepEqual([one.issue, one.issues], [15, [15]]);
+  const bare = normalisePr(rawPr({ body: 'No keywords here.' }), prCfg, tasks);
+  assert.deepEqual([bare.issue, bare.issues], [12, [12]]);
+  const none = normalisePr(rawPr({ headRefName: 'other' }), prCfg, tasks);
+  assert.deepEqual([none.issue, none.issues], [null, []]);
 });

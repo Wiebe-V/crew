@@ -153,9 +153,10 @@ Invoices can be downloaded as PDF, so customers stop asking support for them.
 ---
 Depends on: #12, #45
 Area: billing
+Together with: #47
 ```
 
-A task starts only when everything it depends on is closed, questions for you included. Two tasks with the same area never run at the same time, which is how you keep agents out of each other's way.
+A task starts only when everything it depends on is closed, questions for you included. Two tasks with the same area never run at the same time, which is how you keep agents out of each other's way. `Together with` names small tasks in the same part of the code that one worker does in the same pull request: they start together when they are ready, the reviewer checks the change against every one of them, and all of them close when it merges. One that cannot start yet is left out, and the board says so.
 
 ## Configuration
 

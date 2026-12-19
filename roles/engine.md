@@ -23,6 +23,8 @@ One hint is worth acting on directly. If a worker's result ends with `RESULT: bl
 
 Before the first `delegate_task` in a session, call `orchestrator_capabilities` once.
 
+An action that carries `also` is for several tasks that one worker does in one pull request: `issue` is the first, `also` lists the others. Pass `--also <those numbers, comma-separated>` (for example `--also 13,14`) to every `crew claim`, `crew brief worker`, `crew release` and `crew block` you run for that action, so the whole group moves together and none of its tasks is left behind as if it were still being worked on.
+
 `models.worker` and `models.reviewer` are either null or `{ provider, model, effort }`. When set, pass `target: { providerInstanceId: provider, model: model, options: { effort: effort } }` to `delegate_task`. When null, leave `target` out and the agent inherits your settings.
 
 ### `start` (a task is ready for a worker)
