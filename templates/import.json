@@ -1,0 +1,28 @@
+{
+  "tasks": [
+    {
+      "key": "schema",
+      "title": "Invoices have a number per year",
+      "body": "## Goal\n...\n\n## Acceptance criteria\n- [ ] ...\n",
+      "ready": true
+    },
+    {
+      "key": "sender",
+      "title": "Which address should invoices be sent from?",
+      "body": "## The situation\n...\n\n## Options\n...\n",
+      "question": true
+    },
+    {
+      "key": "pdf",
+      "title": "Invoices can be downloaded as PDF",
+      "body": "## Goal\n...\n\n## Acceptance criteria\n- [ ] ...\n\n---\nArea: billing\n",
+      "dependsOn": [
+        "schema",
+        "sender",
+        "#12"
+      ],
+      "ready": true,
+      "priority": false
+    }
+  ]
+}

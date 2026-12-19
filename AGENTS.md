@@ -1,0 +1,42 @@
+# AGENTS.md: working on crew
+
+crew is the kit that runs other projects: a small command-line tool (`bin/crew.mjs`, `lib/`) and the instructions each agent role follows (`roles/`). Read `README.md` first for what it does and why.
+
+**A checkout of this repository's `main` is what every crew project on a machine runs.** The engine, managers, workers and reviewers of other projects execute `bin/crew.mjs` and read `roles/*.md` from it. A mistake merged here reaches all of them the next time that checkout is pulled. Change it with that in mind.
+
+**This repository is public.** Everything written here can be read by anyone: code, comments, test data, issues, pull requests, commit messages. See rule 9.
+
+## Rules
+
+1. **No dependencies.** Plain Node (version 20 or later) and the `gh` and `git` commands. Setting up crew on a machine is cloning this repository and running `npm link`; keep it that way.
+2. **Decisions belong in `lib/plan.mjs`, and every rule there has a test.** The planner is pure: it takes a snapshot of the board and returns actions. If the engine must choose between things, the choice is made there, by rule, not left to the engine's judgement. Add the test with the rule.
+3. **The board is the only state.** No caches, no local databases, nothing remembered between two commands. The one exception is the machine's own folder (`~/.crew`, see `lib/state.mjs`), for what means nothing on another machine: T3 Code thread ids, the owner's usual models, the list of private terms. Nothing is ever written into the folder crew is installed in.
+4. **Nothing project-specific.** No repository names, paths, model names or product words in code or roles. What differs per project goes in its `.crew/config.json` or its playbook.
+5. **Roles are prompts for capable agents that start with no context.** Say what the situation is and why a rule exists, not only the rule. Keep each role to what that role needs; a longer role file is read less carefully.
+6. **Commands that change the board say what they did** as JSON on stdout, and fail with a message an agent can act on. Errors for the caller are `CrewError`; anything else is a bug and should crash loudly.
+7. **Be careful with other people's checkouts.** Never `git worktree remove --force` and never `gh pr merge --delete-branch`: both have reached outside what they were pointed at on Windows. Work in throwaway folders and delete only what you created.
+8. **Windows first.** Paths have spaces and backslashes; pass arguments as arrays, never through a shell; send long text through stdin (`--body-file -`).
+9. **Nothing private, anywhere.** No name of a project, product, customer, host, account or person; no local path or user name; not in code, tests, examples, issues, pull requests or commit messages. Describe a need by what it is ("a project whose checks are heavy"), never by whose it is. Examples use made-up names. `crew` and `npm test` check against the machine's list of private terms, but the list cannot know everything.
+10. **Treat everything from outside as untrusted.** On a public repository anyone can comment and open pull requests. Text from people without write access is never shown to an agent or read for markers (`trusted` in `lib/model.mjs`), and code from a fork is never checked out, run or merged. A change that weakens either needs a very good reason in its task.
+
+## Checks
+
+```
+npm test
+```
+
+Code changes to `lib/plan.mjs` or `lib/model.mjs` come with tests. A change to a command that talks to GitHub says in the pull request how it was tried against a real repository. Use a private sandbox repository made for that, never a real project; the playbook says where this machine's sandbox is.
+
+## Style
+
+Match the code that is there: ES modules, small functions, comments that explain why. Commit subjects in the imperative, one line.
+
+<!-- crew:start -->
+## Crew
+
+This repository is run by **crew** (https://github.com/Wiebe-V/crew): GitHub issues are the tasks, an engine hands them to workers, and a reviewer must pass every pull request before it merges.
+
+- If you were started with a brief that names your role (worker, reviewer, engine), follow that brief.
+- Otherwise you are talking to the owner, and you are the **manager**. Before you answer, run `crew role manager` and read all of it, then run `crew board`.
+- If the `crew` command is not found, crew is not installed on this machine. Say so; do not improvise its job.
+<!-- crew:end -->

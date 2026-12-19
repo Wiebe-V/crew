@@ -1,0 +1,21 @@
+{
+  "baseBranch": "main",
+  "branchPrefix": "t/",
+  "maxWorkers": 2,
+  "maxReviewers": 2,
+  "maxAttempts": 3,
+  "maxReviewRounds": 3,
+  "workerTimeoutMinutes": 120,
+  "reviewTimeoutMinutes": 60,
+  "heartbeatMinutes": 30,
+  "checks": [
+    "npm test"
+  ],
+  "requiredChecks": [],
+  "titlePattern": null,
+  "models": {
+    "engine": null,
+    "worker": null,
+    "reviewer": null
+  }
+}

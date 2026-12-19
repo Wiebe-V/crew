@@ -1,0 +1,213 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg">
+    <img alt="crew: you say what you want, a manager writes the tasks, a worker builds one, a reviewer checks it, and it merges" src="docs/banner-light.svg" width="720">
+  </picture>
+</p>
+
+<p align="center">
+  <strong>Run a software project with AI agents.<br>Talk to one of them. None of them is a long chat.</strong>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-2563eb"></a>
+  <img alt="Node 20 or later" src="https://img.shields.io/badge/node-20%2B-339933">
+  <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-059669">
+  <a href="https://www.xeek.be"><img alt="A Xeek project" src="https://img.shields.io/badge/a-Xeek_project-111827"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#public-repositories">Public repositories</a> ·
+  <a href="#what-it-does-not-do">Limits</a>
+</p>
+
+---
+
+You say what you want. A **manager** turns it into tasks. An **engine** hands the tasks to **workers**. A **reviewer** checks every pull request against its task, and GitHub refuses to merge anything the reviewer has not passed. Questions only you can answer come to you, and your answers become the project's decision record.
+
+You never talk to the agents doing the work, and you never click merge.
+
+## Why
+
+One coordinator agent in one long conversation works until the conversation gets long. Then it forgets decisions, loses track of who is doing what, and has to be restarted from a handoff file that grows into a problem of its own.
+
+crew removes the conversation as a place where anything is kept. Every agent starts fresh, reads what it needs from GitHub, and writes its result back. Any of them can be thrown away at any moment, including the one you are talking to.
+
+| What | Where it lives |
+|---|---|
+| A task and its acceptance criteria | A GitHub issue |
+| Whether it is ready, being worked on, in review, blocked | A label on that issue |
+| The work | A pull request that closes the issue |
+| Whether the work passed review | A commit status, `crew/review`, on the exact commit that was reviewed |
+| A question for you | An issue labelled `needs-owner` |
+| A decision | That issue, closed, with your answer |
+| Standing rules for the project | One issue, the playbook |
+
+## How it works
+
+```mermaid
+flowchart LR
+    you(["You"])
+    manager["Manager<br/>lives for one chat"]
+    board[("GitHub<br/>issues, pull requests,<br/>statuses")]
+    engine["Engine<br/>lives for one tick"]
+    worker["Worker<br/>lives for one task"]
+    reviewer["Reviewer<br/>lives for one pull request"]
+
+    you -- "what you want, answers" --> manager
+    manager -- "tasks, questions" --> board
+    board -- "what to do now" --> engine
+    engine -- "starts" --> worker
+    engine -- "starts" --> reviewer
+    worker -- "pull request" --> board
+    reviewer -- "pass or send back" --> board
+    engine -- "merges what passed" --> board
+    board -. "questions for you" .-> you
+```
+
+| Role | Started by | Does |
+|---|---|---|
+| **Manager** | You, by opening any chat in the project | Reports status, writes tasks, asks you questions, records your answers |
+| **Engine** | A heartbeat, and whenever something finishes | Starts workers and reviewers, merges what passed. Nothing else |
+| **Worker** | The engine | Implements one issue, opens one pull request |
+| **Reviewer** | The engine | Verifies the change against the task, approves it or sends it back |
+
+Three things keep it honest:
+
+- **The engine decides nothing.** Each tick it runs `crew next`, which reads the board and returns a list of actions. The rules live in one pure function with a test for each, not in a model's judgement.
+- **One dispatcher.** Only the engine starts agents and merges, so no task is ever started twice.
+- **The reviewer is a real gate.** GitHub is set to refuse any merge whose head commit lacks a passing `crew/review` status. A push after approval is a new commit without that status, so it is reviewed again. The reviewer is always a fresh agent that has not seen the worker's reasoning.
+
+## What you see
+
+Open a chat in the project and ask how things stand. The manager reads the board and answers in plain language. Underneath, this is what it sees:
+
+```
+you/project · 2026-12-19 10:30 UTC
+
+Working 2/3 (2)
+  #41 Password reset by email
+  #44 Export invoices as PDF · reworking PR #52
+
+In review (1)
+  #40 Rate-limit the login form · PR #51 being reviewed
+
+Waiting on the owner (1)
+  #45 Which sender address should mails come from?
+
+Ready (2)
+  #47 Footer links · starts on the next tick
+  #46 Invoice numbering per year · waits for #45
+```
+
+## Quick start
+
+**You need**
+
+- [T3 Code](https://t3.codes) with a coding agent in it. crew's engine uses T3 Code's threads, delegated tasks and schedules. It was built and is tested with [Claude Code](https://claude.com/claude-code).
+- The [GitHub CLI](https://cli.github.com), signed in, and Node 20 or later.
+- For private repositories, a GitHub plan that includes rulesets. They are what makes the review gate binding.
+
+**Install**
+
+```sh
+git clone https://github.com/Wiebe-V/crew.git
+cd crew
+npm link                                # puts the `crew` command on your path
+crew install-skill ~/.claude/skills     # so a chat outside any project knows crew exists
+```
+
+**Start a project**
+
+Say to your agent, in any chat:
+
+> start a new crew project called demo, it should …
+
+It follows [`roles/setup.md`](roles/setup.md): `crew new demo` creates the folder, a private repository, the labels, the config and the merge rule, and then it starts the engine. For a repository that already exists the command is `crew init`.
+
+From then on, open a chat in the project and say what you want.
+
+## A task
+
+The manager writes each task as a brief a capable stranger could act on, because the worker is one:
+
+```markdown
+## Goal
+Invoices can be downloaded as PDF, so customers stop asking support for them.
+
+## Acceptance criteria
+- [ ] `GET /invoices/:id.pdf` returns the invoice for its owner and 404 for anyone else.
+- [ ] The PDF shows the invoice number, the lines and the total. A test compares it with a stored example.
+
+---
+Depends on: #12, #45
+Area: billing
+```
+
+A task starts only when everything it depends on is closed, questions for you included. Two tasks with the same area never run at the same time, which is how you keep agents out of each other's way.
+
+## Configuration
+
+`.crew/config.json` in the project:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `checks` | from `package.json` | Commands a worker runs before handing in, and the reviewer runs again |
+| `requiredChecks` | `[]` | Names of CI checks on GitHub that must be green before review and merge |
+| `maxWorkers` / `maxReviewers` | 3 / 2 | How many run at once |
+| `maxAttempts` / `maxReviewRounds` | 3 / 3 | After this many failed tries, the crew stops and asks you |
+| `workerTimeoutMinutes` / `reviewTimeoutMinutes` | 120 / 60 | Silence after which the engine checks on an agent and replaces a dead one |
+| `heartbeatMinutes` | 30 | The safety net. The engine is woken at once when a worker or reviewer finishes or the manager changes the board; the heartbeat only catches what went silent, and pauses when the board is quiet |
+| `titlePattern` | none | Regular expression pull request titles must match |
+| `branchPrefix` | `t/` | Branches are `t/<issue>-<slug>` |
+| `models` | this machine's defaults | `{ provider, model, effort }` for `engine`, `worker`, `reviewer` |
+
+What belongs to your machine and not to a repository lives in `~/.crew`: your usual models (`defaults.json`), where each project's engine thread is, and your private terms. `crew where` shows it.
+
+Each project also has a **playbook**, an issue holding its standing rules in sections per role. Agents get the sections that concern them in their brief. It is short on purpose and it is not a log.
+
+`crew help` lists every command. Agents use them; you rarely will.
+
+## Public repositories
+
+Agents write nearly everything a crew project publishes, and on a public repository anyone can read it, comment on it and open pull requests against it. crew is built with that in mind:
+
+- **Private terms.** You keep a list of what must never appear in public: names of your other projects, hosts, accounts, patterns for local paths. crew refuses to send text that matches it to a public repository, and refuses to push commits that do. Agents are also told, in every brief, that the repository is public.
+- **Code from outside is never run.** Reviewing means checking code out and executing it. A pull request from a fork is not reviewed, run or merged by crew; it waits for a person.
+- **Strangers are not believed.** Comments by people without write access are not shown to agents and cannot change what the engine does. Only people with write access can label an issue as a task, so nobody outside can give the crew work.
+
+Do not switch a private crew project to public. Start a new repository from its files instead: old issues and pull requests were written when nobody could read them. [`roles/setup.md`](roles/setup.md) has the details.
+
+## What it does not do
+
+- **It does not replace CI.** A reviewer runs the project's checks on the pull request's own commit. Two pull requests that each pass can still break each other once both are merged. A CI run on the default branch catches that; when it fails, file a task.
+- **It is not a security boundary between agents.** They all act as you on GitHub, so the review status is a process rule that GitHub enforces on merges, not a wall an agent could not climb.
+- **It runs where T3 Code runs.** The board is on GitHub, but each project's engine thread is on one machine. While that machine is off, nothing moves.
+- **It is not cheap per task.** Every task costs at least a worker and a reviewer. What you save is the coordinator: no conversation that grows for days, and no work redone because something was forgotten.
+
+## Status
+
+Early. crew was built in December 2026 to run Xeek's own projects, and it runs its own development: every change to this repository is a task on its board, written by a worker and passed by a reviewer. Expect rough edges.
+
+On the way:
+
+- Steps after a merge (deploys, a build check) run by their own agent and recorded on the commit
+- One limit on agents across roles, and across all projects on a machine
+- Tasks that depend on a task in another repository
+- Recurring chores, filed by the engine when they are due
+- A report of what each task cost
+
+## Contributing
+
+Issues are welcome, and so are pull requests to read. Because the reviewer executes what it reviews, crew does not build or merge code from forks by itself. [`CONTRIBUTING.md`](CONTRIBUTING.md) explains how outside changes land.
+
+To work on crew: plain Node, no dependencies, `npm test`. [`AGENTS.md`](AGENTS.md) has the rules. `lib/plan.mjs` is the part that decides what happens.
+
+## A Xeek project
+
+crew is made and provided by **[Xeek](https://www.xeek.be)**, which builds it to run its own projects and shares it as it is.
+
+Released under the [MIT licence](LICENSE). © 2026 Xeek.

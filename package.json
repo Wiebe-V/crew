@@ -1,0 +1,32 @@
+{
+  "name": "@xeek/crew",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Run a software project with AI agents: issues are the tasks, an engine hands them out, a reviewer gates every merge.",
+  "license": "MIT",
+  "author": "Xeek (https://www.xeek.be)",
+  "homepage": "https://github.com/Wiebe-V/crew",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Wiebe-V/crew.git"
+  },
+  "keywords": [
+    "ai-agents",
+    "multi-agent",
+    "github",
+    "code-review",
+    "automation",
+    "claude-code",
+    "t3-code"
+  ],
+  "type": "module",
+  "bin": {
+    "crew": "bin/crew.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

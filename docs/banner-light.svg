@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="240" viewBox="0 0 960 240" role="img" aria-label="crew: you, manager, worker, reviewer, merged">
+  <title>crew</title>
+  <g fill="none" stroke="#6b7280" stroke-width="3" stroke-linecap="round">
+    <path d="M230 124h68M374 124h68M518 124h68M662 124h68"/>
+  </g>
+  <g font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" text-anchor="middle">
+    <text x="480" y="58" fill="#111827" font-size="46" font-weight="700" letter-spacing="3">crew</text>
+    <g fill="none" stroke="#111827" stroke-width="3">
+      <circle cx="192" cy="124" r="36"/>
+      <circle cx="336" cy="124" r="36"/>
+      <circle cx="480" cy="124" r="36"/>
+      <circle cx="624" cy="124" r="36"/>
+    </g>
+    <circle cx="768" cy="124" r="36" fill="#059669"/>
+    <path d="M753 125l11 11 20-23" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    <g fill="#111827" font-size="14" font-weight="600">
+      <text x="192" y="129">you</text>
+      <text x="336" y="129">manager</text>
+      <text x="480" y="129">worker</text>
+      <text x="624" y="129">reviewer</text>
+    </g>
+    <g fill="#6b7280" font-size="13">
+      <text x="192" y="188">say what you want</text>
+      <text x="336" y="188">writes the tasks</text>
+      <text x="480" y="188">builds one</text>
+      <text x="624" y="188">checks it</text>
+      <text x="768" y="188">merged</text>
+    </g>
+  </g>
+</svg>
