@@ -5,11 +5,11 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
 import { AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, briefProblems, marker, mergeRules, parseFields, sections, setDependsOn, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
-import { limitsInForce, plan, requiredChecksState } from '../lib/plan.mjs';
+import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
 import { afterMergeSteps, comment, currentBranch, fetchSnapshot, issueComments, loadConfig, pickPlaybook, repoContext, setState } from '../lib/snapshot.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, listStates, machineDefaults, machinePlaybookPath, privateTermsPath, readMachinePlaybook, readState as readProjectState, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
+import { HOME, listStates, machineDefaults, machineLoad, machinePlaybookPath, privateTermsPath, readMachinePlaybook, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { bodyFor, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect } from '../lib/setup.mjs';
@@ -125,6 +125,17 @@ function limitsReport(ctx, cfg) {
   return { repo: ctx.slug, inForce: limitsInForce(cfg, limits), project, machine: limits, paused };
 }
 
+/**
+ * The machine's limit on agents across its projects, and each project's last written count: `stale` when it is too
+ * old to be counted (its engine is not ticking).
+ */
+function agentsOnMachine() {
+  const { maxAgents, others } = machineLoad();
+  const load = othersRunning(others, null, Date.now());
+  const rows = [...load.counted.map((r) => ({ ...r, stale: false })), ...load.stale.map((r) => ({ ...r, stale: true }))];
+  return { maxAgents, running: load.agents, projects: rows.sort((a, b) => a.repo.localeCompare(b.repo)) };
+}
+
 function findPr(snap, prNumber) {
   const pr = snap.prs.find((p) => p.number === prNumber);
   if (!pr) throw new CrewError(`Pull request #${prNumber} is not open.`);
@@ -142,6 +153,8 @@ const commands = {
     const { ctx, cfg } = load(flags);
     const snap = fetchSnapshot(ctx, cfg);
     const p = plan(snap, cfg);
+    // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
+    recordRunning(ctx.slug, p.running.agents + p.running.starting, snap.now);
     const book = sections(snap.playbook?.body ?? '');
     print({
       repo: ctx.slug,
@@ -860,6 +873,7 @@ const commands = {
       projects: listStates()
         .filter((r) => r.limits || r.paused)
         .map((r) => ({ repo: r.repo, limits: r.limits ?? null, paused: r.paused ?? null })),
+      agents: agentsOnMachine(),
       documentation: HOMEPAGE || null,
     });
   },

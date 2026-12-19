@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG } from '../lib/model.mjs';
-import { limitsInForce, plan } from '../lib/plan.mjs';
+import { limitsInForce, othersRunning, plan } from '../lib/plan.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
@@ -439,4 +439,89 @@ test('a rework is not held by the daily cap', () => {
   const prs = [pr(10, 3, { review: { state: 'FAILURE', at: ago(1) }, verdicts: [{ result: 'reject' }] })];
   const p = plan(snap({ issues, prs, runs: { 3: [{ role: 'worker', thread: 'T3', at: ago(60) }] }, machine: { starts: [ago(5)] } }), cfg({ maxStartsPerDay: 1 }));
   assert.deepEqual(kinds(p), ['rework:3']);
+});
+
+// ---- one limit on agents across all projects on this machine -------------------------------------------------------
+
+// This project runs one worker; two tasks are ready and pull request 14 waits for a reviewer.
+const HERE = 'someone/here';
+function oneRunning() {
+  const issues = [task(1, 'in-progress'), task(2, 'ready'), task(3, 'ready'), task(4, 'in-review')];
+  return { issues, prs: [pr(14, 4)], runs: { 1: [{ role: 'worker', at: ago(5) }] } };
+}
+// Counts other projects' engines wrote, as lib/state.mjs reads them.
+const counted = (repo, agents, minutes = 5) => ({ repo, running: { agents, at: ago(minutes) } });
+const onMachine = (maxAgents, others) => ({ ...snap({ ...oneRunning(), machine: { maxAgents, others } }), repo: HERE });
+
+test('the machine is full: with a limit of 4, others running 3 and this project 1, nothing new starts and a note says why', () => {
+  const p = plan(onMachine(4, [counted('someone/a', 2), counted('someone/b', 1)]), cfg(roomy));
+  assert.deepEqual(p.actions, []);
+  assert.equal(p.running.otherProjectsAgents, 3);
+  assert.equal(p.running.machineMaxAgents, 4);
+  assert.match(p.notes.join(' '), /this machine's limit of 4 agents across all its projects \(3 running in other projects, 1 here\): review of #14, task #2, task #3\./);
+  // Nothing else wakes this engine when the other projects' agents finish.
+  assert.equal(p.heartbeat, 'run');
+});
+
+test('with others running 2, exactly one new agent is planned, and the agents it starts are counted', () => {
+  const p = plan(onMachine(4, [counted('someone/a', 2)]), cfg(roomy));
+  assert.deepEqual(kinds(p), ['review:4']);
+  assert.equal(p.running.starting, 1);
+  assert.match(p.notes.join(' '), /\(2 running in other projects, 1 here\): task #2, task #3\./);
+});
+
+test('a merge is never held back by the machine\'s limit', () => {
+  const s = onMachine(4, [counted('someone/a', 3)]);
+  s.issues.push(task(5, 'in-review'));
+  s.prs.push(pr(15, 5, { review: { state: 'SUCCESS', at: ago(1) } }));
+  const p = plan(s, cfg(roomy));
+  assert.deepEqual(kinds(p), ['merge:5']);
+  // Even with the other projects over the limit on their own.
+  s.machine.others = [counted('someone/a', 9)];
+  assert.deepEqual(kinds(plan(s, cfg(roomy))), ['merge:5']);
+});
+
+test('the project\'s own limits still apply under a roomier machine limit', () => {
+  const p = plan(onMachine(10, [counted('someone/a', 2)]), cfg({ ...roomy, maxAgents: 2 }));
+  assert.deepEqual(kinds(p), ['review:4']);
+  assert.match(p.notes.join(' '), /limit of 2 agents at once \(1 running\): task #2, task #3\./);
+  assert.equal(p.notes.some((n) => n.includes('across all its projects')), false);
+});
+
+test('without a machine limit the other projects\' counts change nothing', () => {
+  const p = plan(onMachine(null, [counted('someone/a', 50)]), cfg(roomy));
+  assert.deepEqual(kinds(p), ['review:4', 'start:2', 'start:3']);
+  assert.equal(p.running.machineMaxAgents, null);
+  assert.equal(p.running.starting, 3);
+});
+
+test('a count older than three hours is treated as zero and mentioned; this project\'s own record is left out', () => {
+  const others = [counted('someone/a', 1), counted('someone/gone', 3, 200), counted(HERE, 7)];
+  const p = plan(onMachine(4, others), cfg(roomy));
+  assert.equal(p.running.otherProjectsAgents, 1);
+  // Room for two: 4, less 1 elsewhere and 1 here.
+  assert.deepEqual(kinds(p), ['review:4', 'start:2']);
+  assert.match(p.notes.join(' '), /1 other project\(s\) on this machine last counted agents more than three hours ago \(3 at 2026-01-01 08:40 UTC\)/);
+  // The note does not name the other project: it can be read in a public one.
+  assert.equal(p.notes.some((n) => n.includes('someone/gone')), false);
+});
+
+test('reading the other projects\' counts: a missing count is skipped, an old or unreadable time is stale unless the count is zero', () => {
+  const now = Date.parse(NOW);
+  const records = [
+    counted('someone/a', 2, 10),
+    counted('someone/b', 1, 180),
+    counted('someone/old', 4, 181),
+    counted('someone/idle', 0, 600),
+    { repo: 'someone/never', running: null },
+    { repo: 'someone/broken', running: { agents: 2, at: 'not a time' } },
+    counted(HERE, 3),
+  ];
+  const r = othersRunning(records, HERE, now);
+  assert.equal(r.agents, 3);
+  assert.deepEqual(r.counted.map((x) => x.repo), ['someone/a', 'someone/b', 'someone/idle']);
+  assert.deepEqual(r.stale.map((x) => x.repo), ['someone/old', 'someone/broken']);
+  // Asked by no project, every count is included.
+  assert.equal(othersRunning(records, null, now).agents, 6);
+  assert.deepEqual(othersRunning(undefined, HERE, now), { agents: 0, counted: [], stale: [] });
 });
