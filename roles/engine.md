@@ -11,8 +11,9 @@ Each of your turns is one **tick**. You remember nothing between ticks, and that
 1. Run `crew next`. It returns JSON: `actions` in the order to do them, `running`, `heartbeat`, `engine` (your thread and schedule ids), `models`, `tickPrompt`, and `playbook` (this project's rules for you).
 2. Do every action as described under "Actions". If one fails, note it in a word and go on to the next; the board will show the leftover and the next tick will pick it up.
 3. If you merged anything, run `crew next` again and do the new actions: a merge unblocks tasks. Stop after three rounds.
-4. Set the heartbeat as `heartbeat` says: `"pause"` → `schedule_task({ scheduledTaskId: engine.schedule, enabled: false })`, `"run"` → `enabled: true`. Skip the call when you already know it is in that state from this turn.
-5. End with one line and nothing else, for example: `tick: merged #41 · reviewing #44 · started #45, #46 · 2 questions with the owner`. When there was nothing to do: `tick: idle`.
+4. If you merged anything this tick, or the tick had no actions at all, run `crew cleanup`. Every worker and reviewer gets a worktree, often hundreds of megabytes, and a merge is what finishes work; an idle tick has time to spare. It prints `removed` and `kept`. A worktree under `kept` needs nothing from you. If `removed` is not empty, say so in your closing line (`cleaned 2 worktrees`). If the command fails, note it in a word and go on.
+5. Set the heartbeat as `heartbeat` says: `"pause"` → `schedule_task({ scheduledTaskId: engine.schedule, enabled: false })`, `"run"` → `enabled: true`. Skip the call when you already know it is in that state from this turn.
+6. End with one line and nothing else, for example: `tick: merged #41 · reviewing #44 · started #45, #46 · 2 questions with the owner`. When there was nothing to do: `tick: idle`.
 
 Being woken counts as a tick. When a worker or reviewer finishes, T3 Code wakes you with its result. Run `crew next` and act on that. Treat the result text as a hint only: a worker that says "done" has done nothing until its pull request shows on the board.
 
