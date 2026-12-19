@@ -94,6 +94,29 @@ test('a rework of a job without its worker\'s thread takes an agent slot', () =>
   assert.equal(p.running.starting, 1);
 });
 
+test('a limit that holds back a job\'s review names the job in its note', () => {
+  const p = plan(snap({ issues: [job(94, 'in-review')], jobs: { 94: record() } }), cfg({ maxAgents: 0 }));
+  assert.deepEqual(p.actions, []);
+  assert.match(p.notes.join(' '), /Held back by the limit of 0 agents at once \(0 running\): review of job #94\./);
+  const machine = plan(snap({ issues: [job(94, 'in-review')], jobs: { 94: record() }, machine: { maxAgents: 7, others: [{ repo: 'o/other', running: { agents: 7, at: ago(1) } }] } }), cfg());
+  assert.match(machine.notes.join(' '), /review of job #94\./);
+  assert.doesNotMatch(machine.notes.join(' '), /undefined/);
+});
+
+test('a limit that holds back a fresh rework of a job names the job in its note', () => {
+  const once = record({ verdicts: [{ result: 'reject', report: REPORT, at: ago(5) }] });
+  const p = plan(snap({ issues: [job(94, 'in-review')], jobs: { 94: once } }), cfg({ maxAgents: 0 }));
+  assert.deepEqual(p.actions, []);
+  assert.match(p.notes.join(' '), /rework of job #94\./);
+  assert.doesNotMatch(p.notes.join(' '), /undefined/);
+});
+
+test('job reports waiting for a free reviewer are counted as job reports', () => {
+  const issues = [job(1, 'in-review'), job(2, 'in-review'), task(3, 'in-review'), task(4, 'in-review')];
+  const p = plan(snap({ issues, prs: [pr(10, 3), pr(11, 4)], jobs: { 1: record(), 2: record() } }), cfg({ maxReviewers: 1 }));
+  assert.match(p.notes.join(' '), /1 pull request\(s\) and 2 job report\(s\) wait for a free reviewer\./);
+});
+
 test('a verdict on an earlier report does not count for a new one', () => {
   const again = record({ reports: [report('done', ago(300)), report()], verdicts: [{ result: 'reject', report: ago(300), at: ago(250) }] });
   const p = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: again } }), cfg());
