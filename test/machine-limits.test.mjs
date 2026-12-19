@@ -78,6 +78,16 @@ test('recording a count keeps the rest of the record', () => {
   assert.deepEqual(row.limits, { workers: 1 });
 });
 
+test('a count is recorded with the project\'s heartbeat, which decides how soon it goes stale', () => {
+  recordRunning('someone/beating', 1, '2026-01-01T10:00:00.000Z', 60);
+  const row = runningCounts().find((r) => r.repo === 'someone/beating');
+  assert.deepEqual(row.running, { agents: 1, at: '2026-01-01T10:00:00.000Z', heartbeatMinutes: 60 });
+  // Two hours old: within three heartbeats of an hour, past three of the default half hour.
+  const now = Date.parse('2026-01-01T12:00:00.000Z');
+  assert.equal(othersRunning([row], null, now).agents, 1);
+  assert.equal(othersRunning([{ ...row, running: { agents: 1, at: row.running.at } }], null, now).stale.length, 1);
+});
+
 test('the other projects\' records are read, a stale count is left out, and a broken record does not stop the reading', () => {
   const now = Date.parse('2026-01-01T12:00:00.000Z');
   recordRunning('someone/here', 1, '2026-01-01T11:55:00.000Z');

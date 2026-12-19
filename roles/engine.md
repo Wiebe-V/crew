@@ -52,7 +52,7 @@ If the send fails, do not run `crew steered`: the next tick tries again. The pla
 
 If step 3 fails, run `crew release <issue> --reason "could not start a worker: <error>"`.
 
-Step 1 comes before the agent exists on purpose. If your turn dies between the two, the task is merely reserved and a later tick frees it; the other order could leave two workers on one task.
+Step 1 comes before the agent exists on purpose. If your turn dies between the two, the task is merely reserved and a later tick frees it; the other order could leave two workers on one task. Step 4 is what tells the crew a worker exists: until it is done, the task counts as reserved and is released after a few minutes. If step 4 fails, run it again.
 
 ### `review` (a pull request has no verdict on its head commit)
 
@@ -82,9 +82,9 @@ You never run these steps yourself: a deploy or a build can take longer than a t
 
 If step 2 fails, run `crew after-merge done --sha <sha> --result failed --note "could not start an agent: <error>"` and `crew flag playbook --note "<the same, in a sentence>"`.
 
-### `release` (a task whose pull request is gone)
+### `release` (a task whose pull request is gone, or that was reserved and no worker was started)
 
-`crew release <issue> --reason "<the reason given>"`
+`crew release <issue> --reason "<the reason given>"`, with `--no-worker` added when the action has `noWorker: true`. A reservation that never got a worker is not a failed attempt, and `--no-worker` keeps it from counting towards the task's escalation.
 
 ### `chore` (a recurring chore of the project is due; `key` names it)
 

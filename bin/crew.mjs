@@ -9,6 +9,7 @@ import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, c
 import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
+import { writeClaim } from '../lib/claim.mjs';
 import { queueAfterMerge } from '../lib/after-merge.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, engineThreadTitle, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
@@ -19,7 +20,7 @@ import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -292,7 +293,8 @@ const commands = {
     const snap = fetchSnapshot(ctx, cfg);
     const p = withNote(plan(snap, cfg), boardNote);
     // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
-    recordRunning(ctx.slug, p.running.agents + p.running.starting, snap.now);
+    // Its heartbeat says how soon they may take the count for a dead engine's (`othersRunning` in lib/plan.mjs).
+    recordRunning(ctx.slug, p.running.agents + p.running.starting, snap.now, cfg.heartbeatMinutes);
     const book = sections(snap.playbook?.body ?? '');
     print({
       repo: ctx.slug,
@@ -342,7 +344,9 @@ const commands = {
       repo: ctx.slug,
       public: ctx.public,
       at: snap.now,
-      working: by('in-progress').map((t) => ({ number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null })),
+      // A task reserved for a worker that was never started holds a slot, but nobody works on it: shown apart.
+      working: by('in-progress').filter((t) => !p.reserved.includes(t.number)).map((t) => ({ number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null })),
+      reserved: by('in-progress').filter((t) => p.reserved.includes(t.number)).map((t) => ({ number: t.number, title: t.title })),
       inReview: tasks.filter(reviewing).map((t) => ({ number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null, review: reviewWord(prOf(t)) })),
       ready,
       blocked: by('blocked').map((t) => ({ number: t.number, title: t.title })),
@@ -378,6 +382,7 @@ const commands = {
       '',
       ...(holds.length ? [...holds, ''] : []),
       ...block(`Working ${p.running.workers}/${p.running.maxWorkers}`, board.working.map((t) => line(t, t.pullRequest ? ` · reworking PR #${t.pullRequest}` : ''))),
+      ...block('Reserved, no worker yet', board.reserved.map((t) => line(t, ' · released if none starts'))),
       ...block('In review', board.inReview.map((t) => line(t, ` · PR #${t.pullRequest ?? '?'} ${t.review}`))),
       ...block('Needs a look', flagged.flatMap((f) => [line(f), ...f.notes.map((n) => `      ${n}`)]), flagged.length),
       ...block('Waiting on the owner', board.waitingOnOwner.map((q) => line(q, q.shown ? '' : ' · not shown yet'))),
@@ -760,7 +765,6 @@ const commands = {
         ({ numbers, took } = given);
       }
     }
-    if (!labels.includes('in-progress')) setState(ctx, n, 'in-progress');
     const role = flags.rework ? 'rework' : 'worker';
     const data = { role, at: now() };
     if (fresh && numbersText(numbers)) data.numbers = numbers;
@@ -777,20 +781,26 @@ const commands = {
     const words = attach ? (flags.rework ? 'A worker is reworking the pull request.' : 'A worker has started.') : 'Reserved for a worker.';
     const withWords = also.length ? ` Together with ${also.map((m) => `#${m}`).join(', ')}.` : '';
     const given = data.numbers ? ` Numbers given: ${numbersText(data.numbers)}.` : '';
-    comment(ctx, 'issue', n, `${words}${withWords}${given} ${marker('run', data)}`);
-    // A rework leaves the others in review: their pull request is open, and only its lead goes back to work.
-    if (!attach && !flags.rework) {
-      for (const { m, issue: f } of followers) {
-        if (!labelNames(f).includes('in-progress')) setState(ctx, m, 'in-progress');
-        comment(ctx, 'issue', m, `Reserved for a worker, together with #${n}: one worker does both in one pull request. Its progress is recorded on #${n}.`);
-      }
-    }
+    // The marker first, the label second (lib/claim.mjs): a label without a marker would hold a slot with no worker
+    // behind it. A rework leaves the others in review: their pull request is open, and only its lead goes back to work.
+    writeClaim(ctx, {
+      n,
+      text: `${words}${withWords}${given} ${marker('run', data)}`,
+      label: !labels.includes('in-progress'),
+      attach,
+      followers: !attach && !flags.rework
+        ? followers.map(({ m, issue: f }) => ({ m, label: !labelNames(f).includes('in-progress'), text: `Reserved for a worker, together with #${n}: one worker does both in one pull request. Its progress is recorded on #${n}.` }))
+        : [],
+    });
     // A task reserved for a new worker counts against the daily cap. Reworks and the second call (with --ref) do not.
     if (!attach && !flags.rework) recordStart(ctx.slug, data.at);
     print({ claimed: n, ...(also.length ? { also } : {}), role, ref: data.ref ?? null, ...(data.numbers ? { numbers: data.numbers, took } : {}) });
   },
 
-  /** Takes a task back from a worker that is gone. It returns to `ready`, or to `blocked` with --block. */
+  /**
+   * Takes a task back from a worker that is gone. It returns to `ready`, or to `blocked` with --block. With
+   * --no-worker it frees a reservation that never got a worker, which does not count towards `maxAttempts`.
+   */
   release({ pos, flags }) {
     const { ctx } = load(flags);
     const n = number(pos[0], 'an issue number');
@@ -799,7 +809,8 @@ const commands = {
     const also = alsoOf(flags, n);
     for (const m of [n, ...also]) {
       setState(ctx, m, flags.block ? 'blocked' : 'ready');
-      comment(ctx, 'issue', m, `${flags.block ? 'Blocked' : 'Released'}: ${reason} ${marker('release', { at: now(), blocked: Boolean(flags.block) })}`);
+      const data = { at: now(), blocked: Boolean(flags.block), ...(flags['no-worker'] ? { noWorker: true } : {}) };
+      comment(ctx, 'issue', m, `${flags.block ? 'Blocked' : 'Released'}: ${reason} ${marker('release', data)}`);
     }
     print({ released: n, ...(also.length ? { also } : {}), state: flags.block ? 'blocked' : 'ready' });
   },
@@ -1452,7 +1463,7 @@ Manager
 Engine
   brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S]
   claim <issue> [--also 13,14] [--ref R --thread T] [--rework --reason R]
-  release <issue> --reason "..." [--block] [--also 13,14]
+  release <issue> --reason "..." [--block] [--no-worker] [--also 13,14]
   review-start <pr> --ref R [--thread T]      review-clear <pr>
   merge <pr>                                  queues the after-merge steps, if the playbook has any
   chore <key>                                 file a recurring chore from .crew/chores.json as a ready task
