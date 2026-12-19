@@ -105,6 +105,12 @@ Ready (2)
 
 With several projects on one machine, `crew overview`, run from anywhere, shows them all at once: the limits in force, what runs, and what waits on you.
 
+### One board for every project
+
+To see it without a chat, give the machine a GitHub Project: `crew project create --title "My crew"` in one project folder, `crew project link` in the others. Every task and question of every project then sits on that one board, in a `Status` column: `Draft`, `Ready`, `In progress`, `In review`, `Blocked`, `Waiting on you`, `Done`.
+
+The board is a mirror. Labels stay the truth, and each engine tick (at most every two minutes) writes its project's states into the board: it adds what is missing and sets `Status` where it differs, and never removes an item or touches another field. If the board cannot be reached, the tick goes on as before and its notes say so. Which project is the board belongs to the machine (`machine.project` in `defaults.json`), so a public repository never names it. `crew project` prints its address; `crew project off` keeps one project out of it. The `gh` login needs the `project` scope.
+
 ## Quick start
 
 **You need**
