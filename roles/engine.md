@@ -90,7 +90,8 @@ A stuck agent is replaced, not nursed. Do not send it encouragement or wait anot
 
 1. `crew brief inbox`
 2. `t3_thread_launch({ title: "Questions for you · <repo name>", message: <that text> })`. This opens a separate thread where a manager sorts the questions, decides the ones that are its own to decide, puts the rest to the owner, and records the answers. That manager also notifies the owner; you do not.
-3. `crew asked <question numbers...> --thread <new thread id>`
+3. `t3_thread_group({ action: "ungroup", threadId: <new thread id> })`. T3 Code puts a thread an agent launches into a group, where the owner can overlook it; this one must stand on its own in the sidebar. If the call fails, go on: the question is asked either way.
+4. `crew asked <question numbers...> --thread <new thread id>`
 
 ## First run
 
