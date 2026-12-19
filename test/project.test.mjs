@@ -42,6 +42,12 @@ test('a task missing from the board is added with its status', () => {
   assert.deepEqual(boardChanges(REPO, [issue(1, ['task', 'ready'])], []), { add: [{ contentId: 'I_1', number: 1, status: 'Ready' }], set: [] });
 });
 
+test('cards are added oldest first, so tasks filed together start in the order they were filed', () => {
+  // `gh issue list` gives issues newest first; GitHub puts each added card at the bottom of the board.
+  const issues = [issue(122, ['task', 'ready']), issue(121, ['task', 'ready']), issue(5, ['task', 'ready']), issue(120, ['needs-owner'])];
+  assert.deepEqual(boardChanges(REPO, issues, [item(5, 'Ready')]).add.map((a) => a.number), [120, 121, 122]);
+});
+
 test('a task whose status changed is set, and one that did not change produces nothing', () => {
   const issues = [issue(1, ['task', 'in-review']), issue(2, ['task', 'ready']), issue(3, ['needs-owner'])];
   const items = [item(1, 'In progress'), item(2, 'Ready'), item(3, 'Waiting on you')];
