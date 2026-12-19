@@ -71,7 +71,7 @@ flowchart LR
 | Role | Started by | Does |
 |---|---|---|
 | **Manager** | You, by opening any chat in the project | Reports status, writes tasks, asks you questions, records your answers |
-| **Engine** | A heartbeat, and whenever something finishes | Starts workers and reviewers, merges what passed. Nothing else |
+| **Engine** | A heartbeat, and whenever something finishes | Starts workers and reviewers, merges what passed, and removes the worktrees of finished work. Nothing else |
 | **Worker** | The engine | Implements one issue, opens one pull request |
 | **Reviewer** | The engine | Verifies the change against the task, approves it or sends it back |
 
