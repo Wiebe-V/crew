@@ -52,19 +52,28 @@ A reviewer is always a new agent. Never send a review to the worker that wrote t
 
 ### `merge` (a reviewer passed the head commit and it merges cleanly)
 
-1. `crew merge <pr>`. It checks the verdict and the commit again itself. If it answers `merged: false`, leave it; the next tick decides.
-2. If `playbook.afterMerge` is not null, do what it says.
+`crew merge <pr>`. It checks the verdict and the commit again itself. If it answers `merged: false`, leave it; the next tick decides.
+
+### `after-merge` (the playbook's after-merge steps are due for commit `sha`)
+
+You never run these steps yourself: a deploy or a build can take longer than a tick, and its result must be recorded. An agent of their own runs them.
+
+1. `crew brief after-merge`
+2. `delegate_task({ task: <that text>, title: "after merge <first 7 characters of sha>", role: "general", isolation: "worktree", mode: "async", target })`, with `target` from `models.worker` as for a worker.
+3. `crew after-merge start --ref <taskId> --thread <childThreadId>`
+
+If step 2 fails, run `crew after-merge done --sha <sha> --result failed --note "could not start an agent: <error>"` and `crew flag playbook --note "<the same, in a sentence>"`.
 
 ### `release` (a task whose pull request is gone)
 
 `crew release <issue> --reason "<the reason given>"`
 
-### `check` (a worker or reviewer has been silent past its time limit)
+### `check` (a worker, reviewer or after-merge agent has been silent past its time limit; `role` says which)
 
 Call `task_status` with the action's `ref`.
 
-- Still working: for a worker, `crew claim <issue> --ref <ref>` (this restarts its clock). For a reviewer, do nothing.
-- Finished, failed, or `ref` is null: for a worker, `crew release <issue> --reason "the worker stopped without a pull request"`. For a reviewer, `crew review-clear <pr>`.
+- Still working: for a worker, `crew claim <issue> --ref <ref>` (this restarts its clock). For a reviewer or an after-merge agent, do nothing.
+- Finished, failed, or `ref` is null: for a worker, `crew release <issue> --reason "the worker stopped without a pull request"`. For a reviewer, `crew review-clear <pr>`. For an after-merge agent, `crew after-merge done --sha <sha> --result failed --note "the agent stopped"` and `crew flag playbook --note "The after-merge agent for <sha> stopped without reporting; its steps may be half done."`.
 
 A stuck agent is replaced, not nursed. Do not send it encouragement or wait another round.
 

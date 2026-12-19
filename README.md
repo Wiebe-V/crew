@@ -158,8 +158,10 @@ A task starts only when everything it depends on is closed, questions for you in
 | `checks` | from `package.json` | Commands a worker runs before handing in, and the reviewer runs again |
 | `requiredChecks` | `[]` | Names of CI checks on GitHub that must be green before review and merge |
 | `maxWorkers` / `maxReviewers` | 3 / 2 | How many run at once |
+| `maxAgents` | none | How many agents run at once in total: workers, reviewers and the after-merge agent together. When it is reached, a free slot goes to a rework that needs a new agent first, then a review, then after-merge steps, then a new task. Merges never wait for it |
 | `maxAttempts` / `maxReviewRounds` | 3 / 3 | After this many failed tries, the crew stops and asks you |
 | `workerTimeoutMinutes` / `reviewTimeoutMinutes` | 120 / 60 | Silence after which the engine checks on an agent and replaces a dead one |
+| `afterMergeTimeoutMinutes` | 90 | The same for the agent running the after-merge steps |
 | `heartbeatMinutes` | 30 | The safety net. The engine is woken at once when a worker or reviewer finishes or the manager changes the board; the heartbeat only catches what went silent, and pauses when the board is quiet |
 | `titlePattern` | none | Regular expression pull request titles must match |
 | `branchPrefix` | `t/` | Branches are `t/<issue>-<slug>` |
@@ -168,6 +170,8 @@ A task starts only when everything it depends on is closed, questions for you in
 What belongs to your machine and not to a repository lives in `~/.crew`: your usual models (`defaults.json`), where each project's engine thread is, your private terms, and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
 
 Each project also has a **playbook**, an issue holding its standing rules in sections per role. Agents get the sections that concern them in their brief. It is short on purpose and it is not a log.
+
+Its **After a merge** section holds what must happen once a change has landed: a deploy, a check that the default branch still builds, a cleanup. When it has steps, `crew merge` marks the merge commit with a `crew/after-merge` status, `queued`. The engine then starts an agent of its own for the steps, one at a time, and that agent records the result on the same commit as `success` or `failure`, so GitHub shows next to each commit whether its steps ran. A failure is flagged for the manager and is not retried by itself; `crew after-merge queue` runs the steps again for the newest commit.
 
 `crew help` lists every command. Agents use them; you rarely will.
 
@@ -194,8 +198,7 @@ Early. crew was built in December 2026 to run Xeek's own projects, and it runs i
 
 On the way:
 
-- Steps after a merge (deploys, a build check) run by their own agent and recorded on the commit
-- One limit on agents across roles, and across all projects on a machine
+- One limit on agents across all projects on a machine
 - Tasks that depend on a task in another repository
 - Recurring chores, filed by the engine when they are due
 - A report of what each task cost

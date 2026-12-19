@@ -4,10 +4,10 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
-import { LABELS, REVIEW_CONTEXT, briefProblems, marker, mergeRules, parseFields, sections, setDependsOn, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, briefProblems, marker, mergeRules, parseFields, sections, setDependsOn, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { plan, requiredChecksState } from '../lib/plan.mjs';
-import { comment, currentBranch, fetchSnapshot, issueComments, loadConfig, repoContext, setState } from '../lib/snapshot.mjs';
-import { CREW, HOMEPAGE, KIT, TICK_PROMPT, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
+import { afterMergeSteps, comment, currentBranch, fetchSnapshot, issueComments, loadConfig, repoContext, setState } from '../lib/snapshot.mjs';
+import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, machineDefaults, machinePlaybookPath, privateTermsPath, readMachinePlaybook, readState as readProjectState, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { bodyFor, keyOf, planImport, planUpdates } from '../lib/import.mjs';
@@ -91,6 +91,18 @@ function load(flags) {
   return { ctx, cfg };
 }
 
+/** The commit at the head of the default branch now. */
+const headOf = (ctx, cfg) => ghJson(['api', `repos/${ctx.slug}/git/ref/heads/${cfg.baseBranch}`]).object.sha;
+
+/** The playbook's "After a merge" steps, read without fetching the whole board. */
+function readAfterMergeSteps(ctx) {
+  const book = ghJson(['issue', 'list', ...ctx.R, '--state', 'open', '--label', 'playbook', '--json', 'body'])[0] ?? null;
+  return afterMergeSteps(book);
+}
+
+const setAfterMerge = (ctx, sha, state, description) =>
+  ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, { state, context: AFTER_MERGE_CONTEXT, description: statusDescription(description) });
+
 function findPr(snap, prNumber) {
   const pr = snap.prs.find((p) => p.number === prNumber);
   if (!pr) throw new CrewError(`Pull request #${prNumber} is not open.`);
@@ -117,7 +129,7 @@ const commands = {
       engine: engineState(ctx),
       tickPrompt: TICK_PROMPT,
       // The machine's "Engine" rules come with the project's; its text stays on this machine, printed here only.
-      playbook: { engine: mergeRules(sections(readMachinePlaybook()), book, ['engine']) || null, afterMerge: book['after a merge'] || null },
+      playbook: { engine: mergeRules(sections(readMachinePlaybook()), book, ['engine']) || null },
       configMissing: cfg.missing ? 'No .crew/config.json on the default branch: run `crew init`.' : undefined,
     });
   },
@@ -239,6 +251,11 @@ const commands = {
     const { ctx, cfg } = load(flags);
     const snap = fetchSnapshot(ctx, cfg);
     const role = pos[0];
+    if (role === 'after-merge') {
+      const steps = afterMergeSteps(snap.playbook);
+      if (!steps) throw new CrewError('The playbook has no "After a merge" section with steps in it, so there is nothing to run.');
+      return print(afterMergeBrief(ctx, cfg, snap, headOf(ctx, cfg), steps));
+    }
     if (role === 'inbox') {
       const open = snap.issues.filter((i) => i.labels.includes('needs-owner'));
       if (!open.length) throw new CrewError('No questions are waiting on the owner.');
@@ -253,7 +270,7 @@ const commands = {
     const { pr, task } = findPr(snap, n);
     if (role === 'reviewer') return print(reviewerBrief(ctx, cfg, snap, pr, task));
     if (role === 'rework') return print(reworkBrief(ctx, cfg, snap, pr, task, typeof flags.reason === 'string' ? flags.reason : 'review'));
-    throw new CrewError('Usage: crew brief worker <issue> | reviewer <pr> | rework <pr> [--reason review|conflict|checks] | inbox');
+    throw new CrewError('Usage: crew brief worker <issue> | reviewer <pr> | rework <pr> [--reason review|conflict|checks] | inbox | after-merge');
   },
 
   /**
@@ -516,7 +533,52 @@ const commands = {
     const stacked = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--base', pr.branch, '--json', 'number']);
     if (!stacked.length) sh('gh', ['api', '-X', 'DELETE', `repos/${ctx.slug}/git/refs/heads/${pr.branch}`], { allowFail: true });
     const merged = ghJson(['pr', 'view', String(pr.number), ...ctx.R, '--json', 'mergeCommit']);
-    print({ merged: true, pr: pr.number, issue: task.number, commit: merged.mergeCommit?.oid ?? null });
+    const commit = merged.mergeCommit?.oid ?? null;
+    // The playbook's after-merge steps are now due for this commit. An agent of their own runs them; see `after-merge`.
+    let afterMerge = null;
+    if (commit && afterMergeSteps(snap.playbook)) {
+      setAfterMerge(ctx, commit, 'pending', AFTER_MERGE_QUEUED);
+      afterMerge = AFTER_MERGE_QUEUED;
+    }
+    print({ merged: true, pr: pr.number, issue: task.number, commit, afterMerge });
+  },
+
+  /**
+   * The playbook's after-merge steps, tracked as the `crew/after-merge` status on a commit of the default branch.
+   *   queue                                  steps are due for the head (to run them again)
+   *   start --ref <task id> [--thread <id>]  an agent is on the head's steps
+   *   done --sha <commit> --result ok|failed [--note "..."]
+   */
+  'after-merge'({ pos, flags }) {
+    const { ctx, cfg } = load(flags);
+    const usage = 'Usage: crew after-merge queue | start --ref <task id> [--thread <id>] | done --sha <commit> --result ok|failed [--note "..."]';
+    const sub = pos[0];
+    if (sub === 'queue') {
+      if (!readAfterMergeSteps(ctx)) throw new CrewError('The playbook has no "After a merge" section with steps in it, so there is nothing to queue.');
+      const sha = headOf(ctx, cfg);
+      setAfterMerge(ctx, sha, 'pending', AFTER_MERGE_QUEUED);
+      return print({ afterMerge: AFTER_MERGE_QUEUED, commit: sha });
+    }
+    if (sub === 'start') {
+      if (typeof flags.ref !== 'string') throw new CrewError('Pass --ref <the task id of the agent you started>.');
+      const sha = headOf(ctx, cfg);
+      setAfterMerge(ctx, sha, 'pending', AFTER_MERGE_RUNNING);
+      // A T3 Code task id does not fit in a status description, and means nothing on another machine.
+      writeState(ctx.slug, { afterMerge: { sha, ref: flags.ref, thread: typeof flags.thread === 'string' ? flags.thread : null, at: now() } });
+      return print({ afterMerge: AFTER_MERGE_RUNNING, commit: sha, ref: flags.ref });
+    }
+    if (sub === 'done') {
+      if (typeof flags.sha !== 'string' || !/^[0-9a-f]{7,40}$/i.test(flags.sha)) throw new CrewError('Pass --sha <the commit the steps ran for>.');
+      if (!['ok', 'failed'].includes(flags.result)) throw new CrewError('Pass --result ok or --result failed.');
+      // The full commit, so a short one still lands on the right commit and matches this machine's record.
+      const sha = gh(['api', `repos/${ctx.slug}/commits/${flags.sha}`, '--jq', '.sha']).trim();
+      const ok = flags.result === 'ok';
+      const note = typeof flags.note === 'string' && flags.note.trim() ? flags.note : ok ? 'The after-merge steps succeeded' : 'An after-merge step failed';
+      setAfterMerge(ctx, sha, ok ? 'success' : 'failure', note);
+      if (readProjectState(ctx.slug).afterMerge?.sha === sha) writeState(ctx.slug, { afterMerge: null });
+      return print({ afterMerge: ok ? 'success' : 'failure', commit: sha, description: statusDescription(note) });
+    }
+    throw new CrewError(usage);
   },
 
   /** Local facts about the engine on this machine: `crew engine --thread <id> --schedule <id> --project <id>`. */
@@ -699,10 +761,10 @@ const commands = {
     print({ repo: ctx.slug, dir, playbook: playbook.number, ruleset, next: 'Run `crew role setup` and follow it from "Start the engine".' });
   },
 
-  /** Prints a role's instructions: `crew role engine|manager|worker|reviewer|setup`. Agents read their role this way. */
+  /** Prints a role's instructions: `crew role engine|manager|worker|reviewer|after-merge|setup`. Agents read their role this way. */
   role({ pos }) {
     const file = join(KIT, 'roles', `${pos[0]}.md`);
-    if (!pos[0] || !/^[a-z-]+$/.test(pos[0]) || !existsSync(file)) throw new CrewError('Usage: crew role engine | manager | worker | reviewer | setup');
+    if (!pos[0] || !/^[a-z-]+$/.test(pos[0]) || !existsSync(file)) throw new CrewError('Usage: crew role engine | manager | worker | reviewer | after-merge | setup');
     print(readFileSync(file, 'utf8').trimEnd());
   },
 
@@ -769,15 +831,17 @@ Manager
   import <file.json> [--update] [--dry-run]   many tasks at once, referring to each other by key
   ready <issue...>                       a draft becomes startable
   ask --title T --body-file F [--blocks <task>]
+  after-merge queue                      run the playbook's after-merge steps again, for the head of the base branch
   answer <question> --body-file F | --text "..."
   block <issue> --reason "..."
 
 Engine
-  brief worker <issue> | reviewer <pr> | rework <pr> [--reason ...] | inbox
+  brief worker <issue> | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge
   claim <issue> [--ref R --thread T] [--rework --reason R]
   release <issue> --reason "..." [--block]
   review-start <pr> --ref R [--thread T]      review-clear <pr>
-  merge <pr>
+  merge <pr>                                  queues the after-merge steps, if the playbook has any
+  after-merge start --ref R [--thread T]      record that an agent runs the after-merge steps of the base branch head
   flag <issue|playbook> --note "..."          leave a note for the manager      unflag <issue...>
   asked <question...> [--thread T]
   engine [--thread T --schedule S --project P]
@@ -785,6 +849,9 @@ Engine
 Worker and reviewer
   submit <task> --title T --body-file F       (again after rework: submit <task> --comment-file F)
   verdict <pr> --sha S --approve|--reject --body-file F
+
+After-merge agent
+  after-merge done --sha S --result ok|failed [--note "..."]
 
 Housekeeping
   cleanup [--dry-run] [--min-age-minutes N]   remove the worktrees of finished work under .t3/worktrees/
