@@ -170,6 +170,7 @@ A task starts only when everything it depends on is closed, questions for you in
 | `maxAgents` | none | How many agents run at once in total: workers, reviewers and the after-merge agent together. When it is reached, a free slot goes to a rework that needs a new agent first, then a review, then after-merge steps, then a new task. Merges never wait for it |
 | `maxStartsPerDay` | none | How many tasks may start in any 24 hours. When it is reached no new task starts until the oldest of those starts is a day old; reviews and reworks of work already started go on |
 | `maxAttempts` / `maxReviewRounds` | 3 / 3 | After this many failed tries, the crew stops and asks you |
+| `startTimeoutMinutes` | 10 | How long a task may be reserved (`in-progress`) with no worker started on it. After this it is released, and that does not count as one of its `maxAttempts`. It holds a slot meanwhile, so it is minutes, not the hours a worker may take |
 | `workerTimeoutMinutes` / `reviewTimeoutMinutes` | 120 / 60 | Silence after which the engine checks on an agent and replaces a dead one |
 | `afterMergeTimeoutMinutes` | 90 | The same for the agent running the after-merge steps |
 | `heartbeatMinutes` | 30 | The safety net. The engine is woken at once when a worker or reviewer finishes or the manager changes the board; the heartbeat only catches what went silent, and pauses when the board is quiet |
@@ -191,7 +192,7 @@ Several projects on one machine each plan alone, so their limits add up: three p
 { "machine": { "maxAgents": 4 } }
 ```
 
-Every `crew next` writes how many agents its project runs, with the agents that tick starts, into the project's record on the machine. A project starts a new agent only while the machine has room: the limit, less what the other projects run, less what it runs itself. Its own limits still apply, merges never wait, and whoever ticks first takes the room. A count more than three hours old is not counted, because that project's engine is not ticking; the notes say so. `crew where` shows the limit and each project's count.
+Every `crew next` writes how many agents its project runs, with the agents that tick starts, into the project's record on the machine. A project starts a new agent only while the machine has room: the limit, less what the other projects run, less what it runs itself. Its own limits still apply, merges never wait, and whoever ticks first takes the room. A count older than three of that project's heartbeats (and at least 30 minutes old) is ignored, because its engine is not ticking or it was written by a one-off run; the notes say so. `crew where` shows the limit and each project's count.
 
 What belongs to your machine and not to a repository lives in `~/.crew`: your usual models (`defaults.json`), where each project's engine thread is, your private terms, the limits and pauses above, and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
 
