@@ -6,13 +6,13 @@ import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
 import { AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, briefProblems, marker, mergeRules, parseFields, sections, setDependsOn, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { plan, requiredChecksState } from '../lib/plan.mjs';
-import { afterMergeSteps, comment, currentBranch, fetchSnapshot, issueComments, loadConfig, repoContext, setState } from '../lib/snapshot.mjs';
+import { afterMergeSteps, comment, currentBranch, fetchSnapshot, issueComments, loadConfig, pickPlaybook, repoContext, setState } from '../lib/snapshot.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, machineDefaults, machinePlaybookPath, privateTermsPath, readMachinePlaybook, readState as readProjectState, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { bodyFor, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
-import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, protect } from '../lib/setup.mjs';
+import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect } from '../lib/setup.mjs';
 
 const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect']);
 
@@ -106,8 +106,8 @@ function afterMergeCommit(ctx, cfg, flags, required = false) {
 
 /** The playbook's "After a merge" steps, read without fetching the whole board. */
 function readAfterMergeSteps(ctx) {
-  const book = ghJson(['issue', 'list', ...ctx.R, '--state', 'open', '--label', 'playbook', '--json', 'body'])[0] ?? null;
-  return afterMergeSteps(book);
+  const open = ghJson(['issue', 'list', ...ctx.R, '--state', 'open', '--label', 'playbook', '--json', 'number,body']);
+  return afterMergeSteps(pickPlaybook(open.map((i) => ({ ...i, kind: 'playbook' }))));
 }
 
 const setAfterMerge = (ctx, sha, state, description) =>
@@ -820,6 +820,8 @@ const commands = {
     if (cfg.missing) problems.push('No .crew/config.json on the default branch. Run `crew init` (and merge its pull request if it opened one).');
     if (!agents.out.includes('crew:start')) problems.push('AGENTS.md has no crew pointer on the default branch, so a new chat will not know it is the manager.');
     if (!cfg.missing && !cfg.checks.length && !cfg.requiredChecks.length) problems.push('No checks configured: reviewers have nothing fixed to run. Set "checks" in .crew/config.json.');
+    const books = openPlaybooks(ctx);
+    if (books.length > 1) problems.push(`More than one open playbook: ${books.map((n) => `#${n}`).join(', ')}. crew uses #${books[0]}, the oldest; move anything the others say into it and close them.`);
     if (!isProtected(ctx)) problems.push('Merges are not gated. Run `crew protect`.');
     if (!state.thread) problems.push('No engine registered on this machine. See roles/setup.md, "Start the engine".');
     print({ repo: ctx.slug, ok: problems.length === 0, problems, config: cfg.missing ? null : cfg, engine: state });
