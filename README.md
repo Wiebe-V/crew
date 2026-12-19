@@ -167,6 +167,7 @@ A task starts only when everything it depends on is closed, questions for you in
 | `afterMergeTimeoutMinutes` | 90 | The same for the agent running the after-merge steps |
 | `heartbeatMinutes` | 30 | The safety net. The engine is woken at once when a worker or reviewer finishes or the manager changes the board; the heartbeat only catches what went silent, and pauses when the board is quiet |
 | `titlePattern` | none | Regular expression pull request titles must match |
+| `mergeMethod` | `squash` | How `crew merge` merges. `squash` makes the pull request one commit, its title the subject. `merge` keeps every commit of the branch, unchanged, under a merge commit, for a project that keeps one commit per task or checks every commit; workers and reviewers are then told that each commit must stand on its own. `crew doctor` reports any other value and `crew merge` refuses it |
 | `branchPrefix` | `t/` | Branches are `t/<issue>-<slug>` |
 | `models` | this machine's defaults | `{ provider, model, effort }` for `engine`, `worker`, `reviewer` |
 
