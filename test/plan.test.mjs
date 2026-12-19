@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG } from '../lib/model.mjs';
-import { limitsInForce, othersRunning, plan } from '../lib/plan.mjs';
+import { choreDue, limitsInForce, othersRunning, plan } from '../lib/plan.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
@@ -545,4 +545,58 @@ test('reading the other projects\' counts: a missing count is skipped, an old or
   // Asked by no project, every count is included.
   assert.equal(othersRunning(records, null, now).agents, 6);
   assert.deepEqual(othersRunning(undefined, HERE, now), { agents: 0, counted: [], stale: [] });
+});
+
+// Recurring chores, as lib/snapshot.mjs reads them: what .crew/chores.json holds, and the tasks that carry a key.
+const DAY_MS = 24 * 60 * 60_000;
+const chore = (key, everyMs = 7 * DAY_MS) => ({ key, every: '7d', everyMs, title: `chore ${key}`, body: '', area: null });
+const filed = (key, minutesAgo, open = false) => ({ key, number: 100 + minutesAgo, open, createdAt: ago(minutesAgo) });
+const withChores = (chores, rows = [], problems = []) => ({ ...snap(), chores: { chores, problems, filed: rows } });
+const choreKeys = (p) => p.actions.filter((a) => a.do === 'chore').map((a) => a.key);
+
+test('a chore that was never filed is due', () => {
+  const p = plan(withChores([chore('docs')]), cfg());
+  assert.deepEqual(p.actions.filter((a) => a.do === 'chore'), [{ do: 'chore', key: 'docs', title: 'chore docs' }]);
+  assert.equal(choreDue(chore('docs'), [], Date.parse(NOW)), true);
+});
+
+test('a chore with an open task is not due, however old that task is', () => {
+  assert.deepEqual(choreKeys(plan(withChores([chore('docs')], [filed('docs', 30 * 24 * 60, true)]), cfg())), []);
+});
+
+test('a chore whose last task closed but was filed less than `every` ago is not due', () => {
+  assert.deepEqual(choreKeys(plan(withChores([chore('docs')], [filed('docs', 6 * 24 * 60)]), cfg())), []);
+});
+
+test('a chore whose last task was filed `every` ago or longer is due', () => {
+  assert.deepEqual(choreKeys(plan(withChores([chore('docs')], [filed('docs', 7 * 24 * 60)]), cfg())), ['docs']);
+  assert.deepEqual(choreKeys(plan(withChores([chore('docs')], [filed('docs', 8 * 24 * 60)]), cfg())), ['docs']);
+});
+
+test('a chore is measured from the newest task that carries its key', () => {
+  assert.deepEqual(choreKeys(plan(withChores([chore('docs')], [filed('docs', 20 * 24 * 60), filed('docs', 60)]), cfg())), []);
+});
+
+test('two chores are independent of each other', () => {
+  const chores = [chore('docs'), chore('build', DAY_MS)];
+  // docs was filed yesterday (not due on a week), build two days ago (due on a day).
+  assert.deepEqual(choreKeys(plan(withChores(chores, [filed('docs', 24 * 60), filed('build', 2 * 24 * 60)]), cfg())), ['build']);
+  // An open task for one holds back only that one.
+  assert.deepEqual(choreKeys(plan(withChores(chores, [filed('build', 5, true)]), cfg())), ['docs']);
+});
+
+test('filing a chore starts no agent, so limits and a pause do not hold it back', () => {
+  const p = plan({ ...withChores([chore('docs')]), machine: { paused: { at: ago(10), reason: null } } }, cfg({ maxAgents: 0 }));
+  assert.deepEqual(choreKeys(p), ['docs']);
+});
+
+test('a project with chores keeps its heartbeat on, since nothing else wakes the engine when one falls due', () => {
+  assert.equal(plan(withChores([chore('docs')], [filed('docs', 60)]), cfg()).heartbeat, 'run');
+  assert.equal(plan(withChores([]), cfg()).heartbeat, 'pause');
+});
+
+test('what is wrong with the chores file is in the notes and does not stop the tick', () => {
+  const p = plan({ ...withChores([chore('docs')], [], ['Chore "tidy" in .crew/chores.json is not filed: it has no "title".']), issues: [task(1, 'ready')] }, cfg());
+  assert.deepEqual(kinds(p), ['start:1', 'chore:']);
+  assert.match(p.notes.join(' '), /Chore "tidy" .* is not filed/);
 });
