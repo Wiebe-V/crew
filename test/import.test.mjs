@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bodyFor, keyOf, planImport, planUpdates, withKey } from '../lib/import.mjs';
+import { bodyFor, fileEntries, keyOf, planImport, planUpdates, withKey } from '../lib/import.mjs';
 import { parseFields } from '../lib/model.mjs';
 
 const entry = (key, dependsOn = [], over = {}) => ({ key, title: `task ${key}`, body: '## Goal\nx\n\n## Acceptance criteria\n- [ ] y\n', dependsOn, ...over });
@@ -107,4 +107,73 @@ test('an update keeps a dependency that was added on the board', () => {
   assert.deepEqual(planUpdates([b], issues, numbers).unchanged, ['b']);
   const [change] = planUpdates([{ ...b, title: 'renamed' }], issues, numbers).update;
   assert.deepEqual(parseFields(change.body).deps, [1, 50]);
+});
+
+/** A connection failure as `sh()` reports it. */
+const dropped = () => Object.assign(new Error('gh issue create\nPost "https://api.github.com/graphql": EOF'), { connection: true });
+
+test('an entry whose filing dropped but turned up on the board counts as filed, once', () => {
+  const list = planImport([entry('a'), entry('b', ['a'])]).create;
+  const filed = [];
+  let next = 10;
+  const file = (e, body) => {
+    filed.push(e.key);
+    const n = next++;
+    if (e.key === 'a') throw dropped(); // GitHub filed it as #10, but the answer never came
+    return n;
+  };
+  const r = fileEntries(list, { file, find: (key) => (key === 'a' ? 10 : null) });
+  assert.deepEqual(filed, ['a', 'b']);
+  assert.deepEqual(r.created, [{ key: 'a', issue: 10 }, { key: 'b', issue: 11 }]);
+  assert.deepEqual(r.failed, []);
+});
+
+test('an entry whose filing dropped and did not turn up is tried again, and what follows is still filed', () => {
+  const list = planImport([entry('a'), entry('b', ['a']), entry('c')]).create;
+  const filed = [];
+  let next = 20;
+  let drops = 1;
+  const file = (e, body) => {
+    filed.push(e.key);
+    if (e.key === 'a' && drops-- > 0) throw dropped();
+    if (e.key === 'b') assert.deepEqual(parseFields(body).deps, [20]); // b points at the a that was filed in the end
+    return next++;
+  };
+  const r = fileEntries(list, { file, find: () => null });
+  assert.deepEqual(filed, ['a', 'a', 'b', 'c']);
+  assert.deepEqual(r.created, [{ key: 'a', issue: 20 }, { key: 'b', issue: 21 }, { key: 'c', issue: 22 }]);
+  assert.deepEqual(r.failed, []);
+});
+
+test('an entry that cannot be filed is reported with what depends on it, and the rest is filed', () => {
+  const list = planImport([entry('a'), entry('b', ['a']), entry('c')]).create;
+  const filed = [];
+  const file = (e) => {
+    filed.push(e.key);
+    if (e.key === 'a') throw dropped();
+    return 30;
+  };
+  const r = fileEntries(list, { file, find: () => null, tries: 3 });
+  assert.deepEqual(filed, ['a', 'a', 'a', 'c']);
+  assert.deepEqual(r.created, [{ key: 'c', issue: 30 }]);
+  assert.deepEqual(r.failed.map((f) => f.key), ['a', 'b']);
+  assert.match(r.failed[0].reason, /dropped on each of 3 tries/);
+  assert.match(r.failed[1].reason, /Depends on "a"/);
+});
+
+test('an entry is not filed again when the board cannot be checked, and a refusal still stops the import', () => {
+  const list = planImport([entry('a'), entry('b')]).create;
+  const filed = [];
+  const file = (e) => {
+    filed.push(e.key);
+    if (e.key === 'a') throw dropped();
+    return 40;
+  };
+  const r = fileEntries(list, { file, find: () => { throw dropped(); } });
+  assert.deepEqual(filed, ['a', 'b']);
+  assert.deepEqual(r.failed.map((f) => f.key), ['a']);
+  assert.match(r.failed[0].reason, /could not be checked/);
+
+  const refused = () => { throw new Error('HTTP 422: Validation Failed'); };
+  assert.throws(() => fileEntries(list, { file: refused, find: () => null }), /Validation Failed/);
 });
