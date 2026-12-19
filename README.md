@@ -159,6 +159,7 @@ A task starts only when everything it depends on is closed, questions for you in
 | `requiredChecks` | `[]` | Names of CI checks on GitHub that must be green before review and merge |
 | `maxWorkers` / `maxReviewers` | 3 / 2 | How many run at once |
 | `maxAgents` | none | How many agents run at once in total: workers, reviewers and the after-merge agent together. When it is reached, a free slot goes to a rework that needs a new agent first, then a review, then after-merge steps, then a new task. Merges never wait for it |
+| `maxStartsPerDay` | none | How many tasks may start in any 24 hours. When it is reached no new task starts until the oldest of those starts is a day old; reviews and reworks of work already started go on |
 | `maxAttempts` / `maxReviewRounds` | 3 / 3 | After this many failed tries, the crew stops and asks you |
 | `workerTimeoutMinutes` / `reviewTimeoutMinutes` | 120 / 60 | Silence after which the engine checks on an agent and replaces a dead one |
 | `afterMergeTimeoutMinutes` | 90 | The same for the agent running the after-merge steps |
@@ -167,7 +168,14 @@ A task starts only when everything it depends on is closed, questions for you in
 | `branchPrefix` | `t/` | Branches are `t/<issue>-<slug>` |
 | `models` | this machine's defaults | `{ provider, model, effort }` for `engine`, `worker`, `reviewer` |
 
-What belongs to your machine and not to a repository lives in `~/.crew`: your usual models (`defaults.json`), where each project's engine thread is, your private terms, and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
+The config is what the project intends, and changing it is a task with a review. What a machine can take today changes faster, so you can also hold a project back on the spot, on this machine only, from the engine's next tick:
+
+- `crew limit [--workers N] [--reviewers N] [--agents N] [--starts-per-day N]` tightens the limits above. It can only tighten: the limit in force is the smaller of the project's and the machine's. `crew limit --clear` removes them.
+- `crew pause [--reason "..."]` starts no more agents for the project: no task, review, rework or after-merge steps. Agents already running finish, and a pull request that is already approved still merges. `crew resume` lifts it.
+
+`crew board` shows such limits, a pause, and when the daily cap is reached. crew cannot see how many tokens an agent uses; what it can count is how much work it starts.
+
+What belongs to your machine and not to a repository lives in `~/.crew`: your usual models (`defaults.json`), where each project's engine thread is, your private terms, the limits and pauses above, and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
 
 Each project also has a **playbook**, an issue holding its standing rules in sections per role. Agents get the sections that concern them in their brief. It is short on purpose and it is not a log.
 
