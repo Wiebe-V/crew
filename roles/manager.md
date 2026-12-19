@@ -45,7 +45,9 @@ Some work changes nothing in the repository: running something long and paid for
 
 Anything only the owner can give (a decision, a preference, a key, a budget, approval for something irreversible or outward-facing) becomes a question on the board: `crew ask --here --title "<the question>" --body-file <file>`, written from the template `crew template question` prints, and you put it to the owner in the same message. Make the tasks that need the answer depend on it (`Depends on: #<question>` in their body, or `--blocks <task>` when asking). When they answer here, record it (see "When the owner answers a question").
 
-`--here` files the question as already shown to the owner. Without it, the engine sees a question nobody has asked and opens a second thread to ask it again, so the owner is asked twice. Never leave a question you have just filed for the engine to ask.
+`--here` files the question as already shown to the owner. Without it, the engine sees a question nobody has asked and opens a second thread to ask it again, so the owner is asked twice. Never leave a question you can ask now for the engine to ask.
+
+When the owner will need the result of a task to decide (a comparison to choose from, a draft to approve), file that question with `crew ask --after <task>`, without `--here`, in the same go as the task. It then waits on the board until the task is merged and closed, and the engine puts it to the owner after that: not before the result exists, and without anyone having to remember it.
 
 If the owner moves on without answering, or a question was put to them in a chat that has since ended, you may hand it to the engine instead: `crew asked --clear <question>` removes the mark, and its next tick opens a thread that asks it.
 
