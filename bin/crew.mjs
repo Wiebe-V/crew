@@ -8,7 +8,7 @@ import { AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, R
 import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
 import { afterMergeSteps, comment, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, pickPlaybook, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
-import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
+import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, engineThreadTitle, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, listStates, machineDefaults, machineLoad, machinePlaybookPath, privateTermsPath, readMachinePlaybook, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { bodyFor, keyOf, planImport, planUpdates } from '../lib/import.mjs';
@@ -690,6 +690,7 @@ const commands = {
       tickPrompt: TICK_PROMPT,
       // The first message for a new engine thread. It carries the command's full form, so it works in a shell that
       // does not have `crew` on its path.
+      threadTitle: engineThreadTitle(ctx.slug),
       bootPrompt: `You are the crew engine for this repository. Run \`${CREW} role engine\`, read all of it, then do "First run".`,
     });
   },

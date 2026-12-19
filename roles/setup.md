@@ -48,12 +48,12 @@ Running `crew init` again later is safe: it changes only what is out of date. On
 ## Start the engine
 
 1. **The project in T3 Code.** Find it with `t3_project_list` (match the folder). If it is not there, `t3_project_create({ title: "<name>", workspaceRoot: "<folder>" })`.
-2. **The engine thread.** One per project. Run `crew engine` in the project folder and take `bootPrompt` from its output:
+2. **The engine thread.** One per project. Run `crew engine` in the project folder and take `threadTitle` and `bootPrompt` from its output:
 
    ```
    t3_thread_launch({
      projectId: <the project>,
-     title: "Crew engine",
+     title: <threadTitle>,
      message: <bootPrompt, word for word>,
      modelSelection: <see below>
    })
