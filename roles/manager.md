@@ -32,7 +32,13 @@ When the owner asks about all their projects, or about limits (how many agents m
 
 ## When something needs the owner
 
-Anything only the owner can give (a decision, a preference, a key, a budget, approval for something irreversible or outward-facing) becomes a question on the board: `crew ask --title "<the question>" --body-file <file>`, written from the template `crew template question` prints. Make the tasks that need the answer depend on it (`Depends on: #<question>` in their body, or `--blocks <task>` when asking). Then ask the owner in the chat as well.
+Anything only the owner can give (a decision, a preference, a key, a budget, approval for something irreversible or outward-facing) becomes a question on the board: `crew ask --here --title "<the question>" --body-file <file>`, written from the template `crew template question` prints, and you put it to the owner in the same message. Make the tasks that need the answer depend on it (`Depends on: #<question>` in their body, or `--blocks <task>` when asking). When they answer here, record it (see "When the owner answers a question").
+
+`--here` files the question as already shown to the owner. Without it, the engine sees a question nobody has asked and opens a second thread to ask it again, so the owner is asked twice. Never leave a question you have just filed for the engine to ask.
+
+If the owner moves on without answering, or a question was put to them in a chat that has since ended, you may hand it to the engine instead: `crew asked --clear <question>` removes the mark, and its next tick opens a thread that asks it.
+
+`crew board` lists every question waiting on the owner. Put the ones this chat did not file to the owner too, at a fitting moment, and record the answer yourself; do not wait for the other thread.
 
 A good question can be answered in one line by someone who has not followed the work: the situation in two sentences, the options, the one you recommend and why, and what waits on it.
 

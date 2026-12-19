@@ -232,6 +232,15 @@ test('new questions are put to the owner once', () => {
   assert.equal(p.queue.waitingOnOwner, 3);
 });
 
+test('a question filed as already shown (`crew ask --here`) is never put to the owner again, until the mark is cleared', () => {
+  const p = plan(snap({ issues: [question(5, true)] }), cfg());
+  assert.deepEqual(p.actions, []);
+  assert.equal(p.queue.waitingOnOwner, 1);
+  // `crew asked --clear 5`: the chat it was asked in has ended, and the engine asks it in a thread of its own.
+  const cleared = plan(snap({ issues: [question(5)] }), cfg());
+  assert.deepEqual(cleared.actions, [{ do: 'ask-owner', questions: [{ issue: 5, title: 'question 5' }] }]);
+});
+
 test('pull requests without a task are noted and ignored', () => {
   const p = plan(snap({ issues: [task(1, 'ready')], prs: [pr(10, null), pr(11, 99)] }), cfg());
   assert.deepEqual(kinds(p), ['start:1']);

@@ -57,3 +57,15 @@ test('`crew playbook --machine` says how to make one when there is none', () => 
   assert.throws(() => crew('playbook', '--machine'), (e) => /no playbook yet/.test(e.stderr) && /--machine --set-file/.test(e.stderr));
   assert.equal(JSON.parse(crew('where')).machinePlaybook, null);
 });
+
+test('`crew role manager` outside a project adds the machine\'s rules for the manager; other roles print as they are', () => {
+  writeFileSync(machinePlaybookPath(), '## Everyone\nOne heavy build at a time.\n\n## Manager\nAsk before filing more than ten tasks.\n\n## Engine\nEngine only.\n');
+  // A folder that is no git repository: no project, so no project part.
+  const outside = mkdtempSync(join(home, 'outside-'));
+  const run = (...args) => execFileSync(process.execPath, [`${KIT}/bin/crew.mjs`, ...args], { cwd: outside, env: { ...process.env, CREW_HOME: home }, encoding: 'utf8' });
+  const role = readFileSync(join(KIT, 'roles', 'manager.md'), 'utf8').trimEnd();
+  assert.equal(run('role', 'manager'), `${role}\n\n## Rules for every project on this machine\nOne heavy build at a time.\n\nAsk before filing more than ten tasks.\n`);
+  assert.equal(run('role', 'worker'), `${readFileSync(join(KIT, 'roles', 'worker.md'), 'utf8').trimEnd()}\n`);
+  rmSync(machinePlaybookPath(), { force: true });
+  assert.equal(run('role', 'manager'), `${role}\n`);
+});

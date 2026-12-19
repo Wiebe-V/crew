@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, afterMergeStatus, briefProblems, isOutside, marker, mergeArgs, mergeMethodProblem, mergeRules, parseFields, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, afterMergeStatus, briefProblems, isOutside, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, parseFields, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
@@ -18,7 +18,7 @@ import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'here']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -117,11 +117,14 @@ function afterMergeCommit(ctx, cfg, flags, required = false) {
   return gh(['api', `repos/${ctx.slug}/commits/${flags.sha}`, '--jq', '.sha']).trim();
 }
 
-/** The playbook's "After a merge" steps, read without fetching the whole board. */
-function readAfterMergeSteps(ctx) {
+/** The project's playbook issue, read without fetching the whole board. null when it has none. */
+function readPlaybook(ctx) {
   const open = ghJson(['issue', 'list', ...ctx.R, '--state', 'open', '--label', 'playbook', '--json', 'number,body']);
-  return afterMergeSteps(pickPlaybook(open.map((i) => ({ ...i, kind: 'playbook' }))));
+  return pickPlaybook(open.map((i) => ({ ...i, kind: 'playbook' })));
 }
+
+/** The playbook's "After a merge" steps, read without fetching the whole board. */
+const readAfterMergeSteps = (ctx) => afterMergeSteps(readPlaybook(ctx));
 
 const setAfterMerge = (ctx, sha, state, description) =>
   ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, { state, context: AFTER_MERGE_CONTEXT, description: statusDescription(description) });
@@ -568,13 +571,23 @@ const commands = {
     print({ ready: done });
   },
 
-  /** A question for the owner. With --blocks, the named task waits for the answer and its worker is freed. */
+  /**
+   * A question for the owner. With --blocks, the named task waits for the answer and its worker is freed.
+   * With --here, a manager puts it to the owner in its own chat: it is filed already marked as shown, as `crew asked`
+   * marks it, so the engine never opens a second thread to ask it again.
+   */
   ask({ flags }) {
     const { ctx } = load(flags);
     if (typeof flags.title !== 'string') throw new CrewError('Give the question a --title that is the question itself.');
-    const url = gh(['issue', 'create', ...ctx.R, '--title', flags.title, '--label', 'needs-owner', '--body-file', '-'], { input: readText(flags) }).trim();
+    // The label goes on as the issue is made: a tick in between would otherwise see a question nobody was shown.
+    const labels = flags.here ? 'needs-owner,asked' : 'needs-owner';
+    const url = gh(['issue', 'create', ...ctx.R, '--title', flags.title, '--label', labels, '--body-file', '-'], { input: readText(flags) }).trim();
     const question = Number(url.split('/').pop());
     const out = { question, url };
+    if (flags.here) {
+      comment(ctx, 'issue', question, `Shown to the owner in the manager's chat. ${marker('asked', { here: true, at: now() })}`);
+      out.asked = true;
+    }
     if (flags.blocks !== undefined) {
       const n = number(flags.blocks, 'the number of the task this blocks');
       const task = viewIssue(ctx, n);
@@ -624,9 +637,17 @@ const commands = {
     print({ unflagged: numbers });
   },
 
+  /**
+   * Marks questions as shown to the owner, so the engine does not open a thread for them. With --clear, removes the
+   * mark: a question put to the owner in a chat they have left goes back to the engine, whose next tick asks it.
+   */
   asked({ pos, flags }) {
     const { ctx } = load(flags);
     const numbers = pos.map((p) => number(p, 'a question number'));
+    if (flags.clear) {
+      for (const n of numbers) editLabels(ctx, n, { remove: ['asked'] });
+      return print({ cleared: numbers });
+    }
     for (const n of numbers) {
       editLabels(ctx, n, { add: ['asked'] });
       if (typeof flags.thread === 'string') comment(ctx, 'issue', n, `Shown to the owner. ${marker('asked', { thread: flags.thread, at: now() })}`);
@@ -1088,10 +1109,30 @@ const commands = {
   },
 
   /** Prints a role's instructions: `crew role engine|manager|worker|reviewer|after-merge|setup`. Agents read their role this way. */
-  role({ pos }) {
+  role({ pos, flags }) {
     const file = join(KIT, 'roles', `${pos[0]}.md`);
     if (!pos[0] || !/^[a-z-]+$/.test(pos[0]) || !existsSync(file)) throw new CrewError('Usage: crew role engine | manager | worker | reviewer | after-merge | setup');
-    print(readFileSync(file, 'utf8').trimEnd());
+    const text = readFileSync(file, 'utf8').trimEnd();
+    // The other roles get the playbooks' rules through their briefs; a manager's chat has no brief.
+    if (pos[0] !== 'manager') return print(text);
+    const caught = (fn) => {
+      try {
+        return fn();
+      } catch (e) {
+        if (!(e instanceof CrewError)) throw e;
+        return e;
+      }
+    };
+    // Outside a project (no GitHub repository in this folder) there is no project part.
+    const ctx = caught(() => repoContext(flags));
+    let project = null;
+    if (!(ctx instanceof CrewError)) {
+      const book = caught(() => readPlaybook(ctx));
+      // A project whose playbook could not be read says so, rather than looking as if it had no rules.
+      if (book instanceof CrewError) process.stderr.write(`crew: ${ctx.slug}'s playbook could not be read, so its rules are not shown. Read them with \`crew playbook\`.\n${book.message}\n`);
+      else project = sections(book?.body ?? '');
+    }
+    print(managerRoleText(text, sections(readMachinePlaybook()), project));
   },
 
   /** Prints a template to write from: `crew template task|question|import`. */
@@ -1167,7 +1208,9 @@ Manager
   task --title T --body-file F [--ready] [--priority] [--depends 1,2]
   import <file.json> [--update] [--dry-run]   many tasks at once, referring to each other by key
   ready <issue...>                       a draft becomes startable
-  ask --title T --body-file F [--blocks <task>]
+  ask --title T --body-file F [--blocks <task>] [--here]
+                                         --here: you put it to the owner yourself; no second thread asks it
+  asked --clear <question...>            hand questions back to the engine, which opens a thread for them
   after-merge queue                      run the playbook's after-merge steps again, for the head of the base branch
   after-merge baseline                   the head counts as done; run it when the playbook first gets after-merge steps
   limit [--workers N] [--reviewers N] [--agents N] [--starts-per-day N] | --clear
@@ -1188,7 +1231,7 @@ Engine
   chore <key>                                 file a recurring chore from .crew/chores.json as a ready task
   after-merge start --ref R [--sha S] [--thread T]   record that an agent runs the after-merge steps of S (default: the head)
   flag <issue|playbook> --note "..."          leave a note for the manager      unflag <issue...>
-  asked <question...> [--thread T]
+  asked <question...> [--thread T]            mark questions as shown to the owner
   engine [--thread T --schedule S --project P]
 
 Worker and reviewer
