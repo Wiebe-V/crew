@@ -97,7 +97,15 @@ You never run these steps yourself: a deploy or a build can take longer than a t
 3. `delegate_task({ task: <that text>, title: "after merge <first 7 characters of sha>", role: "general", isolation: "worktree", mode: "async", target })`, with `target` from `models.worker` as for a worker.
 4. `crew after-merge start --sha <sha> --ref <taskId> --thread <childThreadId>`
 
-If step 3 fails, run `crew after-merge done --sha <sha> --result failed --note "could not start an agent: <error>"` and `crew flag playbook --note "<the same, in a sentence>"`.
+If step 3 fails, run `crew after-merge done --sha <sha> --result blocked --note "could not start an agent: <error>"` and `crew flag playbook --note "<the same, in a sentence>"`.
+
+An action with `retry` runs steps again that could not run last time (they ended `blocked`). Do it exactly the same way.
+
+### `fix-main` (the after-merge steps found the base branch broken at commit `sha`)
+
+`crew fix-main --sha <sha>`. It files a ready, priority task to fix the branch, from the after-merge agent's note, and returns once the board shows it. A later tick starts it like any other task. If it answers `filed: false`, a task for that commit is open already; leave it.
+
+While the branch is broken, `crew next` plans no start for a task that is not marked priority: every worker would build on a base that does not build. Reviews, reworks and merges go on, since the fix has to get through them. The line starts again by itself once a later commit passes its after-merge steps. Do not start held tasks by hand.
 
 ### `release` (a task whose pull request is gone, or that was reserved and no worker was started)
 
@@ -112,7 +120,7 @@ If step 3 fails, run `crew after-merge done --sha <sha> --result failed --note "
 Call `task_status` with the action's `ref`.
 
 - Still working: for a worker, `crew claim <issue> --ref <ref>` (this restarts its clock). For a reviewer or an after-merge agent, do nothing.
-- Finished, failed, or `ref` is null: for a worker, `crew release <issue> --reason "the worker stopped without a pull request"`. For a reviewer, `crew review-clear <pr>` (for a job: `crew review-clear --job <issue>`). For an after-merge agent, `crew after-merge done --sha <sha> --result failed --note "the agent stopped"` and `crew flag playbook --note "The after-merge agent for <sha> stopped without reporting; its steps may be half done."`.
+- Finished, failed, or `ref` is null: for a worker, `crew release <issue> --reason "the worker stopped without a pull request"`. For a reviewer, `crew review-clear <pr>` (for a job: `crew review-clear --job <issue>`). For an after-merge agent, `crew after-merge done --sha <sha> --result blocked --note "the agent stopped"` and `crew flag playbook --note "The after-merge agent for <sha> stopped without reporting; its steps may be half done."`.
 
 A stuck agent is replaced, not nursed. Do not send it encouragement or wait another round.
 

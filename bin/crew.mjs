@@ -4,13 +4,13 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeStatus, briefProblems, closedInBody, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, fixMainKey, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, questionWaitsFor, requiredChecksState, reviewHolder, waitsForWork } from '../lib/plan.mjs';
-import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
+import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, sinceGood, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { writeClaim } from '../lib/claim.mjs';
-import { queueAfterMerge } from '../lib/after-merge.mjs';
+import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, listStates, machineDefaults, machineLoad, machinePlaybookPath, machineProject, setMachineProject, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
@@ -398,6 +398,8 @@ const commands = {
       capacity: p.running,
       limits: p.limits,
       paused: p.paused,
+      // The branch is broken (`{ sha, note }`), and only priority tasks start. null while it is not.
+      stopped: p.stopped,
       engine: engineState(ctx),
       protected: isProtected(ctx),
       notes: p.notes,
@@ -411,6 +413,9 @@ const commands = {
     // What holds this project back on this machine today, beyond what its config says.
     const limitWords = { maxWorkers: 'workers', maxReviewers: 'reviewers', maxAgents: 'agents in total', maxStartsPerDay: 'tasks started per 24 hours' };
     const holds = [
+      ...(p.stopped
+        ? [`LINE STOPPED: the after-merge steps found ${cfg.baseBranch} broken at ${p.stopped.sha.slice(0, 7)}${p.stopped.note ? `: ${p.stopped.note}` : ''}. Only priority tasks start, so the fix comes first; reviews and merges go on. It starts again by itself once a later commit passes its after-merge steps.`]
+        : []),
       ...(p.paused ? [`PAUSED on this machine since ${utc(p.paused.at ?? snap.now)}${p.paused.reason ? `: ${p.paused.reason}` : ''}. No agent is started; approved work still merges. \`crew resume\` lifts it.`] : []),
       ...(p.limits.tightenedHere.length
         ? [`Limits set on this machine: ${p.limits.tightenedHere.map((k) => `${limitWords[k]}: ${p.limits.inForce[k]} (the project's own: ${cfg[k] ?? 'none'})`).join(', ')}. \`crew limit --clear\` removes them.`]
@@ -1090,11 +1095,11 @@ const commands = {
    *   baseline                               the head counts as done: steps start from here
    *   start [--sha <commit>] [--ref <task id> --thread <id>]  reserve that commit's steps (default: the head); with
    *                                          --ref, record the agent on them
-   *   done --sha <commit> --result ok|failed [--note "..."]
+   *   done --sha <commit> --result ok|broken|blocked [--note "..."]   (failed: the older word for blocked)
    */
   'after-merge'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
-    const usage = 'Usage: crew after-merge queue | baseline | start [--sha <commit>] [--ref <task id> --thread <id>] | done --sha <commit> --result ok|failed [--note "..."]';
+    const usage = 'Usage: crew after-merge queue | baseline | start [--sha <commit>] [--ref <task id> --thread <id>] | done --sha <commit> --result ok|broken|blocked [--note "..."]';
     const sub = pos[0];
     if (sub === 'queue') {
       if (!readAfterMergeSteps(ctx)) throw new CrewError('The playbook has no "After a merge" section with steps in it, so there is nothing to queue.');
@@ -1122,13 +1127,15 @@ const commands = {
       return print({ afterMerge: AFTER_MERGE_RUNNING, commit: sha, ref, reserved: !ref });
     }
     if (sub === 'done') {
-      if (!['ok', 'failed'].includes(flags.result)) throw new CrewError('Pass --result ok or --result failed.');
+      // broken: what was merged is at fault, and the line stops until it is fixed. blocked: the steps could not run for
+      // a reason outside the code, and are tried again. `failed`, the one word there was before, is taken as blocked.
+      const result = Object.hasOwn(AFTER_MERGE_RESULTS, flags.result) ? AFTER_MERGE_RESULTS[flags.result] : null;
+      if (!result) throw new CrewError('Pass --result ok, --result broken (what was merged is at fault: it does not build, a check fails) or --result blocked (the steps could not run for a reason outside the code).');
       const sha = afterMergeCommit(ctx, cfg, flags, true);
-      const ok = flags.result === 'ok';
-      const note = typeof flags.note === 'string' && flags.note.trim() ? flags.note : ok ? 'The after-merge steps succeeded' : 'An after-merge step failed';
-      setAfterMerge(ctx, sha, ok ? 'success' : 'failure', note);
+      const { state, description } = afterMergeResultStatus(result, typeof flags.note === 'string' ? flags.note : '');
+      setAfterMerge(ctx, sha, state, description);
       if (readProjectState(ctx.slug).afterMerge?.sha === sha) writeState(ctx.slug, { afterMerge: null });
-      return print({ afterMerge: ok ? 'success' : 'failure', commit: sha, description: statusDescription(note) });
+      return print({ afterMerge: result, commit: sha, description });
     }
     throw new CrewError(usage);
   },
@@ -1304,6 +1311,32 @@ const commands = {
     // the key and say the chore is due again, so this returns only once the listing shows it.
     waitUntil(() => openWithKey().some((i) => i.number === issue), { timeoutMs: 30_000 });
     print({ filed: true, key: chore.key, issue, url, state: 'ready' });
+  },
+
+  /**
+   * Files the task that fixes a broken branch: `crew fix-main --sha <commit>`, for a commit whose after-merge steps
+   * ended `broken`. Ready and priority, from the after-merge agent's note, with the merges since the last good commit.
+   * The engine runs it when `crew next` plans `fix-main`. Files nothing while a task for that commit is still open.
+   */
+  'fix-main'({ flags }) {
+    const { ctx, cfg } = load(flags);
+    const sha = afterMergeCommit(ctx, cfg, flags, true);
+    const status = afterMergeStatus(commitStatuses(ctx, sha));
+    if (status.state !== AFTER_MERGE_BROKEN) {
+      throw new CrewError(`The after-merge steps of ${sha.slice(0, 7)} are ${status.state ?? 'not recorded'}, not ${AFTER_MERGE_BROKEN}: there is nothing to fix. Run \`crew next\` for what is due.`);
+    }
+    const key = fixMainKey(sha);
+    const openWithKey = () =>
+      ghJson(['issue', 'list', ...ctx.R, '--state', 'open', '--label', 'task', '--limit', '1000', '--json', 'number,body']).filter((i) => keyOf(i.body) === key);
+    const already = openWithKey()[0];
+    if (already) return print({ filed: false, commit: sha, issue: already.number, why: `Task #${already.number} fixes ${sha.slice(0, 7)} and is still open.` });
+    const since = sinceGood(afterMergeHistory(ctx, cfg.baseBranch), sha);
+    const t = fixMainTask({ base: cfg.baseBranch, sha, note: status.note, since });
+    const url = gh(['issue', 'create', ...ctx.R, '--title', t.title, '--label', t.labels.join(','), '--body-file', '-'], { input: t.body }).trim();
+    const issue = Number(url.split('/').pop());
+    // Listing issues lags a new one by a few seconds; a `crew next` in that gap would plan fix-main again.
+    waitUntil(() => openWithKey().some((i) => i.number === issue), { timeoutMs: 30_000 });
+    print({ filed: true, commit: sha, issue, url, state: 'ready', priority: true, since: since.commits.map((c) => c.sha.slice(0, 7)), lastGood: since.good });
   },
 
   // ---- workers and reviewers -----------------------------------------------------------------------------------
@@ -1652,6 +1685,7 @@ Engine
   merge <pr>                                  queues the after-merge steps, if the playbook has any
   close <issue>                               closes a job whose report is done and approved
   chore <key>                                 file a recurring chore from .crew/chores.json as a ready task
+  fix-main --sha S                            file the priority task that fixes a branch broken at S
   after-merge start [--sha S] [--ref R --thread T]   reserve the after-merge steps of S (default: the head); record their agent
   flag <issue|playbook> --note "..."          leave a note for the manager      unflag <issue...>
   asked <question...> [--thread T]            reserve questions to show the owner (refused if held); record the thread
@@ -1666,7 +1700,8 @@ Worker and reviewer
   verdict --job <issue> --approve|--reject --body-file F
 
 After-merge agent
-  after-merge done --sha S --result ok|failed [--note "..."]
+  after-merge done --sha S --result ok|broken|blocked [--note "..."]
+                                         broken: what was merged is at fault; blocked: the steps could not run
 
 Housekeeping
   cleanup [--dry-run] [--min-age-minutes N]   remove the worktrees of finished work under .t3/worktrees/

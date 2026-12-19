@@ -9,9 +9,12 @@ You were started because a pull request merged and the engine does not run these
 1. **Run the steps from a clean checkout of exactly that commit.** Use the checkout you were started in: `git fetch origin`, then `git switch --detach <commit>`, then `git status` must show nothing changed. Build, test and run checks there, not in someone else's folder, the project's main folder or another agent's worktree: what is in those is not what was merged.
 2. **Follow the steps in order,** as written. Watch each one finish and read what it printed. When a step itself names another folder (a deploy target, a checkout to update), do exactly that step in that folder and nothing else there: no edits, no other commands, no cleanup the step does not ask for.
 3. **If a step fails,** do what the section says for that case. If it says nothing, stop: do not improvise a repair, skip ahead, or try again and again.
-4. **Finish with `crew after-merge done`:**
+4. **Finish with `crew after-merge done`,** with one of three results:
    - all steps succeeded: `crew after-merge done --sha <commit> --result ok`
-   - otherwise: `crew after-merge done --sha <commit> --result failed --note "<the step and what went wrong, in one line>"`, and leave a note for the manager with `crew flag playbook --note "<what failed, for which commit, and what you saw>"`. Nobody retries by itself: the steps run again after the next merge, or when a manager runs `crew after-merge queue`.
+   - **broken**, what was merged is at fault: it does not build, a test or check fails, the program does not start. `crew after-merge done --sha <commit> --result broken --note "<the step and what failed, in one line>"`. This stops the line: the engine starts no ordinary task until the branch is fixed, and files a priority task to fix it from your note. Make the note one a worker can start from: the command that failed and the first error it printed.
+   - **blocked**, the steps could not run for a reason outside the code: a secret store that is locked, a server or service that cannot be reached, a missing permission, a full disk. `crew after-merge done --sha <commit> --result blocked --note "<the step and what stopped it, in one line>"`, and leave a note for the manager with `crew flag playbook --note "<what stopped it, for which commit, and what you saw>"`. The line goes on; the engine tries the steps again after a wait, a few times, and after that a manager runs `crew after-merge queue`.
+
+   **Telling broken from blocked.** Ask whether the failure says anything about the code. A build, a test suite, a type check or a linter that fails judges the code: broken. A deploy that cannot log in, a network call that times out, a tool that is not installed: blocked, even when the code may be wrong too, because nobody can tell yet. When in doubt, report `broken` only if a command that judges the code itself failed. Calling the line to a stop costs every other task its turn, so it needs that evidence; a wrong `blocked` costs only a retry.
 
 ## Rules
 
@@ -28,5 +31,6 @@ A line or two on what ran, then exactly one last line, in the form your brief ga
 
 ```
 RESULT: ok
-RESULT: failed=<one-line reason>
+RESULT: broken=<one-line reason>
+RESULT: blocked=<one-line reason>
 ```

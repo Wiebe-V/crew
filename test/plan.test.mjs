@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DEFAULT_CONFIG, attemptsOf } from '../lib/model.mjs';
+import { DEFAULT_CONFIG, attemptsOf, fixMainKey } from '../lib/model.mjs';
+import { withKey } from '../lib/import.mjs';
 import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, limitsInForce, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes } from '../lib/plan.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
@@ -466,7 +467,7 @@ test('after-merge steps running past their time limit are checked', () => {
 });
 
 test('after-merge steps that finished, were never queued, or have no playbook section need nothing', () => {
-  for (const afterMerge of [am('success'), am('failure'), am(null, { sha: null, at: null }), am('other'), null]) {
+  for (const afterMerge of [am('success'), am('blocked', { blockedRuns: 4 }), am(null, { sha: null, at: null }), am('other'), null]) {
     const p = plan(snap({ afterMerge }), cfg());
     assert.deepEqual(p.actions, [], JSON.stringify(afterMerge));
     assert.equal(p.heartbeat, 'pause', JSON.stringify(afterMerge));
@@ -500,9 +501,9 @@ test('a head without the status in a project whose steps never ran plans nothing
   }
 });
 
-test('a head with success, failure or running behaves as before, whatever came earlier', () => {
-  for (const state of ['success', 'failure']) {
-    const p = plan(snap({ afterMerge: am(state, { missed: true }) }), cfg());
+test('a head with success, blocked or running behaves as before, whatever came earlier', () => {
+  for (const state of ['success', 'blocked']) {
+    const p = plan(snap({ afterMerge: am(state, { missed: true, blockedRuns: 1 }) }), cfg());
     assert.deepEqual(p.actions, [], state);
   }
   const running = plan(snap({ afterMerge: am('running', { at: ago(30), missed: true }) }), cfg());
@@ -522,6 +523,113 @@ test('missed steps on the head wait while those of an earlier commit still run, 
 test('missed steps take a slot under the limit on agents like queued ones', () => {
   const p = plan(snap({ issues: [task(1, 'ready')], afterMerge: bare(true) }), cfg({ maxAgents: 1 }));
   assert.deepEqual(kinds(p), ['after-merge:']);
+});
+
+// ---- a broken branch stops the line -------------------------------------------------------------------------------
+
+// The head's steps found what was merged at fault.
+const broken = (over = {}) => am('broken', { note: 'npm test fails in the parser', line: null, ...over });
+// The task `crew fix-main` filed for a broken commit: ready, priority, and marked with the commit.
+const fixTask = (number, sha = HEAD, state = 'ready') => task(number, state, { priority: true, body: withKey('## Goal\nFix it.', fixMainKey(sha)) });
+
+test('with the head broken, ordinary ready tasks are not started and a note says why', () => {
+  const p = plan(snap({ issues: [task(1, 'ready'), task(2, 'ready')], afterMerge: broken() }), cfg());
+  assert.deepEqual(kinds(p), ['fix-main:']);
+  assert.match(p.notes.join(' '), /The line is stopped: the after-merge steps found the branch broken at aaaaaaa: npm test fails in the parser\. Only priority tasks start/);
+  assert.match(p.notes.join(' '), /Held back while the line is stopped: #1, #2\./);
+  assert.deepEqual(p.stopped, { sha: HEAD, note: 'npm test fails in the parser' });
+  assert.equal(p.queue.startable, 0);
+});
+
+test('with the head broken, a priority task is started', () => {
+  const p = plan(snap({ issues: [task(1, 'ready'), task(2, 'ready', { priority: true })], afterMerge: broken() }), cfg());
+  assert.deepEqual(kinds(p), ['start:2', 'fix-main:']);
+});
+
+test('with the head broken, fix-main is planned once, with the commit and the note', () => {
+  const p = plan(snap({ afterMerge: broken() }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'fix-main', sha: HEAD, note: 'npm test fails in the parser' }]);
+  assert.equal(p.heartbeat, 'run');
+});
+
+test('fix-main is not planned again while its task is open, whatever state that task is in', () => {
+  for (const state of ['ready', 'in-progress', 'in-review', 'blocked', 'draft']) {
+    const p = plan(snap({ issues: [fixTask(7, HEAD, state), task(1, 'ready')], runs: { 7: [{ role: 'worker', at: ago(5), ref: 'W', thread: 'T' }] }, afterMerge: broken() }), cfg());
+    assert.equal(p.actions.some((a) => a.do === 'fix-main'), false, state);
+    assert.equal(p.actions.some((a) => a.do === 'start' && a.issue === 1), false, state);
+    assert.match(p.notes.join(' '), /#7 fixes it/, state);
+  }
+  // The fix task itself is priority, so it starts.
+  assert.deepEqual(kinds(plan(snap({ issues: [fixTask(7), task(1, 'ready')], afterMerge: broken() }), cfg())), ['start:7']);
+});
+
+test('with the head broken, merges, reviews and reworks are still planned', () => {
+  const issues = [task(1, 'ready'), task(2, 'in-review'), task(3, 'in-review'), task(4, 'in-review')];
+  const prs = [
+    pr(12, 2, { checks: [{ name: 'ci', state: 'green' }] }),
+    pr(13, 3, { review: { state: 'SUCCESS', at: ago(5) } }),
+    pr(14, 4, { review: { state: 'FAILURE', at: ago(5) }, verdicts: [{ result: 'reject' }] }),
+  ];
+  const p = plan(snap({ issues, prs, runs: { 4: [{ role: 'worker', thread: 'T4', at: ago(60) }] }, afterMerge: broken() }), cfg());
+  assert.deepEqual(p.actions.map((a) => `${a.do}:${a.pr ?? ''}`), ['merge:13', 'rework:14', 'review:12', 'fix-main:']);
+});
+
+test('a broken commit under a newer head whose steps have not finished keeps the line stopped, and files no second fix', () => {
+  // A fix (or anything else) merged on top: until its own steps pass, the branch is still known to be broken.
+  const line = { state: 'broken', sha: 'b'.repeat(40), note: 'the build fails' };
+  for (const head of [am('queued', { line }), am('running', { at: ago(5), line }), am('blocked', { line, blockedRuns: 4 })]) {
+    const p = plan(snap({ issues: [task(1, 'ready')], afterMerge: head }), cfg());
+    assert.equal(p.actions.some((a) => a.do === 'start' || a.do === 'fix-main'), false, head.state);
+    assert.match(p.notes.join(' '), /broken at bbbbbbb: the build fails/, head.state);
+  }
+  // The steps of the newer head still run: their passing is what starts the line again.
+  assert.deepEqual(kinds(plan(snap({ issues: [task(1, 'ready')], afterMerge: am('queued', { line }) }), cfg())), ['after-merge:']);
+});
+
+test('once a later commit passes its after-merge steps, everything starts as before', () => {
+  const issues = [task(1, 'ready'), task(2, 'ready'), fixTask(7, 'b'.repeat(40), 'in-review')];
+  const prs = [pr(17, 7, { review: { state: 'PENDING', at: ago(5) } })];
+  const p = plan(snap({ issues, prs, afterMerge: am('success', { line: { state: 'ok', sha: HEAD } }) }), cfg());
+  assert.deepEqual(kinds(p), ['start:1', 'start:2']);
+  assert.equal(p.stopped, null);
+  assert.equal(p.notes.some((n) => /line is stopped/.test(n)), false);
+  // The same with a newer head still running its steps above the commit that passed.
+  const above = plan(snap({ issues: [task(1, 'ready')], afterMerge: am('queued', { line: { state: 'ok', sha: 'b'.repeat(40) } }) }), cfg());
+  assert.deepEqual(kinds(above), ['after-merge:', 'start:1']);
+});
+
+test('with the head blocked, tasks start as usual and the steps wait before they are tried again', () => {
+  const p = plan(snap({ issues: [task(1, 'ready')], afterMerge: am('blocked', { at: ago(10), note: 'the server is down', blockedRuns: 1 }) }), cfg({ afterMergeRetryMinutes: 30 }));
+  assert.deepEqual(kinds(p), ['start:1']);
+  assert.equal(p.stopped, null);
+  assert.match(p.notes.join(' '), /could not run \(the server is down\)\. They are tried again at 2026-01-01 12:20 UTC \(1 of 3\)/);
+  // Nothing else wakes the engine when the wait is over.
+  assert.equal(plan(snap({ afterMerge: am('blocked', { at: ago(10), blockedRuns: 1 }) }), cfg()).heartbeat, 'run');
+});
+
+test('blocked steps are planned again after the wait, three times at most', () => {
+  const blocked = (runs) => am('blocked', { at: ago(30), blockedRuns: runs });
+  for (const runs of [1, 2, 3]) {
+    assert.deepEqual(plan(snap({ afterMerge: blocked(runs) }), cfg({ afterMergeRetryMinutes: 30 })).actions, [{ do: 'after-merge', sha: HEAD, retry: runs }], String(runs));
+  }
+  const p = plan(snap({ afterMerge: blocked(4) }), cfg({ afterMergeRetryMinutes: 30 }));
+  assert.deepEqual(p.actions, []);
+  assert.equal(p.heartbeat, 'pause');
+  assert.match(p.notes.join(' '), /tried again 3 times\. They are not tried again by themselves: `crew after-merge queue`/);
+  // The wait is the project's to set.
+  assert.deepEqual(kinds(plan(snap({ afterMerge: am('blocked', { at: ago(10), blockedRuns: 1 }) }), cfg({ afterMergeRetryMinutes: 5 }))), ['after-merge:']);
+});
+
+test('a stopped line holds the tasks a priority task names in "Together with", and says why', () => {
+  const issues = [task(1, 'ready', { priority: true, together: [2] }), task(2, 'ready')];
+  const p = plan(snap({ issues, afterMerge: broken() }), cfg());
+  assert.deepEqual(p.actions.filter((a) => a.do === 'start'), [{ do: 'start', issue: 1, title: 'task 1' }]);
+  assert.match(p.notes.join(' '), /names #2 in "Together with", but the line is stopped and it is not a priority task/);
+});
+
+test('fix-main is filed while paused: it starts no agent', () => {
+  const p = plan(snap({ issues: [task(1, 'ready', { priority: true })], afterMerge: broken(), machine: { paused: { at: ago(5) } } }), cfg());
+  assert.deepEqual(kinds(p), ['fix-main:']);
 });
 
 // ---- a limit on agents in total -----------------------------------------------------------------------------------

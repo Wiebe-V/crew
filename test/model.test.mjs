@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CANCEL_HEADING, MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, STEER_HEADING, afterMergeStatus, briefProblems, closedInBody, managerRoleText, marker, mergeRules, numberList, parseFields, readMarkers, readRequests, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
+import { AFTER_MERGE_RESULTS, CANCEL_HEADING, MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, STEER_HEADING, afterMergeResult, afterMergeResultStatus, afterMergeStatus, fixMainKey, isFixMainKey, briefProblems, closedInBody, managerRoleText, marker, mergeRules, numberList, parseFields, readMarkers, readRequests, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
 import { withPointer } from '../lib/setup.mjs';
 
 // A body without a `Takes:` line asks for no numbers (test/counters.test.mjs has the rest), and names no task to go with.
@@ -167,14 +167,65 @@ test('reads the newest after-merge status of a commit', () => {
   const sha = 'c'.repeat(40);
   const st = (state, description, context = 'crew/after-merge', at = '2026-01-01T00:00:00Z') => ({ url: `https://api.github.com/repos/o/r/statuses/${sha}`, state, description, context, created_at: at });
   // Newest first, as GitHub returns them.
-  assert.deepEqual(afterMergeStatus([st('success', 'x', 'ci'), st('pending', 'running', undefined, '2026-01-02T00:00:00Z'), st('pending', 'queued')]), { sha, state: 'running', at: '2026-01-02T00:00:00Z' });
+  assert.deepEqual(afterMergeStatus([st('success', 'x', 'ci'), st('pending', 'running', undefined, '2026-01-02T00:00:00Z'), st('pending', 'queued')]), { sha, state: 'running', at: '2026-01-02T00:00:00Z', note: null, blockedRuns: 0, verdict: null });
   assert.equal(afterMergeStatus([st('pending', 'queued')]).state, 'queued');
   assert.equal(afterMergeStatus([st('success', 'deployed')]).state, 'success');
-  assert.equal(afterMergeStatus([st('failure', 'the build broke')]).state, 'failure');
   assert.equal(afterMergeStatus([st('pending', 'set by hand')]).state, 'other');
-  assert.equal(afterMergeStatus([st('error', 'x')]).state, 'other');
-  assert.deepEqual(afterMergeStatus([st('success', 'x', 'crew/review')]), { sha: null, state: null, at: null });
-  assert.deepEqual(afterMergeStatus([]), { sha: null, state: null, at: null });
+  const none = { sha: null, state: null, at: null, note: null, blockedRuns: 0, verdict: null };
+  assert.deepEqual(afterMergeStatus([st('success', 'x', 'crew/review')]), none);
+  assert.deepEqual(afterMergeStatus([]), none);
+});
+
+test('after-merge steps end ok, broken or blocked, and the older failed is blocked', () => {
+  const sha = 'c'.repeat(40);
+  const st = ({ state, description }) => ({ url: `https://api.github.com/repos/o/r/statuses/${sha}`, state, description, context: 'crew/after-merge', created_at: '2026-01-01T00:00:00Z' });
+  const read = (result, note) => afterMergeStatus([st(afterMergeResultStatus(AFTER_MERGE_RESULTS[result], note))]);
+  assert.deepEqual(afterMergeResultStatus('success', ''), { state: 'success', description: 'The after-merge steps succeeded' });
+  assert.deepEqual(afterMergeResultStatus('broken', 'npm test fails in the parser'), { state: 'failure', description: 'broken: npm test fails in the parser' });
+  assert.deepEqual(afterMergeResultStatus('blocked', 'the secret store is locked'), { state: 'error', description: 'blocked: the secret store is locked' });
+  assert.deepEqual([read('ok').state, read('ok', 'deployed').note], ['success', 'deployed']);
+  assert.deepEqual([read('broken', 'the build fails').state, read('broken', 'the build fails').note], ['broken', 'the build fails']);
+  assert.deepEqual([read('blocked', 'server down').state, read('blocked', 'server down').note], ['blocked', 'server down']);
+  // `--result failed` is still accepted, and is recorded and read as blocked.
+  assert.equal(AFTER_MERGE_RESULTS.failed, 'blocked');
+  assert.deepEqual([read('failed', 'deploy failed').state, read('failed', 'deploy failed').note], ['blocked', 'deploy failed']);
+  // A failure recorded before broken existed, by `--result failed`, did not say the code was at fault.
+  assert.equal(afterMergeStatus([st({ state: 'failure', description: 'An after-merge step failed' })]).state, 'blocked');
+  // GraphQL writes the state in capitals.
+  assert.equal(afterMergeResult('FAILURE', 'broken: x'), 'broken');
+  assert.equal(afterMergeResult('ERROR', 'blocked: x'), 'blocked');
+  assert.equal(afterMergeResult('PENDING', 'queued'), 'queued');
+});
+
+test('a commit counts how many of its after-merge runs ended blocked', () => {
+  const sha = 'c'.repeat(40);
+  const st = (state, description) => ({ url: `https://api.github.com/repos/o/r/statuses/${sha}`, state, description, context: 'crew/after-merge', created_at: '2026-01-01T00:00:00Z' });
+  const runs = [st('error', 'blocked: b'), st('pending', 'running'), st('error', 'blocked: a'), st('pending', 'running'), st('pending', 'queued')];
+  assert.equal(afterMergeStatus(runs).blockedRuns, 2);
+  assert.equal(afterMergeStatus([st('success', 'ok'), ...runs]).blockedRuns, 2);
+});
+
+test('a verdict on the code stays with a commit when a later run on it is blocked or queued', () => {
+  const sha = 'c'.repeat(40);
+  const st = (state, description) => ({ url: `https://api.github.com/repos/o/r/statuses/${sha}`, state, description, context: 'crew/after-merge', created_at: '2026-01-01T00:00:00Z' });
+  const brokenRun = [st('failure', 'broken: tests fail'), st('pending', 'running'), st('pending', 'queued')];
+  assert.deepEqual(afterMergeStatus(brokenRun).verdict, { state: 'broken', note: 'tests fail' });
+  // Run again (`crew after-merge queue`) and blocked this time: the code was judged broken, and nothing judged it since.
+  const again = [st('error', 'blocked: server down'), st('pending', 'running'), st('pending', 'queued'), ...brokenRun];
+  assert.equal(afterMergeStatus(again).state, 'blocked');
+  assert.deepEqual(afterMergeStatus(again).verdict, { state: 'broken', note: 'tests fail' });
+  assert.deepEqual(afterMergeStatus([st('pending', 'queued'), ...brokenRun]).verdict.state, 'broken');
+  // Passing later is a newer verdict.
+  assert.deepEqual(afterMergeStatus([st('success', 'fine now'), ...again]).verdict, { state: 'ok', note: 'fine now' });
+  // A failure from before broken existed judged nothing.
+  assert.equal(afterMergeStatus([st('failure', 'An after-merge step failed')]).verdict, null);
+});
+
+test('a fix-main key names the broken commit', () => {
+  assert.equal(fixMainKey('abc'), 'fix-main:abc');
+  assert.equal(isFixMainKey(fixMainKey('abc')), true);
+  assert.equal(isFixMainKey('fix-mainly'), false);
+  assert.equal(isFixMainKey(null), false);
 });
 
 test('a status description is shortened to what GitHub accepts', () => {
