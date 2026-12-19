@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, briefProblems, marker, mergeRules, parseFields, readMarkers, sections, setDependsOn, slugify, stripMarkers } from '../lib/model.mjs';
+import { MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, afterMergeStatus, briefProblems, marker, mergeRules, parseFields, readMarkers, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
 import { withPointer } from '../lib/setup.mjs';
 
 test('reads dependencies and areas in the forms people write them', () => {
@@ -104,4 +104,25 @@ test('the AGENTS.md pointer keeps CRLF line endings', () => {
   const refreshed = withPointer(stale);
   onlyCrlf(refreshed);
   assert.equal(refreshed, current);
+});
+
+test('reads the newest after-merge status of a commit', () => {
+  const sha = 'c'.repeat(40);
+  const st = (state, description, context = 'crew/after-merge', at = '2026-01-01T00:00:00Z') => ({ url: `https://api.github.com/repos/o/r/statuses/${sha}`, state, description, context, created_at: at });
+  // Newest first, as GitHub returns them.
+  assert.deepEqual(afterMergeStatus([st('success', 'x', 'ci'), st('pending', 'running', undefined, '2026-01-02T00:00:00Z'), st('pending', 'queued')]), { sha, state: 'running', at: '2026-01-02T00:00:00Z' });
+  assert.equal(afterMergeStatus([st('pending', 'queued')]).state, 'queued');
+  assert.equal(afterMergeStatus([st('success', 'deployed')]).state, 'success');
+  assert.equal(afterMergeStatus([st('failure', 'the build broke')]).state, 'failure');
+  assert.equal(afterMergeStatus([st('pending', 'set by hand')]).state, 'other');
+  assert.equal(afterMergeStatus([st('error', 'x')]).state, 'other');
+  assert.deepEqual(afterMergeStatus([st('success', 'x', 'crew/review')]), { sha: null, state: null, at: null });
+  assert.deepEqual(afterMergeStatus([]), { sha: null, state: null, at: null });
+});
+
+test('a status description is shortened to what GitHub accepts', () => {
+  assert.equal(statusDescription('  two\nlines '), 'two lines');
+  const long = statusDescription('x'.repeat(300));
+  assert.equal(long.length, 140);
+  assert.ok(long.endsWith('…'));
 });

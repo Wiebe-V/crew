@@ -28,12 +28,16 @@ function pr(number, issue, over = {}) {
   return { number, issue, title: `pr ${number}`, sha: `sha${number}`, isDraft: false, mergeable: 'MERGEABLE', checks: [], review: null, reviewRuns: [], verdicts: [], ...over };
 }
 
-function snap({ issues = [], prs = [], runs = {}, releases = {}, closed = [] } = {}) {
+function snap({ issues = [], prs = [], runs = {}, releases = {}, closed = [], afterMerge = null } = {}) {
   const deps = {};
   for (const i of issues) deps[i.number] = { state: 'OPEN' };
   for (const n of closed) deps[n] = { state: 'CLOSED' };
-  return { now: NOW, issues, prs, deps, runs, releases, playbook: null };
+  return { now: NOW, issues, prs, deps, runs, releases, playbook: null, afterMerge };
 }
+
+// The after-merge state of the default branch's head, as lib/snapshot.mjs reads it.
+const HEAD = 'a'.repeat(40);
+const am = (state, over = {}) => ({ sha: HEAD, state, at: ago(5), ref: null, earlier: null, ...over });
 
 const kinds = (p) => p.actions.map((a) => `${a.do}:${a.issue ?? a.pr ?? ''}`);
 
@@ -224,4 +228,110 @@ test('the heartbeat pauses only when nothing is in flight', () => {
   assert.equal(plan(snap({ issues: [task(1, 'draft'), question(2, true)] }), cfg()).heartbeat, 'pause');
   assert.equal(plan(snap({ issues: [task(1, 'in-progress')], runs: { 1: [{ role: 'worker', at: ago(5) }] } }), cfg()).heartbeat, 'run');
   assert.equal(plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { review: { state: 'PENDING', at: ago(5) } })] }), cfg()).heartbeat, 'run');
+});
+
+// ---- after-merge steps --------------------------------------------------------------------------------------------
+
+test('after-merge steps queued on the head get an agent', () => {
+  const p = plan(snap({ afterMerge: am('queued') }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'after-merge', sha: HEAD }]);
+  assert.equal(p.heartbeat, 'run');
+});
+
+test('after-merge steps that are running and recent need nothing, but keep the heartbeat on', () => {
+  const p = plan(snap({ afterMerge: am('running', { at: ago(30), ref: 'A1' }) }), cfg({ afterMergeTimeoutMinutes: 90 }));
+  assert.deepEqual(p.actions, []);
+  assert.equal(p.heartbeat, 'run');
+  assert.equal(p.running.afterMerge, 1);
+});
+
+test('after-merge steps running past their time limit are checked', () => {
+  const p = plan(snap({ afterMerge: am('running', { at: ago(120), ref: 'A1' }) }), cfg({ afterMergeTimeoutMinutes: 90 }));
+  assert.deepEqual(p.actions, [{ do: 'check', role: 'after-merge', sha: HEAD, ref: 'A1', ageMinutes: 120 }]);
+  assert.equal(p.running.afterMerge, 0);
+});
+
+test('after-merge steps that finished, were never queued, or have no playbook section need nothing', () => {
+  for (const afterMerge of [am('success'), am('failure'), am(null, { sha: null, at: null }), am('other'), null]) {
+    const p = plan(snap({ afterMerge }), cfg());
+    assert.deepEqual(p.actions, [], JSON.stringify(afterMerge));
+    assert.equal(p.heartbeat, 'pause', JSON.stringify(afterMerge));
+  }
+});
+
+test('steps queued on a new head wait while those of an earlier commit still run', () => {
+  const earlier = { sha: 'b'.repeat(40), at: ago(10), ref: 'A1' };
+  const p = plan(snap({ afterMerge: am('queued', { earlier }) }), cfg());
+  assert.deepEqual(p.actions, []);
+  assert.match(p.notes.join(' '), /wait for those on bbbbbbb to finish/);
+  const stale = plan(snap({ afterMerge: am('queued', { earlier: { ...earlier, at: ago(200) } }) }), cfg());
+  assert.deepEqual(stale.actions, [{ do: 'check', role: 'after-merge', sha: 'b'.repeat(40), ref: 'A1', ageMinutes: 200 }]);
+});
+
+// ---- a limit on agents in total -----------------------------------------------------------------------------------
+
+// Two workers and one reviewer at work; task 4 is ready, pull request 13 waits for a reviewer, after-merge steps are due.
+function busy() {
+  const issues = [task(1, 'in-progress'), task(2, 'in-progress'), task(3, 'in-review'), task(4, 'ready'), task(5, 'in-review')];
+  const prs = [pr(12, 3, { review: { state: 'PENDING', at: ago(5) }, reviewRuns: [{ role: 'reviewer', sha: 'sha12', at: ago(5) }] }), pr(13, 5)];
+  const runs = { 1: [{ role: 'worker', at: ago(5) }], 2: [{ role: 'worker', at: ago(5) }] };
+  return { issues, prs, runs, afterMerge: am('queued') };
+}
+const roomy = { maxWorkers: 5, maxReviewers: 5 };
+
+test('with every agent slot taken, nothing new starts and a note says why', () => {
+  const p = plan(snap(busy()), cfg({ ...roomy, maxAgents: 3 }));
+  assert.deepEqual(p.actions, []);
+  assert.equal(p.running.agents, 3);
+  assert.match(p.notes.join(' '), /limit of 3 agents at once \(3 running\): review of #13, after-merge steps for aaaaaaa, task #4/);
+});
+
+test('one free slot goes to the review', () => {
+  const p = plan(snap(busy()), cfg({ ...roomy, maxAgents: 4 }));
+  assert.deepEqual(kinds(p), ['review:5']);
+  assert.match(p.notes.join(' '), /after-merge steps for aaaaaaa, task #4/);
+});
+
+test('two free slots go to the review and the after-merge steps', () => {
+  const p = plan(snap(busy()), cfg({ ...roomy, maxAgents: 5 }));
+  assert.deepEqual(kinds(p), ['review:5', 'after-merge:']);
+  assert.match(p.notes.join(' '), /limit of 5 agents at once \(3 running\): task #4\./);
+});
+
+test('running after-merge steps count against the limit', () => {
+  const p = plan(snap({ ...busy(), afterMerge: am('running', { at: ago(5) }) }), cfg({ ...roomy, maxAgents: 5 }));
+  assert.equal(p.running.agents, 4);
+  assert.deepEqual(kinds(p), ['review:5']);
+});
+
+test('a merge is planned even when no agent slot is free', () => {
+  const b = busy();
+  b.issues.push(task(6, 'in-review'));
+  b.prs.push(pr(14, 6, { review: { state: 'SUCCESS', at: ago(1) } }));
+  const p = plan(snap(b), cfg({ ...roomy, maxAgents: 3 }));
+  assert.deepEqual(kinds(p), ['merge:6']);
+});
+
+test('a rework that needs a new agent takes a slot before reviews; one sent to its own thread takes none', () => {
+  const stale = { role: 'rework', thread: 'T1', sha: 'sha20', reason: 'review', at: ago(500) };
+  const issues = [task(1, 'in-progress'), task(2, 'in-review'), task(3, 'in-review')];
+  const prs = [
+    pr(20, 1, { review: { state: 'FAILURE', at: ago(501) }, verdicts: [{ result: 'reject' }] }),
+    pr(21, 2),
+    pr(22, 3, { review: { state: 'FAILURE', at: ago(1) }, verdicts: [{ result: 'reject' }] }),
+  ];
+  const runs = { 1: [stale], 3: [{ role: 'worker', thread: 'T3', at: ago(60) }] };
+  // One agent at work (the task in progress), room for one more.
+  const p = plan(snap({ issues, prs, runs }), cfg({ ...roomy, maxAgents: 2 }));
+  assert.deepEqual(kinds(p), ['rework:1', 'rework:3']);
+  assert.equal(p.actions[0].fresh, true);
+  assert.equal(p.actions[1].thread, 'T3');
+  assert.match(p.notes.join(' '), /review of #21/);
+});
+
+test('without maxAgents only the per-role limits apply', () => {
+  const p = plan(snap(busy()), cfg(roomy));
+  assert.equal(cfg().maxAgents, null);
+  assert.deepEqual(kinds(p), ['review:5', 'after-merge:', 'start:4']);
+  assert.equal(p.notes.some((n) => n.includes('limit of')), false);
 });
