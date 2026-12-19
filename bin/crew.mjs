@@ -6,12 +6,13 @@ import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, LABELS, REVIEW_CONTEXT, afterMergeStatus, briefProblems, isOutside, marker, mergeRules, parseFields, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
-import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, pickPlaybook, repoContext, setState } from '../lib/snapshot.mjs';
+import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { queueAfterMerge } from '../lib/after-merge.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, engineThreadTitle, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, listStates, machineDefaults, machineLoad, machinePlaybookPath, privateTermsPath, readMachinePlaybook, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
+import { HOME, listStates, machineDefaults, machineLoad, machinePlaybookPath, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
+import { overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
@@ -90,6 +91,7 @@ function engineState(ctx) {
  */
 function context(flags) {
   const ctx = repoContext(flags);
+  rememberFolder(ctx);
   ctx.public = isPublic(ctx);
   if (ctx.public) setOutgoingGuard(makeOutgoingGuard(privateTerms()));
   return ctx;
@@ -175,6 +177,30 @@ function agentsOnMachine() {
   const load = othersRunning(others, null, Date.now());
   const rows = [...load.counted.map((r) => ({ ...r, stale: false })), ...load.stale.map((r) => ({ ...r, stale: true }))];
   return { maxAgents, running: load.agents, projects: rows.sort((a, b) => a.repo.localeCompare(b.repo)) };
+}
+
+/** What a failure says about why, on one line. A failed `gh` call puts the command itself first; that is left out. */
+const reasonOf = (e) => {
+  const lines = e.message.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return (lines.length > 1 && /^(gh|git) /.test(lines[0]) ? lines.slice(1) : lines).join(' ') || 'no reason given';
+};
+
+/** One project of `crew overview`: read from GitHub, with its config from its checkout here when it has one. */
+function overviewRow(record) {
+  if (record.broken) return unreadableRow(record, `its record on this machine is broken: ${record.broken}`);
+  const root = record.folder && existsSync(record.folder) ? record.folder : null;
+  const ctx = { slug: record.repo, root, R: ['-R', record.repo] };
+  try {
+    const cfg = loadConfig(ctx);
+    const snap = fetchSnapshot(ctx, cfg);
+    const p = plan(snap, cfg);
+    // As `crew board` counts them: a flag outlives the issue being open.
+    const needsALook = ghJson(['issue', 'list', ...ctx.R, '--state', 'all', '--label', 'attention', '--limit', '100', '--json', 'number']).length;
+    return projectRow({ record, cfg, snap, p, needsALook });
+  } catch (e) {
+    if (!(e instanceof CrewError)) throw e;
+    return unreadableRow(record, reasonOf(e));
+  }
 }
 
 function findPr(snap, prNumber) {
@@ -293,6 +319,20 @@ const commands = {
       board.protected ? '' : `Merges are not gated yet: run \`crew protect\`.`,
     ];
     print(text.join('\n').trimEnd());
+  },
+
+  /**
+   * Every project this machine has a record for, at once: the machine's limit across them, and per project its
+   * limits, what runs and what waits on the owner. Needs no repository. One project that cannot be read is listed
+   * with the reason and does not stop the rest.
+   */
+  overview({ flags }) {
+    const agents = agentsOnMachine();
+    const machine = { maxAgents: agents.maxAgents, running: agents.running, stale: agents.projects.filter((r) => r.stale).map(({ repo, agents: n, at }) => ({ repo, agents: n, at })) };
+    const projects = readRecords().sort((a, b) => a.repo.localeCompare(b.repo)).map(overviewRow);
+    const data = { at: new Date().toISOString(), machine, projects };
+    if (flags.json) return print(data);
+    print(overviewText({ machine, projects, now: data.at }));
   },
 
   /** A task or question with everything needed to act on it: body, what it waits for, answers it depends on. */
@@ -927,6 +967,8 @@ const commands = {
     if (!name) throw new CrewError('Usage: crew new <name> [--dir <folder>] [--description "..."]');
     const dir = createProject(name, { dir: typeof flags.dir === 'string' ? flags.dir : undefined, description: typeof flags.description === 'string' ? flags.description : undefined });
     const ctx = repoContext({ repo: ghJson(['repo', 'view', '--json', 'nameWithOwner'], { cwd: dir }).nameWithOwner });
+    const folder = mainCheckout(dir);
+    if (folder) writeState(ctx.slug, { folder });
     ensureLabels(ctx);
     const playbook = ensurePlaybook(ctx);
     const cfg = loadConfig({ ...ctx, root: dir });
@@ -1003,6 +1045,7 @@ const commands = {
 
 Read the board
   board [--json]                         the board in words
+  overview [--json]                      every project on this machine: limits, what runs, what waits on the owner
   next                                   what the engine should do now (JSON)
   show <issue>                           a task or question with its dependencies and answers
   playbook [--set-file <file>]           the project's standing rules

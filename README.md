@@ -103,6 +103,8 @@ Ready (2)
   #46 Invoice numbering per year · waits for #45
 ```
 
+With several projects on one machine, `crew overview`, run from anywhere, shows them all at once: the limits in force, what runs, and what waits on you.
+
 ## Quick start
 
 **You need**
