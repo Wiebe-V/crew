@@ -11,6 +11,23 @@ test('reads dependencies and areas in the forms people write them', () => {
   assert.deepEqual(parseFields(undefined), { deps: [], area: [] });
 });
 
+test('reads dependencies in other repositories, mixed with local ones', () => {
+  assert.deepEqual(parseFields('Depends on: #12, acme/tools#34, other-org/web.site#5').deps, [12, 'acme/tools#34', 'other-org/web.site#5']);
+  assert.deepEqual(parseFields('- **Depends on:** acme/tools#34 and acme/tools#034, #3').deps, ['acme/tools#34', 3]);
+  // The issue's own repository written out in full is a local reference.
+  assert.deepEqual(parseFields('Depends on: acme/board#7, acme/tools#7', 'Acme/Board').deps, [7, 'acme/tools#7']);
+  // A link or anything glued to the reference is not one.
+  assert.deepEqual(parseFields('Depends on: https://example.com/a/b#1, x#2').deps, []);
+});
+
+test('rewriting the dependency line keeps references to other repositories', () => {
+  const body = 'a\nDepends on: #1, acme/tools#34\nb';
+  const deps = [...parseFields(body).deps, 9];
+  assert.equal(setDependsOn(body, deps), 'a\nDepends on: #1, acme/tools#34, #9\nb');
+  assert.deepEqual(parseFields(setDependsOn(body, deps)).deps, [1, 'acme/tools#34', 9]);
+  assert.equal(setDependsOn('x', ['acme/tools#34', 'acme/tools#34']), 'x\n\nDepends on: acme/tools#34\n');
+});
+
 test('sets the dependency line, replacing or appending', () => {
   assert.equal(setDependsOn('a\nDepends on: #1\nb', [1, 4]), 'a\nDepends on: #1, #4\nb');
   assert.equal(setDependsOn('- **Depends on:** none', [7]), '- **Depends on:** #7');
