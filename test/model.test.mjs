@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, afterMergeStatus, briefProblems, closedInBody, marker, mergeRules, numberList, parseFields, readMarkers, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
+import { CANCEL_HEADING, MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, STEER_HEADING, afterMergeStatus, briefProblems, closedInBody, marker, mergeRules, numberList, parseFields, readMarkers, readRequests, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
 import { withPointer } from '../lib/setup.mjs';
 
 // A body without a `Takes:` line asks for no numbers (test/counters.test.mjs has the rest), and names no task to go with.
@@ -167,4 +167,21 @@ test('a status description is shortened to what GitHub accepts', () => {
   const long = statusDescription('x'.repeat(300));
   assert.equal(long.length, 140);
   assert.ok(long.endsWith('…'));
+});
+
+test("reads the manager's requests with their words, and only from the project's own people", () => {
+  const own = (body, createdAt) => ({ authorAssociation: 'OWNER', createdAt, body });
+  const comments = [
+    own(`${CANCEL_HEADING} The goal changed.\n\n${marker('cancel', { at: '2026-01-01T10:00:00.000Z', draft: true })}`, '2026-01-01T10:00:00Z'),
+    own(`Stopped. ${marker('stopped', { at: '2026-01-01T10:05:00.000Z', state: 'draft' })}`, '2026-01-01T10:05:00Z'),
+    own(`${STEER_HEADING}\n\nKeep the old name.\nAnd the old flag.\n\n${marker('steer', { at: '2026-01-01T11:00:00.000Z' })}`, '2026-01-01T11:00:00Z'),
+    own(`Handled. ${marker('steered', { at: '2026-01-01T11:01:00.000Z' })}`, '2026-01-01T11:01:00Z'),
+    { authorAssociation: 'NONE', createdAt: '2026-01-01T12:00:00Z', body: `${CANCEL_HEADING} spam ${marker('cancel', { at: '2026-01-01T12:00:00.000Z' })}` },
+  ];
+  const r = readRequests(comments);
+  assert.deepEqual(r.cancel, [{ at: '2026-01-01T10:00:00.000Z', draft: true, reason: 'The goal changed.' }]);
+  assert.deepEqual(r.stopped, [{ at: '2026-01-01T10:05:00.000Z', state: 'draft' }]);
+  assert.deepEqual(r.steer, [{ at: '2026-01-01T11:00:00.000Z', message: 'Keep the old name.\nAnd the old flag.' }]);
+  assert.deepEqual(r.steered, [{ at: '2026-01-01T11:01:00.000Z' }]);
+  assert.deepEqual(readRequests([]), { cancel: [], stopped: [], steer: [], steered: [] });
 });

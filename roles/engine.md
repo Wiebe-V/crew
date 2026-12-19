@@ -23,9 +23,25 @@ One hint is worth acting on directly. If a worker's result ends with `RESULT: bl
 
 Before the first `delegate_task` in a session, call `orchestrator_capabilities` once.
 
-An action that carries `also` is for several tasks that one worker does in one pull request: `issue` is the first, `also` lists the others. Pass `--also <those numbers, comma-separated>` (for example `--also 13,14`) to every `crew claim`, `crew brief worker`, `crew release` and `crew block` you run for that action, so the whole group moves together and none of its tasks is left behind as if it were still being worked on.
+An action that carries `also` is for several tasks that one worker does in one pull request: `issue` is the first, `also` lists the others. Pass `--also <those numbers, comma-separated>` (for example `--also 13,14`) to every `crew claim`, `crew brief worker`, `crew release`, `crew block` and `crew stopped` you run for that action, so the whole group moves together and none of its tasks is left behind as if it were still being worked on.
 
 `models.worker` and `models.reviewer` are either null or `{ provider, model, effort }`. When set, pass `target: { providerInstanceId: provider, model: model, options: { effort: effort } }` to `delegate_task`. When null, leave `target` out and the agent inherits your settings.
+
+### `stop` (the manager cancelled a task; `refs` are the agents working on it now)
+
+The owner changed their mind. Every minute the agents go on is wasted, so this comes first.
+
+1. For each id in `refs`: `task_cancel({ taskId: <id> })`. One that has already finished, or cannot be found, is fine: go on to the next.
+2. `crew stopped <issue>`. It puts the task back, to ready (a new worker starts from the brief as it is now) or to a draft when the manager asked for that, and closes its open pull request with a comment that says why. The branch is kept.
+
+Do not message the agents first or wait for them to wrap up: what they would finish is the work nobody wants.
+
+### `steer` (the manager has new directions for the worker on a task)
+
+1. `t3_thread_send({ threadId: <thread>, message: <the action's message, word for word>, mode: "auto" })`. The worker reads it between its steps and carries on with the change in mind.
+2. `crew steered <issue>`, so it is not sent again.
+
+If the send fails, do not run `crew steered`: the next tick tries again. The planner never gives you a `steer` for a worker that has finished, because a message to a finished thread starts it again; the manager sees a note instead.
 
 ### `start` (a task is ready for a worker)
 
