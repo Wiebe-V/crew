@@ -22,7 +22,7 @@ function task(number, state, over = {}) {
   };
 }
 
-const question = (number, asked = false) => ({ number, title: `question ${number}`, kind: 'question', state: null, labels: ['needs-owner', ...(asked ? ['asked'] : [])], deps: [], area: [] });
+const question = (number, asked = false, deps = []) => ({ number, title: `question ${number}`, kind: 'question', state: null, labels: ['needs-owner', ...(asked ? ['asked'] : [])], deps, area: [] });
 
 function pr(number, issue, over = {}) {
   return { number, issue, title: `pr ${number}`, sha: `sha${number}`, isDraft: false, mergeable: 'MERGEABLE', checks: [], review: null, reviewRuns: [], verdicts: [], ...over };
@@ -287,6 +287,64 @@ test('a question filed as already shown (`crew ask --here`) is never put to the 
   // `crew asked --clear 5`: the chat it was asked in has ended, and the engine asks it in a thread of its own.
   const cleared = plan(snap({ issues: [question(5)] }), cfg());
   assert.deepEqual(cleared.actions, [{ do: 'ask-owner', questions: [{ issue: 5, title: 'question 5' }] }]);
+});
+
+test('a question that waits for work (`crew ask --after`) is not put to the owner while that work is open', () => {
+  const p = plan(snap({ issues: [task(1, 'in-progress'), question(5, false, [1])], runs: { 1: [{ role: 'worker', at: ago(5) }] } }), cfg());
+  assert.deepEqual(p.actions.filter((a) => a.do === 'ask-owner'), []);
+  assert.equal(p.queue.waitingOnOwner, 0);
+  assert.equal(p.queue.questionsWaitingForWork, 1);
+});
+
+test('a question that waited for work is put to the owner once that work is closed', () => {
+  const p = plan(snap({ issues: [question(5, false, [1])], closed: [1] }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'ask-owner', questions: [{ issue: 5, title: 'question 5' }] }]);
+  assert.equal(p.queue.waitingOnOwner, 1);
+  assert.equal(p.queue.questionsWaitingForWork, 0);
+});
+
+test('a question waits until everything it names is closed, not just some of it', () => {
+  const p = plan(snap({ issues: [task(2, 'ready'), question(5, false, [1, 2])], closed: [1] }), cfg());
+  assert.deepEqual(p.actions.filter((a) => a.do === 'ask-owner'), []);
+  assert.equal(p.queue.questionsWaitingForWork, 1);
+});
+
+test('a question without dependencies is asked straight away, beside one that waits', () => {
+  const p = plan(snap({ issues: [task(1, 'blocked'), question(5), question(6, false, [1])] }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'ask-owner', questions: [{ issue: 5, title: 'question 5' }] }]);
+  assert.equal(p.queue.waitingOnOwner, 1);
+  assert.equal(p.queue.questionsWaitingForWork, 1);
+});
+
+test('a question already shown to the owner is never put to them again, whatever it depends on', () => {
+  for (const closed of [[], [1]]) {
+    const p = plan(snap({ issues: [task(1, 'blocked'), question(5, true, [1])].filter((i) => !closed.includes(i.number)), closed }), cfg());
+    assert.deepEqual(p.actions.filter((a) => a.do === 'ask-owner'), []);
+    // Shown is shown: it waits on the owner, not on the work.
+    assert.equal(p.queue.waitingOnOwner, 1);
+    assert.equal(p.queue.questionsWaitingForWork, 0);
+  }
+});
+
+test('a question that waits for an issue that does not exist is reported, not asked or dropped silently', () => {
+  const p = plan(snap({ issues: [question(5, false, [77])] }), cfg());
+  assert.deepEqual(p.actions, []);
+  assert.match(p.notes.join(' '), /Question #5 waits for #77, which does not exist/);
+});
+
+test('a question is not held back by an issue of another repository', () => {
+  const p = plan(snap({ issues: [question(5, false, ['other/repo#3'])], outside: { 'other/repo#3': 'OPEN' } }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'ask-owner', questions: [{ issue: 5, title: 'question 5' }] }]);
+});
+
+test('a question whose reservation to be asked lapsed goes back to waiting for its work while that work is open', () => {
+  const asks = { 5: [{ reserved: true, at: ago(ASK_RESERVATION_MINUTES + 1) }] };
+  const open = plan(snap({ issues: [task(1, 'blocked'), question(5, true, [1])], asks }), cfg());
+  assert.deepEqual(open.actions, []);
+  assert.equal(open.queue.questionsWaitingForWork, 1);
+  assert.equal(open.queue.waitingOnOwner, 0);
+  const done = plan(snap({ issues: [question(5, true, [1])], asks, closed: [1] }), cfg());
+  assert.deepEqual(done.actions, [{ do: 'ask-owner', questions: [{ issue: 5, title: 'question 5' }] }]);
 });
 
 // Reserve first: `crew asked`, `crew review-start` and `crew after-merge start` reserve before the thread or agent is
