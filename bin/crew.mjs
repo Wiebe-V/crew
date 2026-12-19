@@ -4,11 +4,12 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeStatus, briefProblems, closedInBody, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeStatus, briefProblems, closedInBody, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
-import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
+import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, requiredChecksState, reviewHolder } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
+import { writeClaim } from '../lib/claim.mjs';
 import { queueAfterMerge } from '../lib/after-merge.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
@@ -19,7 +20,7 @@ import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -128,11 +129,14 @@ function afterMergeCommit(ctx, cfg, flags, required = false) {
   return gh(['api', `repos/${ctx.slug}/commits/${flags.sha}`, '--jq', '.sha']).trim();
 }
 
-/** The playbook's "After a merge" steps, read without fetching the whole board. */
-function readAfterMergeSteps(ctx) {
+/** The project's playbook issue, read without fetching the whole board. null when it has none. */
+function readPlaybook(ctx) {
   const open = ghJson(['issue', 'list', ...ctx.R, '--state', 'open', '--label', 'playbook', '--json', 'number,body']);
-  return afterMergeSteps(pickPlaybook(open.map((i) => ({ ...i, kind: 'playbook' }))));
+  return pickPlaybook(open.map((i) => ({ ...i, kind: 'playbook' })));
 }
+
+/** The playbook's "After a merge" steps, read without fetching the whole board. */
+const readAfterMergeSteps = (ctx) => afterMergeSteps(readPlaybook(ctx));
 
 const setAfterMerge = (ctx, sha, state, description) =>
   ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, { state, context: AFTER_MERGE_CONTEXT, description: statusDescription(description) });
@@ -260,6 +264,17 @@ function numberProblemsOf(ctx, issue) {
   return takesProblems(fields, book ? parseCounters(book.body) : {}, givenNumbers(readMarkers(issue.comments, 'run')));
 }
 
+/**
+ * Refuses an action someone else holds (see "Reserve first" in lib/plan.mjs), saying who. The engine reads a refusal
+ * as: another turn has it, skip it and do not retry.
+ */
+function refuseHeld(what, holder) {
+  const at = holder.at ? ` at ${holder.at}` : '';
+  const ids = [holder.ref && `agent ${holder.ref}`, holder.thread && `thread ${holder.thread}`].filter(Boolean).join(', ');
+  const who = holder.reserved ? `reserved${at} by another turn, which is starting its agent or thread now` : `taken${at}${ids ? ` by ${ids}` : ''}`;
+  throw new CrewError(`Someone else has ${what}: ${who}. Skip it, do not retry.`);
+}
+
 function findPr(snap, prNumber) {
   const pr = snap.prs.find((p) => p.number === prNumber);
   if (!pr) throw new CrewError(`Pull request #${prNumber} is not open.`);
@@ -306,7 +321,8 @@ const commands = {
     const snap = fetchSnapshot(ctx, cfg);
     const p = withNote(plan(snap, cfg), boardNote);
     // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
-    recordRunning(ctx.slug, p.running.agents + p.running.starting, snap.now);
+    // Its heartbeat says how soon they may take the count for a dead engine's (`othersRunning` in lib/plan.mjs).
+    recordRunning(ctx.slug, p.running.agents + p.running.starting, snap.now, cfg.heartbeatMinutes);
     const book = sections(snap.playbook?.body ?? '');
     print({
       repo: ctx.slug,
@@ -365,7 +381,9 @@ const commands = {
       repo: ctx.slug,
       public: ctx.public,
       at: snap.now,
-      working: by('in-progress').map((t) => ({ number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null })),
+      // A task reserved for a worker that was never started holds a slot, but nobody works on it: shown apart.
+      working: by('in-progress').filter((t) => !p.reserved.includes(t.number)).map((t) => ({ number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null })),
+      reserved: by('in-progress').filter((t) => p.reserved.includes(t.number)).map((t) => ({ number: t.number, title: t.title })),
       inReview: tasks.filter(reviewing).map((t) => (t.job ? { number: t.number, title: t.title, job: true, pullRequest: null, review: jobWord(t) } : { number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null, review: reviewWord(prOf(t)) })),
       ready,
       blocked: by('blocked').map((t) => ({ number: t.number, title: t.title })),
@@ -401,6 +419,7 @@ const commands = {
       '',
       ...(holds.length ? [...holds, ''] : []),
       ...block(`Working ${p.running.workers}/${p.running.maxWorkers}`, board.working.map((t) => line(t, t.pullRequest ? ` · reworking PR #${t.pullRequest}` : ''))),
+      ...block('Reserved, no worker yet', board.reserved.map((t) => line(t, ' · released if none starts'))),
       ...block('In review', board.inReview.map((t) => line(t, t.job ? ` · job report ${t.review}` : ` · PR #${t.pullRequest ?? '?'} ${t.review}`))),
       ...block('Needs a look', flagged.flatMap((f) => [line(f), ...f.notes.map((n) => `      ${n}`)]), flagged.length),
       ...block('Waiting on the owner', board.waitingOnOwner.map((q) => line(q, q.shown ? '' : ' · not shown yet'))),
@@ -679,13 +698,23 @@ const commands = {
     print({ ready: done });
   },
 
-  /** A question for the owner. With --blocks, the named task waits for the answer and its worker is freed. */
+  /**
+   * A question for the owner. With --blocks, the named task waits for the answer and its worker is freed.
+   * With --here, a manager puts it to the owner in its own chat: it is filed already marked as shown, as `crew asked`
+   * marks it, so the engine never opens a second thread to ask it again.
+   */
   ask({ flags }) {
     const { ctx } = load(flags);
     if (typeof flags.title !== 'string') throw new CrewError('Give the question a --title that is the question itself.');
-    const url = gh(['issue', 'create', ...ctx.R, '--title', flags.title, '--label', 'needs-owner', '--body-file', '-'], { input: readText(flags) }).trim();
+    // The label goes on as the issue is made: a tick in between would otherwise see a question nobody was shown.
+    const labels = flags.here ? 'needs-owner,asked' : 'needs-owner';
+    const url = gh(['issue', 'create', ...ctx.R, '--title', flags.title, '--label', labels, '--body-file', '-'], { input: readText(flags) }).trim();
     const question = Number(url.split('/').pop());
     const out = { question, url };
+    if (flags.here) {
+      comment(ctx, 'issue', question, `Shown to the owner in the manager's chat. ${marker('asked', { here: true, at: now() })}`);
+      out.asked = true;
+    }
     if (flags.blocks !== undefined) {
       const n = number(flags.blocks, 'the number of the task this blocks');
       const task = viewIssue(ctx, n);
@@ -735,14 +764,35 @@ const commands = {
     print({ unflagged: numbers });
   },
 
+  /**
+   * Marks questions as shown to the owner, so the engine does not open a thread for them. Without --thread it
+   * reserves them before the thread is opened, and refuses, changing nothing, when any of them is held already; with
+   * --thread it records the thread, completing a reservation made a moment ago. With --clear, removes the mark: a
+   * question put to the owner in a chat they have left goes back to the engine, whose next tick asks it.
+   */
   asked({ pos, flags }) {
     const { ctx } = load(flags);
     const numbers = pos.map((p) => number(p, 'a question number'));
-    for (const n of numbers) {
-      editLabels(ctx, n, { add: ['asked'] });
-      if (typeof flags.thread === 'string') comment(ctx, 'issue', n, `Shown to the owner. ${marker('asked', { thread: flags.thread, at: now() })}`);
+    if (!numbers.length) throw new CrewError('Usage: crew asked <question...> [--thread T] | crew asked --clear <question...>');
+    if (flags.clear) {
+      for (const n of numbers) editLabels(ctx, n, { remove: ['asked'] });
+      return print({ cleared: numbers });
     }
-    print({ asked: numbers });
+    const thread = typeof flags.thread === 'string' ? flags.thread : null;
+    // `gh issue view` shows a label the moment it is set; the listings `crew next` plans from can lag by seconds.
+    const views = numbers.map((n) => ({ n, issue: viewIssue(ctx, n) }));
+    // All or none: one question someone else holds refuses the lot, before anything is written.
+    const at = Date.now();
+    for (const { n, issue } of views) {
+      const holder = questionHolder({ labels: labelNames(issue), asks: readMarkers(issue.comments, 'asked') }, at);
+      if (!mayReserve(holder, Boolean(thread))) refuseHeld(`question #${n}`, holder);
+    }
+    for (const { n, issue } of views) {
+      if (!labelNames(issue).includes('asked')) editLabels(ctx, n, { add: ['asked'] });
+      const text = thread ? 'Shown to the owner.' : 'Reserved: a thread to show this to the owner is being opened.';
+      comment(ctx, 'issue', n, `${text} ${marker('asked', thread ? { thread, at: now() } : { reserved: true, at: now() })}`);
+    }
+    print({ asked: numbers, reserved: !thread, ...(thread ? { thread } : {}) });
   },
 
   // ---- the engine: handing out work ---------------------------------------------------------------------------
@@ -794,7 +844,6 @@ const commands = {
         ({ numbers, took } = given);
       }
     }
-    if (!labels.includes('in-progress')) setState(ctx, n, 'in-progress');
     const role = flags.rework ? 'rework' : 'worker';
     const data = { role, at: now() };
     if (fresh && numbersText(numbers)) data.numbers = numbers;
@@ -811,20 +860,26 @@ const commands = {
     const words = attach ? (flags.rework ? 'A worker is reworking the pull request.' : 'A worker has started.') : 'Reserved for a worker.';
     const withWords = also.length ? ` Together with ${also.map((m) => `#${m}`).join(', ')}.` : '';
     const given = data.numbers ? ` Numbers given: ${numbersText(data.numbers)}.` : '';
-    comment(ctx, 'issue', n, `${words}${withWords}${given} ${marker('run', data)}`);
-    // A rework leaves the others in review: their pull request is open, and only its lead goes back to work.
-    if (!attach && !flags.rework) {
-      for (const { m, issue: f } of followers) {
-        if (!labelNames(f).includes('in-progress')) setState(ctx, m, 'in-progress');
-        comment(ctx, 'issue', m, `Reserved for a worker, together with #${n}: one worker does both in one pull request. Its progress is recorded on #${n}.`);
-      }
-    }
+    // The marker first, the label second (lib/claim.mjs): a label without a marker would hold a slot with no worker
+    // behind it. A rework leaves the others in review: their pull request is open, and only its lead goes back to work.
+    writeClaim(ctx, {
+      n,
+      text: `${words}${withWords}${given} ${marker('run', data)}`,
+      label: !labels.includes('in-progress'),
+      attach,
+      followers: !attach && !flags.rework
+        ? followers.map(({ m, issue: f }) => ({ m, label: !labelNames(f).includes('in-progress'), text: `Reserved for a worker, together with #${n}: one worker does both in one pull request. Its progress is recorded on #${n}.` }))
+        : [],
+    });
     // A task reserved for a new worker counts against the daily cap. Reworks and the second call (with --ref) do not.
     if (!attach && !flags.rework) recordStart(ctx.slug, data.at);
     print({ claimed: n, ...(also.length ? { also } : {}), role, ref: data.ref ?? null, ...(data.numbers ? { numbers: data.numbers, took } : {}) });
   },
 
-  /** Takes a task back from a worker that is gone. It returns to `ready`, or to `blocked` with --block. */
+  /**
+   * Takes a task back from a worker that is gone. It returns to `ready`, or to `blocked` with --block. With
+   * --no-worker it frees a reservation that never got a worker, which does not count towards `maxAttempts`.
+   */
   release({ pos, flags }) {
     const { ctx } = load(flags);
     const n = number(pos[0], 'an issue number');
@@ -833,7 +888,8 @@ const commands = {
     const also = alsoOf(flags, n);
     for (const m of [n, ...also]) {
       setState(ctx, m, flags.block ? 'blocked' : 'ready');
-      comment(ctx, 'issue', m, `${flags.block ? 'Blocked' : 'Released'}: ${reason} ${marker('release', { at: now(), blocked: Boolean(flags.block) })}`);
+      const data = { at: now(), blocked: Boolean(flags.block), ...(flags['no-worker'] ? { noWorker: true } : {}) };
+      comment(ctx, 'issue', m, `${flags.block ? 'Blocked' : 'Released'}: ${reason} ${marker('release', data)}`);
     }
     print({ released: n, ...(also.length ? { also } : {}), state: flags.block ? 'blocked' : 'ready' });
   },
@@ -923,22 +979,40 @@ const commands = {
     print({ steered: n });
   },
 
+  /**
+   * Without --ref, reserves the review of the pull request's head commit before its reviewer is started; with --ref,
+   * records that reviewer. Refuses while a review of that commit is held: reserved or started within the review time
+   * limit, and not cleared since with `crew review-clear`.
+   */
   'review-start'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
     const jobN = jobFlag(flags);
     if (jobN != null) {
-      // A job has no commit to put a status on: the reviewer is recorded on its issue, against the report it verifies.
-      const { report } = openJob(ctx, jobN);
+      // A job has no commit to put a status on: the review is reserved and recorded on its issue, against the report it
+      // verifies, and refused as a pull request's is while someone else holds it.
+      const { job, report } = openJob(ctx, jobN);
       if (!report) throw new CrewError(`Job #${jobN} has no report to review yet.`);
-      comment(ctx, 'issue', jobN, `Review started. ${marker('run', { role: 'reviewer', ref: flags.ref ?? null, thread: flags.thread ?? null, report: report.at, at: now() })}`);
-      return print({ reviewing: jobN, job: true, report: report.at });
+      const ref = typeof flags.ref === 'string' ? flags.ref : null;
+      const holder = jobReviewHolder({ report: report.at, job }, Date.now(), cfg.reviewTimeoutMinutes);
+      if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the review of job #${jobN}'s report of ${report.at}`, holder);
+      const words = ref ? 'Review started.' : 'Review reserved: a reviewer is being started.';
+      comment(ctx, 'issue', jobN, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, report: report.at, at: now() })}`);
+      return print({ reviewing: jobN, job: true, report: report.at, reserved: !ref });
     }
     const { pr, task, others } = findPr(fetchSnapshot(ctx, cfg), number(pos[0], 'a pull request number'));
-    ghApi('POST', `repos/${ctx.slug}/statuses/${pr.sha}`, { state: 'pending', context: REVIEW_CONTEXT, description: 'A crew reviewer is on it' });
-    comment(ctx, 'pr', pr.number, `Review started. ${marker('run', { role: 'reviewer', ref: flags.ref ?? null, thread: flags.thread ?? null, sha: pr.sha, at: now() })}`);
+    // Read on its own, which does not lag as the listings do: the head now and the reviews recorded on it.
+    const fresh = ghJson(['pr', 'view', String(pr.number), ...ctx.R, '--json', 'headRefOid,comments']);
+    const sha = fresh.headRefOid;
+    const status = commitStatuses(ctx, sha).find((s) => s.context === REVIEW_CONTEXT);
+    const holder = reviewHolder({ sha, runs: readMarkers(fresh.comments, 'run'), status: status ? { state: status.state, at: status.created_at } : null }, Date.now(), cfg.reviewTimeoutMinutes);
+    const ref = typeof flags.ref === 'string' ? flags.ref : null;
+    if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the review of #${pr.number} at ${sha.slice(0, 7)}`, holder);
+    ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, { state: 'pending', context: REVIEW_CONTEXT, description: 'A crew reviewer is on it' });
+    const words = ref ? 'Review started.' : 'Review reserved: a reviewer is being started.';
+    comment(ctx, 'pr', pr.number, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, sha, at: now() })}`);
     // Every task it covers is in review, also one whose pull request was opened by hand.
     for (const t of [task, ...others]) if (t.state !== 'in-review') setState(ctx, t.number, 'in-review');
-    print({ reviewing: pr.number, sha: pr.sha });
+    print({ reviewing: pr.number, sha, reserved: !ref });
   },
 
   /** A reviewer died without a verdict: clear the pending mark so the next tick starts another. */
@@ -996,12 +1070,13 @@ const commands = {
    * The playbook's after-merge steps, tracked as the `crew/after-merge` status on a commit of the default branch.
    *   queue                                  steps are due for the head (to run them again)
    *   baseline                               the head counts as done: steps start from here
-   *   start --ref <task id> [--sha <commit>] [--thread <id>]  an agent is on that commit's steps (default: the head)
+   *   start [--sha <commit>] [--ref <task id> --thread <id>]  reserve that commit's steps (default: the head); with
+   *                                          --ref, record the agent on them
    *   done --sha <commit> --result ok|failed [--note "..."]
    */
   'after-merge'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
-    const usage = 'Usage: crew after-merge queue | baseline | start --ref <task id> [--sha <commit>] [--thread <id>] | done --sha <commit> --result ok|failed [--note "..."]';
+    const usage = 'Usage: crew after-merge queue | baseline | start [--sha <commit>] [--ref <task id> --thread <id>] | done --sha <commit> --result ok|failed [--note "..."]';
     const sub = pos[0];
     if (sub === 'queue') {
       if (!readAfterMergeSteps(ctx)) throw new CrewError('The playbook has no "After a merge" section with steps in it, so there is nothing to queue.');
@@ -1015,13 +1090,18 @@ const commands = {
       return print({ afterMerge: 'success', description: AFTER_MERGE_BASELINE, commit: result.commit });
     }
     if (sub === 'start') {
-      if (typeof flags.ref !== 'string') throw new CrewError('Pass --ref <the task id of the agent you started>.');
+      // Without --ref it reserves the steps before their agent is started; with --ref it records that agent.
+      if (flags.ref !== undefined && typeof flags.ref !== 'string') throw new CrewError('Pass --ref <the task id of the agent you started>, or leave it out to reserve the steps first.');
+      const ref = flags.ref ?? null;
       // The engine passes the action's commit: a merge between the brief and this call must not move the mark.
       const sha = afterMergeCommit(ctx, cfg, flags);
+      const record = readProjectState(ctx.slug).afterMerge ?? null;
+      const holder = afterMergeHolder({ sha, status: afterMergeStatus(commitStatuses(ctx, sha)), record }, Date.now(), cfg.afterMergeTimeoutMinutes);
+      if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the after-merge steps of ${sha.slice(0, 7)}`, holder);
       setAfterMerge(ctx, sha, 'pending', AFTER_MERGE_RUNNING);
       // A T3 Code task id does not fit in a status description, and means nothing on another machine.
-      writeState(ctx.slug, { afterMerge: { sha, ref: flags.ref, thread: typeof flags.thread === 'string' ? flags.thread : null, at: now() } });
-      return print({ afterMerge: AFTER_MERGE_RUNNING, commit: sha, ref: flags.ref });
+      writeState(ctx.slug, { afterMerge: { sha, ref, thread: typeof flags.thread === 'string' ? flags.thread : null, at: now() } });
+      return print({ afterMerge: AFTER_MERGE_RUNNING, commit: sha, ref, reserved: !ref });
     }
     if (sub === 'done') {
       if (!['ok', 'failed'].includes(flags.result)) throw new CrewError('Pass --result ok or --result failed.');
@@ -1426,10 +1506,30 @@ const commands = {
   },
 
   /** Prints a role's instructions: `crew role engine|manager|worker|job|reviewer|after-merge|setup`. Agents read their role this way. */
-  role({ pos }) {
+  role({ pos, flags }) {
     const file = join(KIT, 'roles', `${pos[0]}.md`);
     if (!pos[0] || !/^[a-z-]+$/.test(pos[0]) || !existsSync(file)) throw new CrewError('Usage: crew role engine | manager | worker | job | reviewer | after-merge | setup');
-    print(readFileSync(file, 'utf8').trimEnd());
+    const text = readFileSync(file, 'utf8').trimEnd();
+    // The other roles get the playbooks' rules through their briefs; a manager's chat has no brief.
+    if (pos[0] !== 'manager') return print(text);
+    const caught = (fn) => {
+      try {
+        return fn();
+      } catch (e) {
+        if (!(e instanceof CrewError)) throw e;
+        return e;
+      }
+    };
+    // Outside a project (no GitHub repository in this folder) there is no project part.
+    const ctx = caught(() => repoContext(flags));
+    let project = null;
+    if (!(ctx instanceof CrewError)) {
+      const book = caught(() => readPlaybook(ctx));
+      // A project whose playbook could not be read says so, rather than looking as if it had no rules.
+      if (book instanceof CrewError) process.stderr.write(`crew: ${ctx.slug}'s playbook could not be read, so its rules are not shown. Read them with \`crew playbook\`.\n${book.message}\n`);
+      else project = sections(book?.body ?? '');
+    }
+    print(managerRoleText(text, sections(readMachinePlaybook()), project));
   },
 
   /** Prints a template to write from: `crew template task|question|import`. */
@@ -1506,7 +1606,9 @@ Manager
                                          --job: work that ends in a reviewed report, not a pull request
   import <file.json> [--update] [--dry-run]   many tasks at once, referring to each other by key
   ready <issue...>                       a draft becomes startable
-  ask --title T --body-file F [--blocks <task>]
+  ask --title T --body-file F [--blocks <task>] [--here]
+                                         --here: you put it to the owner yourself; no second thread asks it
+  asked --clear <question...>            hand questions back to the engine, which opens a thread for them
   after-merge queue                      run the playbook's after-merge steps again, for the head of the base branch
   after-merge baseline                   the head counts as done; run it when the playbook first gets after-merge steps
   limit [--workers N] [--reviewers N] [--agents N] [--starts-per-day N] | --clear
@@ -1525,14 +1627,15 @@ Engine
   brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S]
   brief reviewer --job <issue> | rework --job <issue>
   claim <issue> [--also 13,14] [--ref R --thread T] [--rework --reason R]
-  release <issue> --reason "..." [--block] [--also 13,14]
-  review-start <pr> --ref R [--thread T]      review-clear <pr>      (for a job: --job <issue> instead of <pr>)
+  release <issue> --reason "..." [--block] [--no-worker] [--also 13,14]
+  review-start <pr> [--ref R --thread T]      reserve a review (refused if held); record its reviewer  review-clear <pr>
+                                              (for a job: --job <issue> instead of <pr>)
   merge <pr>                                  queues the after-merge steps, if the playbook has any
   close <issue>                               closes a job whose report is done and approved
   chore <key>                                 file a recurring chore from .crew/chores.json as a ready task
-  after-merge start --ref R [--sha S] [--thread T]   record that an agent runs the after-merge steps of S (default: the head)
+  after-merge start [--sha S] [--ref R --thread T]   reserve the after-merge steps of S (default: the head); record their agent
   flag <issue|playbook> --note "..."          leave a note for the manager      unflag <issue...>
-  asked <question...> [--thread T]
+  asked <question...> [--thread T]            reserve questions to show the owner (refused if held); record the thread
   stopped <issue> [--also 13,14]              the agents of a cancelled task are stopped: put it back, close its pull request
   steered <issue>                             the new directions were sent (the manager: drop them)
   engine [--thread T --schedule S --project P]

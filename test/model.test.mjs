@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CANCEL_HEADING, MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, STEER_HEADING, afterMergeStatus, briefProblems, closedInBody, marker, mergeRules, numberList, parseFields, readMarkers, readRequests, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
+import { CANCEL_HEADING, MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, STEER_HEADING, afterMergeStatus, briefProblems, closedInBody, managerRoleText, marker, mergeRules, numberList, parseFields, readMarkers, readRequests, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
 import { withPointer } from '../lib/setup.mjs';
 
 // A body without a `Takes:` line asks for no numbers (test/counters.test.mjs has the rest), and names no task to go with.
@@ -114,6 +114,21 @@ test('merges the machine\'s rules and the project\'s, the machine\'s first under
   assert.equal(mergeRules(machine, project, ['reviewers']), '');
   assert.equal(mergeRules({}, {}, ['everyone']), '');
   assert.equal(mergeRules(undefined, undefined, ['everyone']), '');
+});
+
+test('`crew role manager` prints the role, then each playbook\'s "Everyone" and "Manager" rules under its heading', () => {
+  const role = '# Crew manager\n\nThe role.\n';
+  const machine = sections('## Everyone\nmachine rule\n\n## Manager\nmachine manager rule\n\n## Engine\nmachine engine rule\n');
+  const project = sections('## Everyone\nproject rule\n\n## Workers\nproject worker rule\n\n## Manager\nproject manager rule\n');
+  assert.equal(
+    managerRoleText(role, machine, project),
+    '# Crew manager\n\nThe role.\n\n## Rules for every project on this machine\nmachine rule\n\nmachine manager rule\n\n## Rules for this project\nproject rule\n\nproject manager rule',
+  );
+  // An empty section adds no heading: here the machine has nothing for the manager, the project only a manager rule.
+  assert.equal(managerRoleText(role, sections('## Everyone\n\n## Engine\nx\n'), sections('## Manager\nproject manager rule\n')), '# Crew manager\n\nThe role.\n\n## Rules for this project\nproject manager rule');
+  // No project: no project part. Neither playbook with anything for the manager: the role alone.
+  assert.equal(managerRoleText(role, machine, null), '# Crew manager\n\nThe role.\n\n## Rules for every project on this machine\nmachine rule\n\nmachine manager rule');
+  assert.equal(managerRoleText(role, {}, {}), '# Crew manager\n\nThe role.');
 });
 
 test('branch slugs are short and plain', () => {

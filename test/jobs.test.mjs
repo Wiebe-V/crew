@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG, LABELS, briefProblems, inertMarkers, jobBriefProblems, jobReportComment, jobVerdictComment, marker, readJob, stripMarkers } from '../lib/model.mjs';
-import { plan } from '../lib/plan.mjs';
+import { jobReviewHolder, mayReserve, plan } from '../lib/plan.mjs';
 import { KIT, jobBrief, jobReviewerBrief, jobReworkBrief } from '../lib/briefs.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
@@ -47,6 +47,24 @@ test('a job under review needs nothing until its reviewer is silent too long, th
   const silent = record({ reviewRuns: [{ role: 'reviewer', ref: 'R1', report: REPORT, at: ago(200) }] });
   const p = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: silent } }), cfg());
   assert.deepEqual(p.actions, [{ do: 'check', role: 'reviewer', issue: 1, title: 'job 1', job: true, ref: 'R1', ageMinutes: 200 }]);
+});
+
+test('the review of a job\'s report is held by its newest reviewer run, as a pull request\'s is by its commit', () => {
+  const now = Date.parse(NOW);
+  // Free: no run on this report, only one on an earlier report.
+  assert.equal(jobReviewHolder({ report: REPORT, job: record({ reviewRuns: [{ role: 'reviewer', ref: 'R0', report: ago(300), at: ago(10) }] }) }, now, 60), null);
+  // Reserved by another turn (no id yet): a second reservation is refused; the call that records its id goes on.
+  const reserved = jobReviewHolder({ report: REPORT, job: record({ reviewRuns: [{ role: 'reviewer', ref: null, report: REPORT, at: ago(1) }] }) }, now, 60);
+  assert.deepEqual(reserved, { at: ago(1), ref: null, thread: null, reserved: true });
+  assert.equal(mayReserve(reserved, false), false);
+  assert.equal(mayReserve(reserved, true), true);
+  // Started: held, also against the call that would record another id.
+  const started = jobReviewHolder({ report: REPORT, job: record({ reviewRuns: [{ role: 'reviewer', ref: 'R1', thread: 'T9', report: REPORT, at: ago(5) }] }) }, now, 60);
+  assert.deepEqual(started, { at: ago(5), ref: 'R1', thread: 'T9', reserved: false });
+  assert.equal(mayReserve(started, true), false);
+  // Freed by `crew review-clear --job` after it, or by the review time limit.
+  assert.equal(jobReviewHolder({ report: REPORT, job: record({ reviewRuns: [{ role: 'reviewer', ref: 'R1', report: REPORT, at: ago(5) }], reviewCleared: [{ at: ago(2) }] }) }, now, 60), null);
+  assert.equal(jobReviewHolder({ report: REPORT, job: record({ reviewRuns: [{ role: 'reviewer', ref: 'R1', report: REPORT, at: ago(61) }] }) }, now, 60), null);
 });
 
 test('a cleared review of a job is started again', () => {
