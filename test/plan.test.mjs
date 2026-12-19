@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG, attemptsOf } from '../lib/model.mjs';
-import { choreDue, limitsInForce, othersRunning, plan, staleAfterMinutes } from '../lib/plan.mjs';
+import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, limitsInForce, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes } from '../lib/plan.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
@@ -28,13 +28,13 @@ function pr(number, issue, over = {}) {
   return { number, issue, title: `pr ${number}`, sha: `sha${number}`, isDraft: false, mergeable: 'MERGEABLE', checks: [], review: null, reviewRuns: [], verdicts: [], ...over };
 }
 
-function snap({ issues = [], prs = [], runs = {}, releases = {}, requests = {}, closed = [], outside = {}, afterMerge = null, machine } = {}) {
+function snap({ issues = [], prs = [], runs = {}, releases = {}, requests = {}, asks = {}, closed = [], outside = {}, afterMerge = null, machine } = {}) {
   const deps = {};
   for (const i of issues) deps[i.number] = { state: 'OPEN' };
   for (const n of closed) deps[n] = { state: 'CLOSED' };
   // Issues of other repositories, as lib/snapshot.mjs looks them up: OPEN, CLOSED or MISSING (unreadable).
   for (const [ref, state] of Object.entries(outside)) deps[ref] = { state };
-  return { now: NOW, issues, prs, deps, runs, releases, requests, playbook: null, afterMerge, machine };
+  return { now: NOW, issues, prs, deps, runs, releases, requests, asks, playbook: null, afterMerge, machine };
 }
 
 // The after-merge state of the default branch's head, as lib/snapshot.mjs reads it.
@@ -287,6 +287,84 @@ test('a question filed as already shown (`crew ask --here`) is never put to the 
   // `crew asked --clear 5`: the chat it was asked in has ended, and the engine asks it in a thread of its own.
   const cleared = plan(snap({ issues: [question(5)] }), cfg());
   assert.deepEqual(cleared.actions, [{ do: 'ask-owner', questions: [{ issue: 5, title: 'question 5' }] }]);
+});
+
+// Reserve first: `crew asked`, `crew review-start` and `crew after-merge start` reserve before the thread or agent is
+// started, and are called again with its id. A second reservation is refused; the caller's own completion is not.
+const T = Date.parse(NOW);
+
+test('a question reserved by `crew asked` refuses a second reservation, and takes its own thread', () => {
+  const asked = ['needs-owner', 'asked'];
+  assert.equal(questionHolder({ labels: ['needs-owner'], asks: [] }, T), null);
+  const reserved = questionHolder({ labels: asked, asks: [{ reserved: true, at: ago(1) }] }, T);
+  assert.equal(reserved.reserved, true);
+  assert.equal(mayReserve(reserved, false), false);
+  assert.equal(mayReserve(reserved, true), true);
+  // Shown already: in a thread, in a manager's chat, or marked by hand. Nobody may reserve it or record a thread on it.
+  for (const asks of [[{ reserved: true, at: ago(3) }, { thread: 'th-1', at: ago(1) }], [{ here: true, at: ago(1) }], []]) {
+    const holder = questionHolder({ labels: asked, asks }, T);
+    assert.equal(mayReserve(holder, false), false);
+    assert.equal(mayReserve(holder, true), false);
+  }
+  assert.equal(questionHolder({ labels: asked, asks: [{ thread: 'th-1', at: ago(1) }] }, T).thread, 'th-1');
+});
+
+test('a question reservation whose thread was never recorded is free after the time limit, and asked again', () => {
+  const asks = { 5: [{ reserved: true, at: ago(ASK_RESERVATION_MINUTES + 1) }], 6: [{ reserved: true, at: ago(1) }], 7: [{ thread: 'th-7', at: ago(600) }] };
+  assert.equal(questionHolder({ labels: ['needs-owner', 'asked'], asks: asks[5] }, T), null);
+  const p = plan(snap({ issues: [question(5, true), question(6, true), question(7, true)], asks }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'ask-owner', questions: [{ issue: 5, title: 'question 5' }] }]);
+  assert.match(p.notes.join(' '), /no thread was recorded .* asked again: #5/);
+});
+
+test('a review reserved by `crew review-start` refuses a second one on the same commit, and takes its own reviewer', () => {
+  const runs = [{ role: 'reviewer', ref: null, sha: 'abc', at: ago(1) }];
+  const held = reviewHolder({ sha: 'abc', runs }, T, 60);
+  assert.equal(mayReserve(held, false), false);
+  assert.equal(mayReserve(held, true), true);
+  // Once its reviewer is recorded, the review is taken: not even a second --ref.
+  const started = reviewHolder({ sha: 'abc', runs: [...runs, { role: 'reviewer', ref: 'task-1', thread: 'th-1', sha: 'abc', at: ago(1) }] }, T, 60);
+  assert.equal(started.ref, 'task-1');
+  assert.equal(mayReserve(started, false), false);
+  assert.equal(mayReserve(started, true), false);
+  // A new commit is a new review.
+  assert.equal(reviewHolder({ sha: 'def', runs }, T, 60), null);
+  // A worker's run on the task is not a review.
+  assert.equal(reviewHolder({ sha: 'abc', runs: [{ role: 'worker', sha: 'abc', at: ago(1) }] }, T, 60), null);
+});
+
+test('a review reservation is free after the review time limit, or once `crew review-clear` cleared it', () => {
+  const runs = [{ role: 'reviewer', ref: null, sha: 'abc', at: ago(61) }];
+  assert.equal(reviewHolder({ sha: 'abc', runs }, T, 60), null);
+  const recent = [{ role: 'reviewer', ref: null, sha: 'abc', at: ago(5) }];
+  assert.equal(reviewHolder({ sha: 'abc', runs: recent, status: { state: 'error', at: ago(2) } }, T, 60), null);
+  // An error from before the reservation does not free it.
+  assert.notEqual(reviewHolder({ sha: 'abc', runs: recent, status: { state: 'error', at: ago(9) } }, T, 60), null);
+  // The planner checks a reservation that was never completed as it checks a silent reviewer: no ref, so it is cleared.
+  const p = plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { review: { state: 'PENDING', at: ago(61) }, reviewRuns: [{ role: 'reviewer', ref: null, sha: 'sha10', at: ago(61) }] })] }), cfg());
+  assert.deepEqual(p.actions.map((a) => [a.do, a.role, a.ref]), [['check', 'reviewer', null]]);
+});
+
+test('after-merge steps reserved by `crew after-merge start` refuse a second reservation, and take their own agent', () => {
+  const sha = 'a'.repeat(40);
+  const running = { state: 'running', at: ago(1) };
+  const reserved = afterMergeHolder({ sha, status: running, record: { sha, ref: null, at: ago(1) } }, T, 90);
+  assert.equal(mayReserve(reserved, false), false);
+  assert.equal(mayReserve(reserved, true), true);
+  const started = afterMergeHolder({ sha, status: running, record: { sha, ref: 'task-1', thread: 'th-1', at: ago(1) } }, T, 90);
+  assert.equal(started.ref, 'task-1');
+  assert.equal(mayReserve(started, true), false);
+  // Running without a record of this machine's for that commit: someone else's, never taken for the caller's own.
+  assert.equal(mayReserve(afterMergeHolder({ sha, status: running, record: { sha: 'b'.repeat(40), ref: null } }, T, 90), true), false);
+  // Due, done or failed: free.
+  for (const state of ['queued', 'success', 'failure', null]) assert.equal(afterMergeHolder({ sha, status: { state, at: ago(1) } }, T, 90), null);
+});
+
+test('after-merge steps reserved and never started are free after the time limit, and checked like a silent agent', () => {
+  const sha = 'a'.repeat(40);
+  assert.equal(afterMergeHolder({ sha, status: { state: 'running', at: ago(91) }, record: { sha, ref: null } }, T, 90), null);
+  const p = plan(snap({ afterMerge: am('running', { at: ago(91) }) }), cfg());
+  assert.deepEqual(p.actions.map((a) => [a.do, a.role, a.ref]), [['check', 'after-merge', null]]);
 });
 
 test('pull requests without a task are noted and ignored', () => {

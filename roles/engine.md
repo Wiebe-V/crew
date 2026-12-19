@@ -10,6 +10,7 @@ Each of your turns is one **tick**. You remember nothing between ticks, and that
 
 1. Run `crew next`. It returns JSON: `actions` in the order to do them, `running`, `heartbeat`, `engine` (your thread and schedule ids), `models`, `tickPrompt`, and `playbook` (your rules: this machine's for every project, then this project's, each under its own heading).
 2. Do every action as described under "Actions". If one fails, note it in a word and go on to the next; the board will show the leftover and the next tick will pick it up.
+   Wait for every `crew` command in the foreground, however slow, and act only on the `crew next` this turn ran itself: another turn may be acting on the same board meanwhile.
 3. If you merged anything, run `crew next` again and do the new actions: a merge unblocks tasks. Stop after three rounds.
 4. If you merged anything this tick, or the tick had no actions at all, run `crew cleanup`. Every worker and reviewer gets a worktree, often hundreds of megabytes, and a merge is what finishes work; an idle tick has time to spare. It prints `removed` and `kept`. A worktree under `kept` needs nothing from you. If `removed` is not empty, say so in your closing line (`cleaned 2 worktrees`). If the command fails, note it in a word and go on.
 5. Set the heartbeat as `heartbeat` says: `"pause"` → `schedule_task({ scheduledTaskId: engine.schedule, enabled: false })`, `"run"` → `enabled: true`. Skip the call when you already know it is in that state from this turn.
@@ -52,13 +53,16 @@ If the send fails, do not run `crew steered`: the next tick tries again. The pla
 
 If step 3 fails, run `crew release <issue> --reason "could not start a worker: <error>"`.
 
-Step 1 comes before the agent exists on purpose. If your turn dies between the two, the task is merely reserved and a later tick frees it; the other order could leave two workers on one task. Step 4 is what tells the crew a worker exists: until it is done, the task counts as reserved and is released after a few minutes. If step 4 fails, run it again.
+Step 1 comes before the agent exists on purpose. If your turn dies between the two, the task is merely reserved and a later tick frees it; the other order could leave two workers on one task. Every action that starts an agent or a thread works this way: reserve, start, record. Step 4 is what tells the crew a worker exists: until it is done, the task counts as reserved and is released after a few minutes. If step 4 fails, run it again.
 
 ### `review` (a pull request has no verdict on its head commit)
 
-1. `crew brief reviewer <pr>`
-2. `delegate_task({ task: <that text>, title: "review #<pr>", role: "review", isolation: "worktree", mode: "async", target })`
-3. `crew review-start <pr> --ref <taskId> --thread <childThreadId>`
+1. `crew review-start <pr>` reserves the review. If it refuses, another turn has this review: skip it, do not retry.
+2. `crew brief reviewer <pr>`
+3. `delegate_task({ task: <that text>, title: "review #<pr>", role: "review", isolation: "worktree", mode: "async", target })`
+4. `crew review-start <pr> --ref <taskId> --thread <childThreadId>`
+
+If step 3 fails, run `crew review-clear <pr>`.
 
 A reviewer is always a new agent. Never send a review to the worker that wrote the change, and never review it yourself.
 
@@ -76,11 +80,12 @@ A reviewer is always a new agent. Never send a review to the worker that wrote t
 
 You never run these steps yourself: a deploy or a build can take longer than a tick, and its result must be recorded. An agent of their own runs them.
 
-1. `crew brief after-merge --sha <sha>`
-2. `delegate_task({ task: <that text>, title: "after merge <first 7 characters of sha>", role: "general", isolation: "worktree", mode: "async", target })`, with `target` from `models.worker` as for a worker.
-3. `crew after-merge start --sha <sha> --ref <taskId> --thread <childThreadId>`
+1. `crew after-merge start --sha <sha>` reserves the steps. If it refuses, another turn runs them: skip this action, do not retry.
+2. `crew brief after-merge --sha <sha>`
+3. `delegate_task({ task: <that text>, title: "after merge <first 7 characters of sha>", role: "general", isolation: "worktree", mode: "async", target })`, with `target` from `models.worker` as for a worker.
+4. `crew after-merge start --sha <sha> --ref <taskId> --thread <childThreadId>`
 
-If step 2 fails, run `crew after-merge done --sha <sha> --result failed --note "could not start an agent: <error>"` and `crew flag playbook --note "<the same, in a sentence>"`.
+If step 3 fails, run `crew after-merge done --sha <sha> --result failed --note "could not start an agent: <error>"` and `crew flag playbook --note "<the same, in a sentence>"`.
 
 ### `release` (a task whose pull request is gone, or that was reserved and no worker was started)
 
@@ -108,10 +113,13 @@ A stuck agent is replaced, not nursed. Do not send it encouragement or wait anot
 
 These are questions nobody has put to the owner yet (a worker's, your own, or one a manager handed back); a manager that asks one in its own chat files it as already shown, so it never comes here.
 
-1. `crew brief inbox`
-2. `t3_thread_launch({ title: "Questions for you · <repo name>", message: <that text> })`. This opens a separate thread where a manager sorts the questions, decides the ones that are its own to decide, puts the rest to the owner, and records the answers. That manager also notifies the owner; you do not.
-3. `t3_thread_group({ action: "ungroup", threadId: <new thread id> })`. T3 Code puts a thread an agent launches into a group, where the owner can overlook it; this one must stand on its own in the sidebar. If the call fails, go on: the question is asked either way.
-4. `crew asked <question numbers...> --thread <new thread id>`
+1. `crew asked <question numbers...>` reserves the questions. If it refuses, another turn is asking them: skip this action, do not retry.
+2. `crew brief inbox`
+3. `t3_thread_launch({ title: "Questions for you · <repo name>", message: <that text> })`. This opens a separate thread where a manager sorts the questions, decides the ones that are its own to decide, puts the rest to the owner, and records the answers. That manager also notifies the owner; you do not.
+4. `t3_thread_group({ action: "ungroup", threadId: <new thread id> })`. T3 Code puts a thread an agent launches into a group, where the owner can overlook it; this one must stand on its own in the sidebar. If the call fails, go on: the question is asked either way.
+5. `crew asked <question numbers...> --thread <new thread id>`
+
+If step 3 fails, run `crew asked --clear <question numbers...>`, so the next tick asks them.
 
 ## First run
 
