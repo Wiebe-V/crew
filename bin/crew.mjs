@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeStatus, briefProblems, closedInBody, isOutside, jobBriefProblems, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeStatus, briefProblems, closedInBody, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
@@ -1271,7 +1271,8 @@ const commands = {
     const body = readText(flags).trim();
     if (!body) throw new CrewError('The report is empty. It is the record of every command and what it printed.');
     const at = now();
-    comment(ctx, 'issue', n, `## Job report: ${flags.result}\n\n${body}\n\n${marker('report', { result: flags.result, at })}`);
+    // The record holds output from outside; jobReportComment makes any marker in it inert.
+    comment(ctx, 'issue', n, jobReportComment(flags.result, body, at));
     setState(ctx, n, 'in-review');
     print({ reported: n, result: flags.result, at, state: 'in-review' });
   },
@@ -1303,8 +1304,7 @@ const commands = {
       if (!labels.includes('in-review') || !report) throw new CrewError(`Job #${jobN} has no report waiting for review.`);
       const body = readText(flags).trim();
       const result = flags.approve ? 'approve' : 'reject';
-      const heading = flags.approve ? '## Job review: approved' : '## Job review: changes needed';
-      comment(ctx, 'issue', jobN, `${heading}\n\nOn the report of ${report.at} (${report.result}).\n\n${body}\n\n${marker('verdict', { result, report: report.at, at: now() })}`);
+      comment(ctx, 'issue', jobN, jobVerdictComment(result, report, body, now()));
       return print({ verdict: result, job: jobN, report: report.at, result: report.result });
     }
     if (typeof flags.sha !== 'string') throw new CrewError('Pass --sha <the commit you reviewed>.');
