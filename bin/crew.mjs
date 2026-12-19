@@ -9,10 +9,10 @@ import { limitsInForce, othersRunning, plan, requiredChecksState } from '../lib/
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, issueComments, loadChores, loadConfig, pickPlaybook, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { queueAfterMerge } from '../lib/after-merge.mjs';
-import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
+import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, engineThreadTitle, inboxBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, listStates, machineDefaults, machineLoad, machinePlaybookPath, privateTermsPath, readMachinePlaybook, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
-import { bodyFor, keyOf, planImport, planUpdates } from '../lib/import.mjs';
+import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
 
@@ -60,6 +60,14 @@ function readText(flags, key = 'body-file', required = true) {
 }
 
 const viewIssue = (ctx, n) => ghJson(['issue', 'view', String(n), ...ctx.R, '--json', 'number,title,body,labels,state,url,comments']);
+
+/** Keys of the most recently created issues, mapped to their numbers. Only labelled issues are the project's own. */
+function newestByKey(ctx) {
+  const rows = ghJson(['api', `repos/${ctx.slug}/issues?state=all&sort=created&direction=desc&per_page=50`]) ?? [];
+  const own = (r) => !r.pull_request && (r.labels ?? []).some((l) => ['task', 'needs-owner', 'decision'].includes(typeof l === 'string' ? l : l.name));
+  return new Map(rows.filter(own).map((r) => [keyOf(r.body ?? ''), r.number]).filter(([key]) => key));
+}
+
 const labelNames = (issue) => issue.labels.map((l) => l.name);
 const editLabels = (ctx, n, { add = [], remove = [] }) => {
   const args = ['issue', 'edit', String(n), ...ctx.R];
@@ -435,20 +443,26 @@ const commands = {
     const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
     const dry = Boolean(flags['dry-run']);
     const numbers = new Map(existing);
-    const created = [];
-    for (const e of p.create) {
-      if (dry) {
-        numbers.set(e.key, 0);
-        created.push({ key: e.key });
-        continue;
-      }
+    const file = (e, body) => {
       const labels = e.question ? ['needs-owner'] : ['task', ...(e.ready ? ['ready'] : []), ...(e.priority ? ['priority'] : [])];
-      const url = gh(['issue', 'create', ...ctx.R, '--title', e.title, '--label', labels.join(','), '--body-file', '-'], { input: bodyFor(e, numbers) }).trim();
-      numbers.set(e.key, Number(url.split('/').pop()));
-      created.push({ key: e.key, issue: numbers.get(e.key) });
+      const url = gh(['issue', 'create', ...ctx.R, '--title', e.title, '--label', labels.join(','), '--body-file', '-'], { input: body }).trim();
       pause();
-    }
+      return Number(url.split('/').pop());
+    };
+    // After a dropped connection: did GitHub file it anyway? A new issue takes a few seconds to show in any listing,
+    // so the newest issues are looked through for a while before the answer counts as no.
+    const find = (key) => {
+      let found = null;
+      waitUntil(() => (found = newestByKey(ctx).get(key) ?? null) != null, { timeoutMs: 15_000, stepMs: 3000 });
+      return found;
+    };
+    const { created, failed } = dry ? { created: p.create.map((e) => ({ key: e.key })), failed: [] } : fileEntries(p.create, { file, find, numbers });
+    if (dry) for (const e of p.create) numbers.set(e.key, 0);
     const result = { created, alreadyOnBoard: p.skip.length };
+    if (failed.length) {
+      result.failed = failed;
+      process.exitCode = 1;
+    }
     if (flags.update) {
       const u = planUpdates(entries.filter((e) => existing.has(e.key)), issues, numbers);
       for (const change of dry ? [] : u.update) {
@@ -729,6 +743,7 @@ const commands = {
       tickPrompt: TICK_PROMPT,
       // The first message for a new engine thread. It carries the command's full form, so it works in a shell that
       // does not have `crew` on its path.
+      threadTitle: engineThreadTitle(ctx.slug),
       bootPrompt: `You are the crew engine for this repository. Run \`${CREW} role engine\`, read all of it, then do "First run".`,
     });
   },

@@ -90,14 +90,15 @@ A stuck agent is replaced, not nursed. Do not send it encouragement or wait anot
 
 1. `crew brief inbox`
 2. `t3_thread_launch({ title: "Questions for you · <repo name>", message: <that text> })`. This opens a separate thread where a manager sorts the questions, decides the ones that are its own to decide, puts the rest to the owner, and records the answers. That manager also notifies the owner; you do not.
-3. `crew asked <question numbers...> --thread <new thread id>`
+3. `t3_thread_group({ action: "ungroup", threadId: <new thread id> })`. T3 Code puts a thread an agent launches into a group, where the owner can overlook it; this one must stand on its own in the sidebar. If the call fails, go on: the question is asked either way.
+4. `crew asked <question numbers...> --thread <new thread id>`
 
 ## First run
 
 The setup agent starts you once with "do First run". Then:
 
 1. Call `orchestrator_capabilities`. `parentThreadId` in its result is this thread's id.
-2. Run `crew next` and read `heartbeatMinutes`, `tickPrompt` and `engine`.
+2. Run `crew next` and read `heartbeatMinutes`, `tickPrompt` and `engine`. Run `crew engine`: if this thread's title is not its `threadTitle`, rename it with `t3_thread_update({ action: "rename", title: <threadTitle> })`, so the owner can tell the projects' engines apart.
 3. Create your heartbeat, unless `engine.schedule` is already set:
    `schedule_task({ title: "crew tick · <repo name>", prompt: <tickPrompt, word for word>, schedule: { type: "interval", everyMs: heartbeatMinutes * 60000 }, bindToCurrentThread: true, freshSession: true })`
    `freshSession` is what keeps you from becoming one long conversation: every heartbeat starts you clean.
