@@ -1,26 +1,28 @@
 #!/usr/bin/env node
 // crew: the commands agents use to read and change a project's board. See README.md for the idea and roles/ for
-// who runs what. Every command reads GitHub afresh; nothing here remembers anything between calls.
+// who runs what. Every command reads GitHub; the board is the only state. A read of the whole board is kept on this
+// machine for a few seconds and forgotten when a command changes the board (`loadSnapshot` in lib/snapshot.mjs).
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
+import { CrewError, gh, ghApi, ghJson, git, setAfterWrite, setOutgoingGuard, setTiming, sh } from '../lib/sh.mjs';
+import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeEveryProblem, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, fixMainKey, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, questionWaitsFor, requiredChecksState, reviewHolder, startOrder, waitsForWork } from '../lib/plan.mjs';
-import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
+import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, listStates, machineDefaults, machineLoad, machinePlaybookPath, machineProject, setMachineProject, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
+import { HOME, forgetSnapshot, listStates, machineDefaults, machineLoad, machinePlaybookPath, machineProject, setMachineProject, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -105,6 +107,8 @@ function engineState(ctx) {
 function context(flags) {
   const ctx = repoContext(flags);
   rememberFolder(ctx);
+  // A board this command changes is not the one a snapshot kept a moment ago shows (lib/snapshot.mjs `loadSnapshot`).
+  setAfterWrite(() => forgetSnapshot(ctx.slug));
   ctx.public = isPublic(ctx);
   if (ctx.public) setOutgoingGuard(makeOutgoingGuard(privateTerms()));
   return ctx;
@@ -203,13 +207,13 @@ const reasonOf = (e) => {
 };
 
 /** One project of `crew overview`: read from GitHub, with its config from its checkout here when it has one. */
-function overviewRow(record) {
+async function overviewRow(record) {
   if (record.broken) return unreadableRow(record, `its record on this machine is broken: ${record.broken}`);
   const root = record.folder && existsSync(record.folder) ? record.folder : null;
   const ctx = { slug: record.repo, root, R: ['-R', record.repo] };
   try {
     const cfg = loadConfig(ctx);
-    const snap = fetchSnapshot(ctx, cfg);
+    const snap = await loadSnapshot(ctx, cfg);
     const p = plan(snap, cfg);
     // As `crew board` counts them: a flag outlives the issue being open.
     const needsALook = ghJson(['issue', 'list', ...ctx.R, '--state', 'all', '--label', 'attention', '--limit', '100', '--json', 'number']).length;
@@ -308,9 +312,8 @@ const commands = {
   // ---- reading the board -------------------------------------------------------------------------------------
 
   /** What the engine should do now. */
-  next({ flags }) {
-    // The engine acts on the settings, so it reads them from the base branch every tick: a merged change holds at once.
-    const { ctx, cfg } = load(flags, { fresh: true });
+  async next({ flags }) {
+    const ctx = context(flags);
     // The machine's GitHub Project, brought in line first. It is for people: whatever goes wrong there is one note,
     // and the plan below is the same with or without it.
     const boardNote = syncBeforePlan({
@@ -320,7 +323,11 @@ const commands = {
       sync: (ref) => syncRepo(ref, ctx.slug),
       save: (projectSync) => writeState(ctx.slug, { projectSync }),
     });
-    const snap = fetchSnapshot(ctx, cfg);
+    // The engine acts on the settings, so it reads them from the base branch every tick: a merged change holds at once.
+    // The board is read at the same time, always anew: the engine acts on what this says. What it read is kept for the
+    // commands that follow.
+    const cfgP = loadConfigFresh(ctx);
+    const [cfg, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { fresh: true })]);
     const p = withNote(plan(snap, cfg), boardNote);
     // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
     // Its heartbeat says how soon they may take the count for a dead engine's (`othersRunning` in lib/plan.mjs).
@@ -340,9 +347,9 @@ const commands = {
   },
 
   /** The board in words, for the manager and the owner. */
-  board({ flags }) {
+  async board({ flags }) {
     const { ctx, cfg } = load(flags);
-    const snap = fetchSnapshot(ctx, cfg);
+    const snap = await loadSnapshot(ctx, cfg);
     const p = plan(snap, cfg);
     const since = new Date(Date.now() - 24 * 3600_000).toISOString().slice(0, 19) + 'Z';
     const done = ghJson(['issue', 'list', ...ctx.R, '--state', 'closed', '--label', 'task', '--search', `closed:>=${since}`, '--limit', '50', '--json', 'number,title']);
@@ -461,10 +468,11 @@ const commands = {
    * limits, what runs and what waits on the owner. Needs no repository. One project that cannot be read is listed
    * with the reason and does not stop the rest.
    */
-  overview({ flags }) {
+  async overview({ flags }) {
     const agents = agentsOnMachine();
     const machine = { maxAgents: agents.maxAgents, running: agents.running, stale: agents.projects.filter((r) => r.stale).map(({ repo, agents: n, at }) => ({ repo, agents: n, at })) };
-    const projects = readRecords().sort((a, b) => a.repo.localeCompare(b.repo)).map(overviewRow);
+    const projects = [];
+    for (const record of readRecords().sort((a, b) => a.repo.localeCompare(b.repo))) projects.push(await overviewRow(record));
     const data = { at: new Date().toISOString(), machine, projects };
     if (flags.json) return print(data);
     print(overviewText({ machine, projects, now: data.at }));
@@ -531,10 +539,23 @@ const commands = {
   },
 
   /** The first message for a worker, reviewer, rework or inbox thread. */
-  brief({ pos, flags }) {
+  async brief({ pos, flags }) {
     const { ctx, cfg } = load(flags);
-    const snap = fetchSnapshot(ctx, cfg);
     const role = pos[0];
+    // A brief about one task or one pull request reads only those, the playbook and the counters; the inbox and the
+    // after-merge steps read the board.
+    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|checks] | rework --job <issue> | inbox | after-merge [--sha S]';
+    if (!['worker', 'reviewer', 'rework', 'inbox', 'after-merge'].includes(role)) throw new CrewError(usage);
+    const jobN = jobFlag(flags);
+    const onJob = jobN != null && (role === 'reviewer' || role === 'rework');
+    const n = ['worker', 'reviewer', 'rework'].includes(role) && !onJob ? number(pos[1], 'an issue or pull request number') : null;
+    const snap = await (onJob
+      ? fetchAround(ctx, cfg, { issues: [jobN] })
+      : role === 'worker'
+        ? fetchAround(ctx, cfg, { issues: [n, ...(flags.also === undefined ? [] : alsoOf(flags, n))] })
+        : n != null
+          ? fetchAround(ctx, cfg, { pr: n })
+          : loadSnapshot(ctx, cfg));
     if (role === 'after-merge') {
       const steps = afterMergeSteps(snap.playbook);
       if (!steps) throw new CrewError('The playbook has no "After a merge" section with steps in it, so there is nothing to run.');
@@ -548,8 +569,7 @@ const commands = {
       return print(inboxBrief(ctx, open));
     }
     // A job is reviewed and reworked on its issue: there is no pull request to name.
-    const jobN = jobFlag(flags);
-    if (jobN != null && (role === 'reviewer' || role === 'rework')) {
+    if (onJob) {
       const task = snap.issues.find((i) => i.number === jobN && i.job);
       if (!task) throw new CrewError(`#${jobN} is not an open job.`);
       if (role === 'rework') return print(jobReworkBrief(ctx, cfg, snap, task));
@@ -558,7 +578,6 @@ const commands = {
       if (!report) throw new CrewError(`Job #${jobN} has no report to review yet.`);
       return print(jobReviewerBrief(ctx, cfg, snap, task, report, j.verdicts.length + 1));
     }
-    const n = number(pos[1], 'an issue or pull request number');
     // The numbers handed out to the task are in its claim comment. The engine asks for a worker's brief right after
     // `crew claim`, while GitHub's listings by label may not show the task under any label yet, so the snapshot can
     // miss that comment: read the task's own comments instead.
@@ -574,8 +593,11 @@ const commands = {
       const own = withOwnRuns(task);
       const claimed = (own.runs[n] ?? []).filter((r) => r.role === 'worker').pop()?.also ?? [];
       const also = flags.also !== undefined ? alsoOf(flags, n) : claimed.filter((m) => m !== n);
+      // The tasks it was claimed with are known only now, from its comments.
+      const unread = also.filter((m) => !snap.issues.some((i) => i.number === m));
+      const more = unread.length ? (await fetchAround(ctx, cfg, { issues: unread })).issues : [];
       const others = also.map((m) => {
-        const t = snap.issues.find((i) => i.number === m && i.kind === 'task');
+        const t = [...snap.issues, ...more].find((i) => i.number === m && i.kind === 'task');
         if (!t) throw new CrewError(`#${m} is not an open task.`);
         return t;
       });
@@ -584,7 +606,7 @@ const commands = {
     const { pr, task, others } = findPr(snap, n);
     if (role === 'reviewer') return print(reviewerBrief(ctx, cfg, withOwnRuns(task), pr, task, others));
     if (role === 'rework') return print(reworkBrief(ctx, cfg, snap, pr, task, typeof flags.reason === 'string' ? flags.reason : 'review', others));
-    throw new CrewError('Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|checks] | rework --job <issue> | inbox | after-merge [--sha S]');
+    throw new CrewError(usage);
   },
 
   /**
@@ -1017,7 +1039,7 @@ const commands = {
    * records that reviewer. Refuses while a review of that commit is held: reserved or started within the review time
    * limit, and not cleared since with `crew review-clear`.
    */
-  'review-start'({ pos, flags }) {
+  async 'review-start'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
     const jobN = jobFlag(flags);
     if (jobN != null) {
@@ -1032,7 +1054,8 @@ const commands = {
       comment(ctx, 'issue', jobN, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, report: report.at, at: now() })}`);
       return print({ reviewing: jobN, job: true, report: report.at, reserved: !ref });
     }
-    const { pr, task, others } = findPr(fetchSnapshot(ctx, cfg), number(pos[0], 'a pull request number'));
+    const prN = number(pos[0], 'a pull request number');
+    const { pr, task, others } = findPr(await fetchAround(ctx, cfg, { pr: prN }), prN);
     // Read on its own, which does not lag as the listings do: the head now and the reviews recorded on it.
     const fresh = ghJson(['pr', 'view', String(pr.number), ...ctx.R, '--json', 'headRefOid,comments']);
     const sha = fresh.headRefOid;
@@ -1049,7 +1072,7 @@ const commands = {
   },
 
   /** A reviewer died without a verdict: clear the pending mark so the next tick starts another. */
-  'review-clear'({ pos, flags }) {
+  async 'review-clear'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
     const jobN = jobFlag(flags);
     if (jobN != null) {
@@ -1057,19 +1080,22 @@ const commands = {
       comment(ctx, 'issue', jobN, `The review did not finish; another will start. ${marker('review-cleared', { at: now() })}`);
       return print({ cleared: jobN, job: true });
     }
-    const { pr } = findPr(fetchSnapshot(ctx, cfg), number(pos[0], 'a pull request number'));
+    const prN = number(pos[0], 'a pull request number');
+    const { pr } = findPr(await fetchAround(ctx, cfg, { pr: prN }), prN);
     ghApi('POST', `repos/${ctx.slug}/statuses/${pr.sha}`, { state: 'error', context: REVIEW_CONTEXT, description: 'The review did not finish; another will start' });
     print({ cleared: pr.number });
   },
 
   /** Merges a pull request with the project's `mergeMethod`, but only if the reviewer passed exactly the commit that is its head now. */
-  merge({ pos, flags }) {
+  async merge({ pos, flags }) {
     const { ctx, cfg } = load(flags);
     // A broken setting is the project's to fix, not something the next tick will see differently: fail loudly.
     const problem = mergeMethodProblem(cfg);
     if (problem) throw new CrewError(`Not merged: ${problem}`);
-    const snap = fetchSnapshot(ctx, cfg);
-    const { pr, task, others } = findPr(snap, number(pos[0], 'a pull request number'));
+    // The pull request, the tasks it closes and the playbook, read now: not the whole board, and not a kept copy.
+    const prN = number(pos[0], 'a pull request number');
+    const snap = await fetchAround(ctx, cfg, { pr: prN });
+    const { pr, task, others } = findPr(snap, prN);
     const refuse = (why) => print({ merged: false, pr: pr.number, why });
     if (pr.isDraft) return refuse('It is a draft.');
     if (pr.review?.state !== 'SUCCESS') return refuse(`The head commit ${pr.sha.slice(0, 7)} has no passing ${REVIEW_CONTEXT} verdict.`);
@@ -1450,7 +1476,7 @@ const commands = {
   },
 
   /** The reviewer's decision, tied to the commit it reviewed. */
-  verdict({ pos, flags }) {
+  async verdict({ pos, flags }) {
     const { ctx, cfg } = load(flags);
     if (Boolean(flags.approve) === Boolean(flags.reject)) throw new CrewError('Give exactly one of --approve or --reject.');
     const jobN = jobFlag(flags);
@@ -1465,7 +1491,8 @@ const commands = {
       return print({ verdict: result, job: jobN, report: report.at, result: report.result });
     }
     if (typeof flags.sha !== 'string') throw new CrewError('Pass --sha <the commit you reviewed>.');
-    const { pr } = findPr(fetchSnapshot(ctx, cfg), number(pos[0], 'a pull request number'));
+    const prN = number(pos[0], 'a pull request number');
+    const { pr } = findPr(await fetchAround(ctx, cfg, { pr: prN }), prN);
     if (!pr.sha.startsWith(flags.sha) || flags.sha.length < 7) {
       throw new CrewError(`The pull request changed while you reviewed: its head is now ${pr.sha}, you reviewed ${flags.sha}. Review the new commits, then give your verdict for ${pr.sha}.`);
     }
@@ -1644,9 +1671,13 @@ const commands = {
   },
 
   /** Checks that a project is set up completely. */
-  doctor({ flags }) {
+  async doctor({ flags }) {
     const ctx = context(flags);
     const cfg = loadConfig(ctx, { fresh: true });
+    // How long one read of the board takes: what every tick of the engine waits for at least.
+    const began = Date.now();
+    await fetchSnapshot(ctx, cfg);
+    const snapshot = { seconds: Math.round((Date.now() - began) / 10) / 100 };
     const labels = new Set(ghJson(['label', 'list', ...ctx.R, '--limit', '200', '--json', 'name']).map((l) => l.name));
     const missing = LABELS.map(([l]) => l).filter((l) => !labels.has(l));
     const agents = sh('gh', ['api', `repos/${ctx.slug}/contents/AGENTS.md`, '-H', 'Accept: application/vnd.github.raw'], { allowFail: true });
@@ -1666,7 +1697,7 @@ const commands = {
     if (!state.thread) problems.push('No engine registered on this machine. See roles/setup.md, "Start the engine".');
     problems.push(...loadChores(ctx).problems);
     problems.push(...boardProblems());
-    print({ repo: ctx.slug, ok: problems.length === 0, problems, config: cfg.missing ? null : cfg, engine: state });
+    print({ repo: ctx.slug, ok: problems.length === 0, problems, snapshot, config: cfg.missing ? null : cfg, engine: state });
   },
 
   help() {
@@ -1740,17 +1771,22 @@ Setup
   new <name> [--dir D] [--description "..."]  a new private repository with crew on it
   init                                        put crew on the repository in this folder
   protect                                     require a passing crew/review status to merge
-  doctor                                      check the setup
+  doctor                                      check the setup, and time one read of the board
   install-skill <skills folder>               once per machine: let any chat know crew exists
   role <name>                                 print a role's instructions      template task | question | import
   where                                       where crew runs from and keeps this machine's settings
 
-Every command takes --repo owner/name to act on a repository other than the one in the current folder.`);
+Every command takes --repo owner/name to act on a repository other than the one in the current folder, and --timing to
+print each request it makes to GitHub and git, with how long it took, on standard error.`);
   },
 };
 
 const { pos, flags } = parseArgs(process.argv.slice(2));
 const name = flags.help || !pos.length ? 'help' : pos[0];
+// `--timing`: every request the command makes, with its duration, and the total, on standard error.
+const started = Date.now();
+const requests = [];
+if (flags.timing) setTiming((entry) => requests.push(entry));
 try {
   if (!commands[name]) throw new CrewError(`Unknown command "${name}". Run \`crew help\`.`);
   await commands[name]({ pos: pos.slice(1), flags });
@@ -1758,4 +1794,6 @@ try {
   if (!(e instanceof CrewError)) throw e;
   process.stderr.write(`crew: ${e.message}\n`);
   process.exitCode = 1;
+} finally {
+  if (flags.timing) process.stderr.write(`${timingReport(requests, started, Date.now())}\n`);
 }
