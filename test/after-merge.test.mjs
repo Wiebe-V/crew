@@ -32,6 +32,17 @@ test('the after-merge brief names the commit, gives the steps and the Everyone s
   assert.match(text, /RESULT: broken=<one-line reason>\nRESULT: blocked=<one-line reason>$/);
 });
 
+test('the after-merge brief names the merges the run covers, since the steps last ran', () => {
+  const sha = 'd'.repeat(40);
+  const covers = { commits: [{ sha, headline: 'Add the footer (#12)' }, { sha: 'c'.repeat(40), headline: 'Fix the header (#11)' }], since: 'a'.repeat(40) };
+  const text = afterMergeBrief({ slug: 'o/r' }, DEFAULT_CONFIG, { playbook }, sha, afterMergeSteps(playbook), covers);
+  assert.match(text, /every merge since the last commit whose steps ran, aaaaaaa\. The merges this run covers, newest first:\n- ddddddd Add the footer \(#12\)\n- ccccccc Fix the header \(#11\)\n/);
+  const far = afterMergeBrief({ slug: 'o/r' }, DEFAULT_CONFIG, { playbook }, sha, afterMergeSteps(playbook), { ...covers, since: null });
+  assert.match(far, /further back than the history read/);
+  // Unknown: nothing said.
+  assert.doesNotMatch(afterMergeBrief({ slug: 'o/r' }, DEFAULT_CONFIG, { playbook }, sha, afterMergeSteps(playbook)), /this run covers/);
+});
+
 test('a playbook without after-merge steps has none', () => {
   assert.equal(afterMergeSteps(null), '');
   assert.equal(afterMergeSteps({ body: '## Everyone\nx\n\n## After a merge\n\n## Manager\n' }), '');
