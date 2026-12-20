@@ -84,7 +84,9 @@ test('crew doctor reports any value of "review" other than the two', () => {
 
 test('crew doctor takes its config problems from configProblems', () => {
   const bin = readFileSync(`${KIT}/bin/crew.mjs`, 'utf8');
-  const doctor = bin.slice(bin.indexOf('  doctor({ flags })'), bin.indexOf('  help()'));
+  const start = bin.search(/^ {2}(async )?doctor\(\{ flags \}\)/m);
+  assert.ok(start >= 0);
+  const doctor = bin.slice(start, bin.indexOf('  help()', start));
   assert.match(doctor, /problems\.push\(\.\.\.configProblems\(cfg\)\)/);
 });
 
