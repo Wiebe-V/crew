@@ -3,7 +3,8 @@
 // who runs what. Every command reads GitHub afresh; nothing here remembers anything between calls.
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
+import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, setTiming, sh } from '../lib/sh.mjs';
+import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeEveryProblem, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, fixMainKey, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, questionWaitsFor, requiredChecksState, reviewHolder, startOrder, waitsForWork } from '../lib/plan.mjs';
@@ -20,7 +21,7 @@ import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -1745,12 +1746,17 @@ Setup
   role <name>                                 print a role's instructions      template task | question | import
   where                                       where crew runs from and keeps this machine's settings
 
-Every command takes --repo owner/name to act on a repository other than the one in the current folder.`);
+Every command takes --repo owner/name to act on a repository other than the one in the current folder, and --timing to
+print each request it makes to GitHub and git, with how long it took, on standard error.`);
   },
 };
 
 const { pos, flags } = parseArgs(process.argv.slice(2));
 const name = flags.help || !pos.length ? 'help' : pos[0];
+// `--timing`: every request the command makes, with its duration, and the total, on standard error.
+const started = Date.now();
+const requests = [];
+if (flags.timing) setTiming((entry) => requests.push(entry));
 try {
   if (!commands[name]) throw new CrewError(`Unknown command "${name}". Run \`crew help\`.`);
   await commands[name]({ pos: pos.slice(1), flags });
@@ -1758,4 +1764,6 @@ try {
   if (!(e instanceof CrewError)) throw e;
   process.stderr.write(`crew: ${e.message}\n`);
   process.exitCode = 1;
+} finally {
+  if (flags.timing) process.stderr.write(`${timingReport(requests, started, Date.now())}\n`);
 }
