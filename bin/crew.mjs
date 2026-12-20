@@ -19,7 +19,7 @@ import { HOME, forgetSnapshot, listStates, machineDefaults, machineLoad, machine
 import { overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
-import { decide, parseWorktrees, removeTree, samePath } from '../lib/cleanup.mjs';
+import { DIRTY, branchWorkQuery, decide, leftoversFolder, parseWorktrees, readBranchWork, removeTree, samePath, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
 
 const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing']);
@@ -1513,6 +1513,7 @@ const commands = {
   /**
    * Removes the worktrees of finished work: `crew cleanup [--dry-run] [--min-age-minutes N]`. What may go is decided
    * in lib/cleanup.mjs; this gathers the facts and does the removing. Never `git worktree remove`: see AGENTS.md rule 7.
+   * A tree with changes left in it has them saved on this machine first (`leftoversFolder`), and the output says where.
    */
   cleanup({ flags }) {
     const { ctx, cfg } = load(flags);
@@ -1540,7 +1541,8 @@ const commands = {
     });
 
     const now = Date.now();
-    let decisions = decide(trees, { minAgeMinutes, now, base });
+    const branchPrefix = cfg.branchPrefix;
+    let decisions = decide(trees, { minAgeMinutes, now, base, branchPrefix });
     // GitHub only for the trees whose answer depends on it. Pull requests are squash-merged, so a merged branch's
     // commits are not in the base branch and only GitHub can say whether the work is done.
     for (const [i, d] of decisions.entries()) {
@@ -1551,15 +1553,34 @@ const commands = {
       else if (/No commit found/i.test(r.err + r.out)) trees[i].prs = [];
       else trees[i].error = `Could not ask GitHub about ${trees[i].head}: ${(r.err || r.out).trim().split(/\r?\n/)[0]}`;
     }
-    decisions = decide(trees, { minAgeMinutes, now, base });
+    // A tree with changes left in it goes only when its branch's pull requests and their tasks are all done.
+    for (const [i, d] of decisions.entries()) {
+      if (!d.needsBranch) continue;
+      const [owner, name] = ctx.slug.split('/');
+      const query = branchWorkQuery(taskOfBranch(trees[i].branch, branchPrefix));
+      const r = sh('gh', ['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `branch=${trees[i].branch}`], { allowFail: true });
+      // gh fails when any part of the answer is an error, but still prints the answer: a missing task is one such part.
+      let work = null;
+      try {
+        work = readBranchWork(JSON.parse(r.out), ctx.slug);
+      } catch {}
+      if (work) Object.assign(trees[i], work);
+      else trees[i].error = `${DIRTY} Could not ask GitHub about branch ${trees[i].branch}: ${(r.err || r.out).trim().split(/\r?\n/)[0]}`;
+    }
+    decisions = decide(trees, { minAgeMinutes, now, base, branchPrefix });
 
     const go = decisions.filter((d) => d.remove);
     const kept = decisions.filter((d) => !d.remove).map((d) => ({ path: d.path, branch: d.branch, why: d.reason }));
-    if (flags['dry-run']) return print({ dryRun: true, minAgeMinutes, wouldRemove: go.map((d) => ({ path: d.path, branch: d.branch, reason: d.reason })), kept });
+    // Where each tree's leftover changes go. Worked out before anything is written, so a dry run shows the same.
+    const saveTo = new Map(go.filter((d) => d.save).map((d) => [d.path, leftoversFolder({ home: HOME, slug: ctx.slug, branch: d.branch })]));
+    const savedAs = (d) => (saveTo.has(d.path) ? { patch: saveTo.get(d.path).patch, untrackedList: saveTo.get(d.path).untracked } : {});
+    if (flags['dry-run']) return print({ dryRun: true, minAgeMinutes, wouldRemove: go.map((d) => ({ path: d.path, branch: d.branch, reason: d.reason, ...savedAs(d) })), kept });
 
     const removed = [];
     for (const d of go) {
       try {
+        // Saved first, and a tree whose changes could not be saved stays.
+        if (saveTo.has(d.path)) saveLeftovers(d.path, saveTo.get(d.path));
         removeTree(d.path);
       } catch (e) {
         // A locked file, say. What is left stays registered; the next run tries again.
@@ -1570,7 +1591,7 @@ const commands = {
       // The branch goes too, unless another worktree has it checked out or it is the base branch itself.
       const inUse = parseWorktrees(git(['worktree', 'list', '--porcelain'], { cwd: ctx.root })).some((t) => t.branch === d.branch);
       const branchDeleted = Boolean(d.branch) && d.branch !== base && !inUse && run(['branch', '-D', d.branch]).code === 0;
-      removed.push({ path: d.path, branch: d.branch, reason: d.reason, branchDeleted });
+      removed.push({ path: d.path, branch: d.branch, reason: d.reason, ...savedAs(d), branchDeleted });
     }
     print({ removed, kept });
   },
@@ -1764,7 +1785,7 @@ After-merge agent
                                          broken: what was merged is at fault; blocked: the steps could not run
 
 Housekeeping
-  cleanup [--dry-run] [--min-age-minutes N]   remove the worktrees of finished work under .t3/worktrees/
+  cleanup [--dry-run] [--min-age-minutes N]   remove the worktrees of finished work under .t3/worktrees/ (changes left in one are saved first)
 
 Setup
   new <name> [--dir D] [--description "..."]  a new private repository with crew on it
