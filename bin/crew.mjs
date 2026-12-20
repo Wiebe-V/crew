@@ -110,9 +110,10 @@ function context(flags) {
   return ctx;
 }
 
-function load(flags) {
+/** The repository and its settings. `fresh`: read the settings from the base branch now, not as kept (lib/snapshot.mjs). */
+function load(flags, { fresh = false } = {}) {
   const ctx = context(flags);
-  const cfg = loadConfig(ctx);
+  const cfg = loadConfig(ctx, { fresh });
   return { ctx, cfg };
 }
 
@@ -308,7 +309,8 @@ const commands = {
 
   /** What the engine should do now. */
   next({ flags }) {
-    const { ctx, cfg } = load(flags);
+    // The engine acts on the settings, so it reads them from the base branch every tick: a merged change holds at once.
+    const { ctx, cfg } = load(flags, { fresh: true });
     // The machine's GitHub Project, brought in line first. It is for people: whatever goes wrong there is one note,
     // and the plan below is the same with or without it.
     const boardNote = syncBeforePlan({
@@ -398,6 +400,8 @@ const commands = {
       capacity: p.running,
       limits: p.limits,
       paused: p.paused,
+      // Where the settings in force come from: the base branch at a commit, or this folder's copy when it has none.
+      settings: { from: cfg.source.from, branch: cfg.source.branch, commit: cfg.source.sha, readAt: cfg.source.at },
       // The branch is broken (`{ sha, note }`), and only priority tasks start. null while it is not.
       stopped: p.stopped,
       // After-merge steps that are due and wait to cover later merges too (`{ sha, at }`). null when none wait.
@@ -1642,7 +1646,7 @@ const commands = {
   /** Checks that a project is set up completely. */
   doctor({ flags }) {
     const ctx = context(flags);
-    const cfg = loadConfig(ctx);
+    const cfg = loadConfig(ctx, { fresh: true });
     const labels = new Set(ghJson(['label', 'list', ...ctx.R, '--limit', '200', '--json', 'name']).map((l) => l.name));
     const missing = LABELS.map(([l]) => l).filter((l) => !labels.has(l));
     const agents = sh('gh', ['api', `repos/${ctx.slug}/contents/AGENTS.md`, '-H', 'Accept: application/vnd.github.raw'], { allowFail: true });
@@ -1651,6 +1655,7 @@ const commands = {
     if (ctx.public && !privateTerms().length) problems.push(`This repository is public and this machine has no list of private terms (${privateTermsPath().replace(/\\/g, '/')}). Without it crew cannot stop an agent from naming the owner's other projects here.`);
     if (missing.length) problems.push(`Labels missing: ${missing.join(', ')}. Run \`crew init\`.`);
     if (cfg.missing) problems.push('No .crew/config.json on the default branch. Run `crew init` (and merge its pull request if it opened one).');
+    if (cfg.source.drift) problems.push(cfg.source.drift);
     if (!agents.out.includes('crew:start')) problems.push('AGENTS.md has no crew pointer on the default branch, so a new chat will not know it is the manager.');
     if (!cfg.missing && mergeMethodProblem(cfg)) problems.push(mergeMethodProblem(cfg));
     if (!cfg.missing && afterMergeEveryProblem(cfg)) problems.push(afterMergeEveryProblem(cfg));

@@ -166,7 +166,7 @@ Some work ends in a result, not in a change to the code: running something long 
 
 ## Configuration
 
-`.crew/config.json` in the project:
+`.crew/config.json` in the project. crew reads it as it is on the base branch on GitHub, so a merged change holds within two minutes (at once for the engine) however far behind a folder is; a folder's own copy is used only while the base branch has none or GitHub cannot be reached, and `crew doctor` reports a copy that differs:
 
 | Key | Default | Meaning |
 |---|---|---|
