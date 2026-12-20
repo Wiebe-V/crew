@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import { test } from 'node:test';
-import { decide, isT3Worktree, parseWorktrees, removeTree } from '../lib/cleanup.mjs';
+import { DIRTY, branchWorkQuery, decide, isT3Worktree, leftoversFolder, parseWorktrees, readBranchWork, removeTree, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
+import { git } from '../lib/sh.mjs';
 
 // ---- deciding --------------------------------------------------------------------------------------------------
 
@@ -97,6 +98,127 @@ test('a worktree younger than the minimum age is kept even when every other rule
   assert.equal(one(finished({ createdMs: hoursAgo(1), inBase: false, prs: [{ number: 1, state: 'closed', merged: true }] })).remove, false);
   assert.equal(one(finished({ createdMs: undefined })).remove, false, 'an unknown age is never old enough');
   assert.equal(decide([finished({ createdMs: hoursAgo(1) })], { ...opts, minAgeMinutes: 0 })[0].remove, true);
+});
+
+// ---- a tree with changes left in it ----------------------------------------------------------------------------
+
+/** A tree with changes left in it whose work is finished: its pull request merged, its task closed. */
+const leftover = (over = {}) => finished({
+  branch: 't/4-something',
+  dirty: true,
+  inBase: false,
+  branchPrs: [{ number: 9, state: 'closed', merged: true, closes: [4] }],
+  tasks: [{ number: 4, state: 'closed' }],
+  ...over,
+});
+
+test('a tree with changes left in it is cleared, its changes saved first, once its pull request is merged and its task closed', () => {
+  const d = one(leftover());
+  assert.equal(d.remove, true);
+  assert.equal(d.save, true, 'its changes are saved before it goes');
+  assert.match(d.reason, /#9 merged, task #4 closed/);
+  // A closed pull request counts as done too, and so does a task named only by the branch or only by "Closes".
+  assert.equal(one(leftover({ branchPrs: [{ number: 9, state: 'closed', merged: false, closes: [] }] })).remove, true);
+  assert.equal(one(leftover({ branch: 'feature', branchPrs: [{ number: 9, state: 'closed', merged: true, closes: [4] }] })).remove, true);
+  // A clean tree is never marked for saving.
+  assert.equal(one(finished()).save, undefined);
+});
+
+test('a tree with changes and an open pull request is kept, with the reason it has always given', () => {
+  const d = one(leftover({ branchPrs: [{ number: 9, state: 'closed', merged: false, closes: [4] }, { number: 10, state: 'open', merged: false, closes: [4] }] }));
+  assert.equal(d.remove, false);
+  assert.ok(d.reason.startsWith(DIRTY), d.reason);
+  assert.equal(DIRTY, "It has modified or untracked files: someone's work.");
+  assert.match(d.reason, /#10 is still open/);
+});
+
+test('a tree with changes and no pull request is kept, with the reason it has always given', () => {
+  const d = one(leftover({ branchPrs: [] }));
+  assert.equal(d.remove, false);
+  assert.ok(d.reason.startsWith(DIRTY), d.reason);
+  assert.match(d.reason, /No pull request has its branch/);
+  // HEAD in the base branch proves nothing for such a tree: an agent that died before its first commit looks like that.
+  assert.equal(one(leftover({ branchPrs: [], inBase: true })).remove, false);
+  assert.equal(one(leftover({ branch: null })).remove, false, 'without a branch nothing can show its work is done');
+});
+
+test('a tree with changes and an open task is kept, with the reason it has always given', () => {
+  const d = one(leftover({ tasks: [{ number: 4, state: 'open' }] }));
+  assert.equal(d.remove, false);
+  assert.ok(d.reason.startsWith(DIRTY), d.reason);
+  assert.match(d.reason, /#4 is still open/);
+  // Every task counts: the one the branch is named after and the ones its pull requests close.
+  assert.equal(one(leftover({ branchPrs: [{ number: 9, state: 'closed', merged: true, closes: [4, 5] }], tasks: [{ number: 4, state: 'closed' }, { number: 5, state: 'open' }] })).remove, false);
+  assert.equal(one(leftover({ tasks: [] })).remove, false, 'a task whose state is unknown counts as open');
+  assert.equal(one(leftover({ branch: 'feature', branchPrs: [{ number: 9, state: 'closed', merged: true, closes: [] }] })).remove, false, 'no task known: kept');
+});
+
+test('a locked tree with changes is kept, finished or not', () => {
+  const d = one(leftover({ locked: true }));
+  assert.equal(d.remove, false);
+  assert.match(d.reason, /locked/);
+});
+
+test('a tree with changes is still kept while younger than the minimum age', () => {
+  const d = one(leftover({ createdMs: hoursAgo(1) }));
+  assert.equal(d.remove, false);
+  assert.ok(d.reason.startsWith(DIRTY), d.reason);
+});
+
+test('a tree with changes asks GitHub about its branch, not its HEAD, and only when it must', () => {
+  const d = one(leftover({ branchPrs: undefined, tasks: undefined }));
+  assert.equal(d.remove, false);
+  assert.equal(d.needsBranch, true);
+  assert.equal(d.needsPullRequests, undefined);
+  assert.equal(one(leftover({ branchPrs: undefined, locked: true })).needsBranch, undefined);
+  assert.equal(one(leftover({ branchPrs: undefined, createdMs: hoursAgo(1) })).needsBranch, undefined);
+  assert.equal(one(finished({ inBase: false })).needsBranch, undefined, 'a clean tree asks by HEAD, as before');
+});
+
+test('the task of a branch is read from its name', () => {
+  assert.equal(taskOfBranch('t/62-clear-a-tree', 't/'), 62);
+  assert.equal(taskOfBranch('t/62', 't/'), 62);
+  assert.equal(taskOfBranch('task/7-x', 'task/'), 7);
+  assert.equal(taskOfBranch('t/62x-y', 't/'), null);
+  assert.equal(taskOfBranch('feature/62-x', 't/'), null);
+  assert.equal(taskOfBranch(null, 't/'), null);
+});
+
+test("GitHub's answer about a branch is read without forks or other repositories", () => {
+  assert.match(branchWorkQuery(62), /task: issue\(number: 62\)/);
+  assert.doesNotMatch(branchWorkQuery(null), /task:/);
+  const repository = {
+    pullRequests: { nodes: [
+      { number: 9, state: 'MERGED', isCrossRepository: false, closingIssuesReferences: { nodes: [
+        { number: 4, state: 'CLOSED', repository: { nameWithOwner: 'Someone/Demo' } },
+        { number: 5, state: 'OPEN', repository: { nameWithOwner: 'someone/other' } },
+      ] } },
+      { number: 11, state: 'OPEN', isCrossRepository: true, closingIssuesReferences: { nodes: [] } },
+      { number: 12, state: 'CLOSED', isCrossRepository: false, closingIssuesReferences: { nodes: [] } },
+    ] },
+    task: { number: 4, state: 'CLOSED' },
+  };
+  assert.deepEqual(readBranchWork({ data: { repository } }, 'someone/demo'), {
+    branchPrs: [
+      { number: 9, state: 'closed', merged: true, closes: [4] },
+      { number: 12, state: 'closed', merged: false, closes: [] },
+    ],
+    tasks: [{ number: 4, state: 'closed' }],
+  });
+});
+
+test("GitHub's answer about a branch is used when only the branch's task is missing, and not otherwise", () => {
+  const missingTask = {
+    data: { repository: { pullRequests: { nodes: [] }, task: null } },
+    errors: [{ type: 'NOT_FOUND', path: ['repository', 'task'], message: 'Could not resolve to an Issue with the number of 900.' }],
+  };
+  const work = readBranchWork(missingTask, 'someone/demo');
+  assert.deepEqual(work, { branchPrs: [], tasks: [] });
+  // Such a tree is then kept for the reason it gives without any pull request.
+  assert.match(one(leftover({ branch: 't/900-x', ...work })).reason, /No pull request has its branch/);
+  assert.equal(readBranchWork({ data: { repository: null }, errors: [{ type: 'NOT_FOUND', path: ['repository'] }] }, 'someone/demo'), null);
+  assert.equal(readBranchWork({ data: { repository: { pullRequests: { nodes: [] } } }, errors: [{ message: 'rate limited' }] }, 'someone/demo'), null);
+  assert.equal(readBranchWork(null, 'someone/demo'), null);
 });
 
 test('reads git worktree list --porcelain', () => {
@@ -194,4 +316,81 @@ test('removeTree refuses a file', (t) => {
   const { tree } = fixture(t);
   assert.throws(() => removeTree(join(tree, 'own.txt')), /not a directory/);
   assert.equal(existsSync(join(tree, 'own.txt')), true);
+});
+
+// ---- saving leftover changes -----------------------------------------------------------------------------------
+
+test('leftover changes go to a folder named after the branch, never over one saved before', () => {
+  const home = join('H:', 'me', '.crew');
+  const taken = new Set();
+  const first = leftoversFolder({ home, slug: 'someone/demo', branch: 't/4-something', exists: (p) => taken.has(p) });
+  assert.equal(first.dir, join(home, 'leftovers', 'someone__demo', 't__4-something'));
+  assert.equal(first.patch, join(first.dir, 'changes.patch'));
+  assert.equal(first.untracked, join(first.dir, 'untracked.txt'));
+  taken.add(first.dir);
+  assert.equal(leftoversFolder({ home, slug: 'someone/demo', branch: 't/4-something', exists: (p) => taken.has(p) }).dir, `${first.dir}-2`);
+  assert.equal(leftoversFolder({ home, slug: 'someone/demo', branch: 'a:b*c.', exists: () => false }).dir, join(home, 'leftovers', 'someone__demo', 'a_b_c_'));
+});
+
+test('saveLeftovers saves staged and unstaged changes as a patch that applies, and lists the untracked files', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'crew-leftovers-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  const g = (...args) => git(args, { cwd: repo });
+  g('init', '-q');
+  g('config', 'user.email', 'test@example.com');
+  g('config', 'user.name', 'Test');
+  g('config', 'core.autocrlf', 'false');
+  g('config', 'commit.gpgsign', 'false'); // a throwaway repository: the machine's signing setup is not needed here
+  writeFileSync(join(repo, 'a.txt'), 'one\n');
+  writeFileSync(join(repo, 'b.txt'), 'two\n');
+  writeFileSync(join(repo, '.gitignore'), 'build/\n');
+  g('add', '.');
+  g('commit', '-q', '-m', 'start');
+  writeFileSync(join(repo, 'a.txt'), 'one changed\n');
+  g('add', 'a.txt'); // staged
+  writeFileSync(join(repo, 'b.txt'), 'two changed\n'); // unstaged
+  writeFileSync(join(repo, 'new file.txt'), 'new\n'); // untracked
+  mkdirSync(join(repo, 'build'));
+  writeFileSync(join(repo, 'build', 'out.js'), 'ignored');
+
+  const where = leftoversFolder({ home: join(root, 'home'), slug: 'someone/demo', branch: 't/4-something' });
+  const saved = saveLeftovers(repo, where);
+  assert.equal(saved.untrackedFiles, 1);
+  assert.equal(readFileSync(where.untracked, 'utf8'), 'new file.txt\n', 'ignored files are not listed, and the files themselves are not copied');
+  const patch = readFileSync(where.patch, 'utf8');
+  assert.match(patch, /one changed/);
+  assert.match(patch, /two changed/);
+
+  // The machine's settings do not change the patch.
+  g('config', 'diff.noprefix', 'true');
+  g('config', 'color.ui', 'always');
+  const again = saveLeftovers(repo, leftoversFolder({ home: join(root, 'home'), slug: 'someone/demo', branch: 't/4-something' }));
+  assert.equal(again.dir, `${where.dir}-2`, 'a second save does not overwrite the first');
+  assert.equal(readFileSync(again.patch, 'utf8'), patch);
+
+  // The patch brings a clean copy back to what the tree held.
+  g('reset', '-q', '--hard', 'HEAD');
+  g('apply', where.patch);
+  assert.equal(readFileSync(join(repo, 'a.txt'), 'utf8'), 'one changed\n');
+  assert.equal(readFileSync(join(repo, 'b.txt'), 'utf8'), 'two changed\n');
+
+  // A tree with only untracked files gets an empty patch and its list.
+  g('reset', '-q', '--hard', 'HEAD');
+  const only = saveLeftovers(repo, leftoversFolder({ home: join(root, 'home'), slug: 'someone/demo', branch: 't/5-other' }));
+  assert.equal(readFileSync(only.patch, 'utf8'), '');
+  assert.equal(readFileSync(only.untracked, 'utf8'), 'new file.txt\n');
+});
+
+test('saveLeftovers fails, and saves nothing that could pass for a patch, outside a git repository', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'crew-leftovers-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const where = leftoversFolder({ home: join(root, 'home'), slug: 'someone/demo', branch: 't/4-x' });
+  // GIT_CEILING_DIRECTORIES keeps git from finding a repository above the temporary folder.
+  const before = process.env.GIT_CEILING_DIRECTORIES;
+  process.env.GIT_CEILING_DIRECTORIES = root;
+  t.after(() => (before === undefined ? delete process.env.GIT_CEILING_DIRECTORIES : (process.env.GIT_CEILING_DIRECTORIES = before)));
+  assert.throws(() => saveLeftovers(root, where), /Could not save its changes/);
+  assert.equal(existsSync(where.dir), false, 'the folder it made is gone again');
 });
