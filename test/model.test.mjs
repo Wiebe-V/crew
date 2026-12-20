@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AFTER_MERGE_RESULTS, CANCEL_HEADING, MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, STEER_HEADING, afterMergeResult, afterMergeResultStatus, afterMergeStatus, fixMainKey, isFixMainKey, briefProblems, closedInBody, managerRoleText, marker, mergeRules, numberList, parseFields, readMarkers, readRequests, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
+import { AFTER_MERGE_RESULTS, CANCEL_HEADING, DEFAULT_CONFIG, afterMergeEvery, afterMergeEveryProblem, MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, STEER_HEADING, afterMergeResult, afterMergeResultStatus, afterMergeStatus, fixMainKey, isFixMainKey, briefProblems, closedInBody, managerRoleText, marker, mergeRules, numberList, parseFields, readMarkers, readRequests, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
 import { withPointer } from '../lib/setup.mjs';
 
 // A body without a `Takes:` line asks for no numbers (test/counters.test.mjs has the rest), and names no task to go with.
@@ -250,4 +250,16 @@ test("reads the manager's requests with their words, and only from the project's
   assert.deepEqual(r.steer, [{ at: '2026-01-01T11:00:00.000Z', message: 'Keep the old name.\nAnd the old flag.' }]);
   assert.deepEqual(r.steered, [{ at: '2026-01-01T11:01:00.000Z' }]);
   assert.deepEqual(readRequests([]), { cancel: [], stopped: [], steer: [], steered: [] });
+});
+
+test('afterMergeEveryMinutes must be a whole number of 0 or more; anything else is reported and taken as 0', () => {
+  assert.equal(DEFAULT_CONFIG.afterMergeEveryMinutes, 0);
+  for (const v of [0, 60, 1440, undefined]) {
+    assert.equal(afterMergeEveryProblem({ afterMergeEveryMinutes: v }), null, String(v));
+    assert.equal(afterMergeEvery({ afterMergeEveryMinutes: v }), v ?? 0);
+  }
+  for (const v of [-1, 1.5, '60', null, true, Number.NaN]) {
+    assert.match(afterMergeEveryProblem({ afterMergeEveryMinutes: v }), /"afterMergeEveryMinutes" in \.crew\/config\.json .* must be a whole number of minutes, 0 or more/, String(v));
+    assert.equal(afterMergeEvery({ afterMergeEveryMinutes: v }), 0, String(v));
+  }
 });

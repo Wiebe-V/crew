@@ -567,6 +567,73 @@ test('missed steps take a slot under the limit on agents like queued ones', () =
   assert.deepEqual(kinds(p), ['after-merge:']);
 });
 
+// ---- after-merge steps for a batch of merges ----------------------------------------------------------------------
+
+// The steps last started on an earlier commit, `minutes` ago; a task in progress, so the project is not quiet.
+const EARLIER = 'b'.repeat(40);
+const startedAgo = (minutes, over = {}) => am('queued', { lastStart: { sha: EARLIER, at: ago(minutes) }, ...over });
+const amBusy = () => ({ issues: [task(1, 'in-progress')], runs: { 1: [{ role: 'worker', at: ago(5), ref: 'W', thread: 'T' }] } });
+
+test('with afterMergeEveryMinutes, due steps wait until that long after the last start, and a note names the time', () => {
+  const p = plan(snap({ ...amBusy(), afterMerge: startedAgo(20) }), cfg({ afterMergeEveryMinutes: 60 }));
+  assert.deepEqual(p.actions.filter((a) => a.do === 'after-merge'), []);
+  assert.match(p.notes.join(' '), /after-merge steps for aaaaaaa wait to cover later merges too: they last started 20 minutes ago, on bbbbbbb, and start at 2026-01-01 12:40 UTC/);
+  assert.deepEqual(p.afterMergeWaits, { sha: HEAD, at: '2026-01-01T12:40:00.000Z' });
+  // Nothing else wakes the engine when the wait is over.
+  assert.equal(p.heartbeat, 'run');
+});
+
+test('with afterMergeEveryMinutes, due steps are planned for the head once the wait is over', () => {
+  for (const minutes of [60, 61, 300]) {
+    const p = plan(snap({ ...amBusy(), afterMerge: startedAgo(minutes) }), cfg({ afterMergeEveryMinutes: 60 }));
+    assert.deepEqual(p.actions, [{ do: 'after-merge', sha: HEAD }], String(minutes));
+    assert.equal(p.afterMergeWaits, null);
+  }
+  // Missed steps on the head (never queued) are held and freed the same way.
+  const missed = (minutes) => am(null, { at: null, missed: true, lastStart: { sha: EARLIER, at: ago(minutes) } });
+  assert.deepEqual(plan(snap({ ...amBusy(), afterMerge: missed(20) }), cfg({ afterMergeEveryMinutes: 60 })).actions, []);
+  assert.deepEqual(plan(snap({ ...amBusy(), afterMerge: missed(60) }), cfg({ afterMergeEveryMinutes: 60 })).actions, [{ do: 'after-merge', sha: HEAD }]);
+});
+
+test('with afterMergeEveryMinutes, due steps start at once when the project is quiet', () => {
+  const p = plan(snap({ issues: [task(2, 'ready'), task(3, 'draft')], afterMerge: startedAgo(20) }), cfg({ afterMergeEveryMinutes: 60 }));
+  assert.deepEqual(kinds(p), ['after-merge:', 'start:2']);
+  assert.equal(p.afterMergeWaits, null);
+  // Not quiet: a review under way, or a pull request waiting to merge.
+  const reviewing = { issues: [task(4, 'in-review')], prs: [pr(14, 4, { review: { state: 'PENDING', at: ago(5) }, reviewRuns: [{ role: 'reviewer', sha: 'sha14', at: ago(5) }] })] };
+  const approved = { issues: [task(4, 'in-review')], prs: [pr(14, 4, { review: { state: 'SUCCESS', at: ago(5) } })] };
+  for (const busyNow of [reviewing, approved]) {
+    const q = plan(snap({ ...busyNow, afterMerge: startedAgo(20) }), cfg({ afterMergeEveryMinutes: 60 }));
+    assert.equal(q.actions.some((a) => a.do === 'after-merge'), false);
+    assert.notEqual(q.afterMergeWaits, null);
+  }
+});
+
+test('with afterMergeEveryMinutes, a retry and the run after a fix for a broken branch are not held', () => {
+  const c = cfg({ afterMergeEveryMinutes: 60, afterMergeRetryMinutes: 30 });
+  // Blocked steps whose retry wait is over, last started (on the head itself or elsewhere) 30 minutes ago.
+  for (const sha of [HEAD, EARLIER]) {
+    const retry = am('blocked', { at: ago(30), blockedRuns: 1, lastStart: { sha, at: ago(30) } });
+    assert.deepEqual(plan(snap({ ...amBusy(), afterMerge: retry }), c).actions, [{ do: 'after-merge', sha: HEAD, retry: 1 }], sha);
+  }
+  // Queued again by hand after they could not run three times.
+  assert.deepEqual(plan(snap({ ...amBusy(), afterMerge: startedAgo(20, { blockedRuns: 4 }) }), c).actions, [{ do: 'after-merge', sha: HEAD }]);
+  // Queued again by hand on a commit whose steps ran before.
+  assert.deepEqual(plan(snap({ ...amBusy(), afterMerge: am('queued', { lastStart: { sha: HEAD, at: ago(20) } }) }), c).actions, [{ do: 'after-merge', sha: HEAD }]);
+  // A fix merged on top of a broken commit: its steps are what starts the line again.
+  const line = { state: 'broken', sha: EARLIER, note: 'the build fails' };
+  assert.deepEqual(kinds(plan(snap({ ...amBusy(), afterMerge: startedAgo(20, { line }) }), c)), ['after-merge:']);
+});
+
+test('with afterMergeEveryMinutes at 0, missing, or not a whole number, steps run after every merge', () => {
+  for (const every of [0, undefined, -5, 1.5, '60', null]) {
+    const p = plan(snap({ ...amBusy(), afterMerge: startedAgo(1) }), cfg({ afterMergeEveryMinutes: every }));
+    assert.deepEqual(p.actions, [{ do: 'after-merge', sha: HEAD }], String(every));
+  }
+  // Without any start known there is nothing to wait from.
+  assert.deepEqual(plan(snap({ ...amBusy(), afterMerge: am('queued') }), cfg({ afterMergeEveryMinutes: 60 })).actions, [{ do: 'after-merge', sha: HEAD }]);
+});
+
 // ---- a broken branch stops the line -------------------------------------------------------------------------------
 
 // The head's steps found what was merged at fault.

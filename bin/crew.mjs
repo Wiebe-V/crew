@@ -4,10 +4,10 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, fixMainKey, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeEveryProblem, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, fixMainKey, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, questionWaitsFor, requiredChecksState, reviewHolder, startOrder, waitsForWork } from '../lib/plan.mjs';
-import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, sinceGood, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
+import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
@@ -400,6 +400,8 @@ const commands = {
       paused: p.paused,
       // The branch is broken (`{ sha, note }`), and only priority tasks start. null while it is not.
       stopped: p.stopped,
+      // After-merge steps that are due and wait to cover later merges too (`{ sha, at }`). null when none wait.
+      afterMergeWaits: p.afterMergeWaits,
       engine: engineState(ctx),
       protected: isProtected(ctx),
       notes: p.notes,
@@ -415,6 +417,9 @@ const commands = {
     const holds = [
       ...(p.stopped
         ? [`LINE STOPPED: the after-merge steps found ${cfg.baseBranch} broken at ${p.stopped.sha.slice(0, 7)}${p.stopped.note ? `: ${p.stopped.note}` : ''}. Only priority tasks start, so the fix comes first; reviews and merges go on. It starts again by itself once a later commit passes its after-merge steps.`]
+        : []),
+      ...(p.afterMergeWaits
+        ? [`After-merge steps for ${p.afterMergeWaits.sha.slice(0, 7)} are due and wait to cover later merges too: they start at ${utc(p.afterMergeWaits.at)}, or sooner once nothing is being worked on, reviewed or waiting to merge (afterMergeEveryMinutes is ${cfg.afterMergeEveryMinutes}).`]
         : []),
       ...(p.paused ? [`PAUSED on this machine since ${utc(p.paused.at ?? snap.now)}${p.paused.reason ? `: ${p.paused.reason}` : ''}. No agent is started; approved work still merges. \`crew resume\` lifts it.`] : []),
       ...(p.limits.tightenedHere.length
@@ -529,7 +534,8 @@ const commands = {
     if (role === 'after-merge') {
       const steps = afterMergeSteps(snap.playbook);
       if (!steps) throw new CrewError('The playbook has no "After a merge" section with steps in it, so there is nothing to run.');
-      return print(afterMergeBrief(ctx, cfg, snap, afterMergeCommit(ctx, cfg, flags), steps));
+      const sha = afterMergeCommit(ctx, cfg, flags);
+      return print(afterMergeBrief(ctx, cfg, snap, sha, steps, sinceLastRun(afterMergeHistory(ctx, cfg.baseBranch), sha)));
     }
     if (role === 'inbox') {
       // A question that waits for work is not the owner's yet; the tick after that work closes asks it.
@@ -1647,6 +1653,7 @@ const commands = {
     if (cfg.missing) problems.push('No .crew/config.json on the default branch. Run `crew init` (and merge its pull request if it opened one).');
     if (!agents.out.includes('crew:start')) problems.push('AGENTS.md has no crew pointer on the default branch, so a new chat will not know it is the manager.');
     if (!cfg.missing && mergeMethodProblem(cfg)) problems.push(mergeMethodProblem(cfg));
+    if (!cfg.missing && afterMergeEveryProblem(cfg)) problems.push(afterMergeEveryProblem(cfg));
     if (!cfg.missing && !cfg.checks.length && !cfg.requiredChecks.length) problems.push('No checks configured: reviewers have nothing fixed to run. Set "checks" in .crew/config.json.');
     const books = openPlaybooks(ctx);
     if (books.length > 1) problems.push(`More than one open playbook: ${books.map((n) => `#${n}`).join(', ')}. crew uses #${books[0]}, the oldest; move anything the others say into it and close them.`);

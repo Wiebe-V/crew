@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { lineState, missedOnHead, normalisePr, pickPlaybook, sinceGood } from '../lib/snapshot.mjs';
+import { lastAfterMergeStart, lineState, missedOnHead, normalisePr, pickPlaybook, sinceGood, sinceLastRun } from '../lib/snapshot.mjs';
 
 const issue = (number, kind) => ({ number, kind });
 
@@ -55,6 +55,46 @@ test('the merges since the last good commit are listed from the broken one back'
   // Not within the history read, or no good commit in it.
   assert.deepEqual(sinceGood(history, 'f'.repeat(40)), { commits: [], good: null });
   assert.deepEqual(sinceGood([h('c', 'broken')], 'c'.repeat(40)), { commits: [{ sha: 'c'.repeat(40), headline: 'commit c' }], good: null });
+});
+
+// Every status of a commit, newest first, as GitHub lists them.
+const st = (state, description, at) => ({ context: 'crew/after-merge', state, description, created_at: at });
+
+test('the last start of the after-merge steps is read from the newest commit whose steps ran', () => {
+  const statuses = {
+    ['c'.repeat(40)]: [st('success', 'deployed', '2026-01-01T11:40:00Z'), st('pending', 'running', '2026-01-01T11:00:00Z'), st('pending', 'queued', '2026-01-01T10:59:00Z')],
+    ['a'.repeat(40)]: [st('pending', 'queued', '2026-01-01T11:50:00Z')],
+  };
+  const read = [];
+  const of = (sha) => (read.push(sha[0]), statuses[sha] ?? []);
+  // Queued commits above it, waiting for a batch, are passed over; nothing older is read.
+  const history = [h('a', 'queued'), h('b', 'queued'), h('c', 'success'), h('d', 'success')];
+  assert.deepEqual(lastAfterMergeStart(history, of), { sha: 'c'.repeat(40), at: '2026-01-01T11:00:00Z' });
+  assert.deepEqual(read, ['a', 'c']);
+  // Steps queued again by hand on a head that ran them before: the head's own start.
+  statuses['a'.repeat(40)].push(st('error', 'blocked: down', '2026-01-01T11:30:00Z'), st('pending', 'running', '2026-01-01T11:20:00Z'));
+  assert.deepEqual(lastAfterMergeStart(history, of), { sha: 'a'.repeat(40), at: '2026-01-01T11:20:00Z' });
+  // A baseline never ran, and a commit marked without a start (set by hand) gives no time: nothing to wait from.
+  assert.equal(lastAfterMergeStart([h('b', 'queued'), h('c', 'success', 'baseline')], of), null);
+  assert.equal(lastAfterMergeStart([h('e', 'success')], () => [st('success', 'done by hand', '2026-01-01T11:00:00Z')]), null);
+  assert.equal(lastAfterMergeStart([h('a', null), h('b', null)], of), null);
+  assert.equal(lastAfterMergeStart([], of), null);
+});
+
+test('the merges a run of the after-merge steps covers reach back to the last commit whose steps ran', () => {
+  const history = [h('d', 'queued'), h('c', null), h('b', 'queued'), h('a', 'success'), h('z', 'success')];
+  assert.deepEqual(sinceLastRun(history, 'd'.repeat(40)), {
+    commits: [
+      { sha: 'd'.repeat(40), headline: 'commit d' },
+      { sha: 'c'.repeat(40), headline: 'commit c' },
+      { sha: 'b'.repeat(40), headline: 'commit b' },
+    ],
+    since: 'a'.repeat(40),
+  });
+  // After every merge, as before: the commit alone.
+  assert.deepEqual(sinceLastRun([h('d', 'queued'), h('c', 'blocked')], 'd'.repeat(40)), { commits: [{ sha: 'd'.repeat(40), headline: 'commit d' }], since: 'c'.repeat(40) });
+  assert.deepEqual(sinceLastRun(history, 'f'.repeat(40)), { commits: [], since: null });
+  assert.deepEqual(sinceLastRun([h('d', 'queued'), h('c', null)], 'd'.repeat(40)).since, null);
 });
 
 const rawPr = (over = {}) => ({ number: 30, title: 'pr', url: 'u', headRefName: 't/12-three-things', headRefOid: 'abc', isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', comments: [], statusCheckRollup: [], closingIssuesReferences: [], body: '', ...over });
