@@ -9,7 +9,7 @@ import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeEveryProblem, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, fixMainKey, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, questionWaitsFor, requiredChecksState, reviewHolder, startOrder, waitsForWork } from '../lib/plan.mjs';
-import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchAround, fetchSnapshot, loadSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
+import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
@@ -313,8 +313,7 @@ const commands = {
 
   /** What the engine should do now. */
   async next({ flags }) {
-    // The engine acts on the settings, so it reads them from the base branch every tick: a merged change holds at once.
-    const { ctx, cfg } = load(flags, { fresh: true });
+    const ctx = context(flags);
     // The machine's GitHub Project, brought in line first. It is for people: whatever goes wrong there is one note,
     // and the plan below is the same with or without it.
     const boardNote = syncBeforePlan({
@@ -324,8 +323,11 @@ const commands = {
       sync: (ref) => syncRepo(ref, ctx.slug),
       save: (projectSync) => writeState(ctx.slug, { projectSync }),
     });
-    // Always read anew: the engine acts on what this says. What it read is kept for the commands that follow.
-    const snap = await loadSnapshot(ctx, cfg, { fresh: true });
+    // The engine acts on the settings, so it reads them from the base branch every tick: a merged change holds at once.
+    // The board is read at the same time, always anew: the engine acts on what this says. What it read is kept for the
+    // commands that follow.
+    const cfgP = loadConfigFresh(ctx);
+    const [cfg, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { fresh: true })]);
     const p = withNote(plan(snap, cfg), boardNote);
     // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
     // Its heartbeat says how soon they may take the count for a dead engine's (`othersRunning` in lib/plan.mjs).

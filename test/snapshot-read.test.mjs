@@ -11,7 +11,7 @@ const home = mkdtempSync(join(tmpdir(), 'crew-snapshot-'));
 process.env.CREW_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
-const { fetchAround, fetchSnapshot, loadSnapshot, SNAPSHOT_REUSE_MS } = await import('../lib/snapshot.mjs');
+const { fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, SNAPSHOT_REUSE_MS } = await import('../lib/snapshot.mjs');
 const { limiter, MAX_AT_ONCE, setAfterWrite, sh } = await import('../lib/sh.mjs');
 const { forgetSnapshot } = await import('../lib/state.mjs');
 const { plan } = await import('../lib/plan.mjs');
@@ -137,6 +137,7 @@ function fakeGitHub(b, { delay = 5, failFirst = () => false } = {}) {
       }
       return ok({ data: { repository } });
     }
+    if (op === 'DefaultBranchFile') return ok({ data: { repository: { defaultBranchRef: { name: 'main', target: { oid: 'c'.repeat(40), file: { object: { text: JSON.stringify({ branchPrefix: 'w/' }) } } } } } } });
     if (op === 'ClosedIssues' || op === 'OutsideIssues') return ok({ data: { repository: {} } });
     if (op === 'AfterMergeHistory') return ok({ data: { repository: { ref: { target: { history: { nodes: [] } } } } } });
     throw new Error(`unexpected query: ${op}`);
@@ -200,6 +201,21 @@ test('a list longer than a page is read page by page, and only that list', async
   assert.equal(snap.issues.filter((i) => i.state === 'ready' && i.deps.includes(11)).length, 120);
   const full = await fetchSnapshot(ctx, cfg, { ...io(fakeGitHub(board({ manyDrafts: 230, manyReady: 120 }))), full: true });
   assert.deepEqual(planOf(snap), planOf(full));
+});
+
+test('crew next reads its settings and the board at the same time', async () => {
+  const fake = fakeGitHub(board(), { delay: 20 });
+  const cfgP = loadConfigFresh(ctx, io(fake));
+  const [settings, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { ...io(fake), fresh: true })]);
+  assert.equal(settings.branchPrefix, 'w/');
+  assert.equal(settings.source.from, 'base');
+  const config = fake.calls.find((c) => c.op === 'DefaultBranchFile');
+  const issues = fake.calls.find((c) => c.op === 'Board');
+  assert.ok(issues.start < config.end, 'the board is asked for before the settings arrive');
+  // The head's statuses need the base branch the settings name, so they wait for them.
+  const statuses = fake.calls.find((c) => c.args.some((a) => a.includes('/commits/main/statuses')));
+  assert.ok(statuses.start >= config.end);
+  assert.equal(snap.prs[0].issue, 15);
 });
 
 // ---- reading less ------------------------------------------------------------------------------------------------
@@ -302,7 +318,7 @@ test('a read that began before the board changed is not kept', async () => {
 test('crew next reads the board anew, and every command forgets the kept copy when it writes', () => {
   const source = readFileSync(`${KIT}/bin/crew.mjs`, 'utf8');
   const next = source.slice(source.indexOf('async next({ flags })'), source.indexOf('/** The board in words'));
-  assert.match(next, /loadSnapshot\(ctx, cfg, \{ fresh: true \}\)/);
-  assert.doesNotMatch(next, /loadSnapshot\(ctx, cfg\)/);
+  assert.match(next, /loadSnapshot\(ctx, \w+, \{ fresh: true \}\)/);
+  assert.doesNotMatch(next, /loadSnapshot\(ctx, \w+\)/);
   assert.match(source, /setAfterWrite\(\(\) => forgetSnapshot\(ctx\.slug\)\)/);
 });
