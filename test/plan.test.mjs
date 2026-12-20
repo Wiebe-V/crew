@@ -579,6 +579,7 @@ test('with afterMergeEveryMinutes, due steps wait until that long after the last
   assert.deepEqual(p.actions.filter((a) => a.do === 'after-merge'), []);
   assert.match(p.notes.join(' '), /after-merge steps for aaaaaaa wait to cover later merges too: they last started 20 minutes ago, on bbbbbbb, and start at 2026-01-01 12:40 UTC/);
   assert.deepEqual(p.afterMergeWaits, { sha: HEAD, at: '2026-01-01T12:40:00.000Z' });
+  assert.match(plan(snap({ ...amBusy(), afterMerge: startedAgo(1) }), cfg({ afterMergeEveryMinutes: 60 })).notes.join(' '), /last started 1 minute ago/);
   // Nothing else wakes the engine when the wait is over.
   assert.equal(p.heartbeat, 'run');
 });
