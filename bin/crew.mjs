@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setOutgoingGuard, sh } from '../lib/sh.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeEveryProblem, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, fixMainKey, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, fixMainKey, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, questionWaitsFor, requiredChecksState, reviewHolder, startOrder, waitsForWork } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
@@ -1657,8 +1657,7 @@ const commands = {
     if (cfg.missing) problems.push('No .crew/config.json on the default branch. Run `crew init` (and merge its pull request if it opened one).');
     if (cfg.source.drift) problems.push(cfg.source.drift);
     if (!agents.out.includes('crew:start')) problems.push('AGENTS.md has no crew pointer on the default branch, so a new chat will not know it is the manager.');
-    if (!cfg.missing && mergeMethodProblem(cfg)) problems.push(mergeMethodProblem(cfg));
-    if (!cfg.missing && afterMergeEveryProblem(cfg)) problems.push(afterMergeEveryProblem(cfg));
+    if (!cfg.missing) problems.push(...configProblems(cfg));
     if (!cfg.missing && !cfg.checks.length && !cfg.requiredChecks.length) problems.push('No checks configured: reviewers have nothing fixed to run. Set "checks" in .crew/config.json.');
     const books = openPlaybooks(ctx);
     if (books.length > 1) problems.push(`More than one open playbook: ${books.map((n) => `#${n}`).join(', ')}. crew uses #${books[0]}, the oldest; move anything the others say into it and close them.`);
