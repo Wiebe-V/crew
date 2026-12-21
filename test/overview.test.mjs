@@ -188,6 +188,13 @@ test('the board shows a review reserved with no reviewer apart from one being re
   assert.equal(prReviewWord(pr(14, 5, { review: { state: 'SUCCESS', at: ago(1) } }), p), 'approved');
 });
 
+test('the board shows a pull request handed in again on its rejected commit as waiting for a reviewer', () => {
+  const rejected = { review: { state: 'FAILURE', at: ago(30) }, verdicts: [{ result: 'reject', sha: 'sha10', at: ago(30) }] };
+  const p = boardPlan({});
+  assert.equal(prReviewWord(pr(10, 1, rejected), p), 'sent back (round 1)');
+  assert.equal(prReviewWord(pr(10, 1, { ...rejected, handIns: [{ sha: 'sha10', at: ago(5) }] }), p), 'handed in again, waiting for a reviewer');
+});
+
 test('the board shows a job review reserved with no reviewer apart from one being reviewed', () => {
   const report = { result: 'done', at: ago(40) };
   const record = (run) => ({ reports: [report], verdicts: [], reviewRuns: [{ role: 'reviewer', report: report.at, ...run }], reviewCleared: [] });

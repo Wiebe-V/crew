@@ -52,6 +52,8 @@ If the reviewer asks for changes, you get a message that says so. Read the revie
 
 Add commits. Do not rebase or force-push: the reviewer's verdict is tied to commits.
 
+If every point asks for something that is not in a commit (usually the pull request description), do not make a commit just to get past the review: fix it and hand in on the same commit, with `--body-file <file>` for a new description. Every `crew submit` records that the work is handed in, and the planner then starts a new review of that same commit.
+
 ## Rules
 
 - **Your task and your branch only.** Do not edit other issues, other pull requests, the playbook, or repository settings. Do not merge anything, including your own pull request.

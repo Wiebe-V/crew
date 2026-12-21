@@ -241,6 +241,45 @@ test('too many review rounds are escalated to the owner', () => {
   assert.equal(p.actions[0].do, 'escalate');
 });
 
+// A reject that asked only for a new description: the worker fixes it and hands in on the same commit.
+const rejected = (over = {}) => pr(10, 1, { review: { state: 'FAILURE', at: ago(30) }, verdicts: [{ result: 'reject', sha: 'sha10', at: ago(30) }], ...over });
+
+test('a pull request handed in again on the rejected commit gets a new review of that commit', () => {
+  const p = plan(snap({ issues: [task(1, 'in-review')], prs: [rejected({ handIns: [{ sha: 'sha10', at: ago(5) }] })] }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'review', pr: 10, issue: 1, title: 'task 1', sha: 'sha10', round: 2 }]);
+});
+
+test('a reject on the head commit with no newer hand-in still plans a rework', () => {
+  const rework = { do: 'rework', pr: 10, issue: 1, title: 'task 1', reason: 'review', round: 1, thread: null };
+  for (const handIns of [[], [{ sha: 'sha10', at: ago(40) }], [{ sha: 'older', at: ago(5) }]]) {
+    const p = plan(snap({ issues: [task(1, 'in-review')], prs: [rejected({ handIns })] }), cfg());
+    assert.deepEqual(p.actions, [rework], JSON.stringify(handIns));
+  }
+});
+
+test('a hand-in on the rejected commit waits for green checks before its review, like any review', () => {
+  const p = plan(snap({ issues: [task(1, 'in-review')], prs: [rejected({ handIns: [{ sha: 'sha10', at: ago(5) }], checks: [{ name: 'test', state: 'pending' }] })] }), cfg({ requiredChecks: ['test'] }));
+  assert.deepEqual(p.actions, []);
+});
+
+test('rejects of reviews on the same commit keep counting towards maxReviewRounds', () => {
+  const reject = (at) => ({ result: 'reject', sha: 'sha10', at: ago(at) });
+  const on = (verdicts, handIns) => plan(snap({ issues: [task(1, 'in-review')], prs: [rejected({ verdicts, handIns })] }), cfg({ maxReviewRounds: 3 }));
+  // Rejected twice on the commit, handed in again after each: reviewed a third time.
+  assert.equal(on([reject(50), reject(30)], [{ sha: 'sha10', at: ago(40) }, { sha: 'sha10', at: ago(20) }]).actions[0].do, 'review');
+  // Rejected again after the second hand-in: sent back with round 2.
+  assert.deepEqual(on([reject(50), reject(30)], [{ sha: 'sha10', at: ago(40) }]).actions[0], { do: 'rework', pr: 10, issue: 1, title: 'task 1', reason: 'review', round: 2, thread: null });
+  // The third reject escalates, even with a hand-in after it.
+  const third = on([reject(50), reject(30), reject(10)], [{ sha: 'sha10', at: ago(40) }, { sha: 'sha10', at: ago(20) }, { sha: 'sha10', at: ago(5) }]);
+  assert.equal(third.actions[0].do, 'escalate');
+});
+
+test('a reject whose status call failed counts for a hand-in as any reject does', () => {
+  const lost = rejected({ review: { state: 'PENDING', at: ago(40) }, reviewRuns: [{ role: 'reviewer', ref: 'R1', sha: 'sha10', at: ago(40) }] });
+  assert.equal(plan(snap({ issues: [task(1, 'in-review')], prs: [lost] }), cfg()).actions[0].do, 'rework');
+  assert.equal(plan(snap({ issues: [task(1, 'in-review')], prs: [{ ...lost, handIns: [{ sha: 'sha10', at: ago(5) }] }] }), cfg()).actions[0].do, 'review');
+});
+
 test('a silent worker is checked, a silent reviewer too', () => {
   const issues = [task(1, 'in-progress'), task(2, 'in-review')];
   const prs = [pr(11, 2, { review: { state: 'PENDING', at: ago(200) }, reviewRuns: [{ role: 'reviewer', ref: 'R9', sha: 'sha11', at: ago(200) }] })];
@@ -443,6 +482,13 @@ test('a review reservation is free after the review time limit, or once `crew re
   assert.equal(reviewHolder({ sha: 'abc', runs: recent, status: { state: 'error', at: ago(2) } }, T, 60), null);
   // An error from before the reservation does not free it.
   assert.notEqual(reviewHolder({ sha: 'abc', runs: recent, status: { state: 'error', at: ago(9) } }, T, 60), null);
+  // A verdict on the commit after the run ends that review, so the commit, handed in again, can be reviewed anew.
+  const started = [{ role: 'reviewer', ref: 'R1', sha: 'abc', at: ago(20) }];
+  assert.notEqual(reviewHolder({ sha: 'abc', runs: started }, T, 60), null);
+  assert.equal(reviewHolder({ sha: 'abc', runs: started, verdicts: [{ result: 'reject', sha: 'abc', at: ago(10) }] }, T, 60), null);
+  // A verdict from before the run, or on another commit, does not.
+  assert.notEqual(reviewHolder({ sha: 'abc', runs: started, verdicts: [{ result: 'reject', sha: 'abc', at: ago(30) }] }, T, 60), null);
+  assert.notEqual(reviewHolder({ sha: 'abc', runs: started, verdicts: [{ result: 'reject', sha: 'old', at: ago(10) }] }, T, 60), null);
   // A reviewer that was recorded and has gone silent past the review time limit is checked.
   const p = plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { review: { state: 'PENDING', at: ago(61) }, reviewRuns: [{ role: 'reviewer', ref: 'R1', sha: 'sha10', at: ago(61) }] })] }), cfg());
   assert.deepEqual(p.actions.map((a) => [a.do, a.role, a.ref]), [['check', 'reviewer', 'R1']]);

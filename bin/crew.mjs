@@ -1062,7 +1062,8 @@ const commands = {
   /**
    * Without --ref, reserves the review of the pull request's head commit before its reviewer is started; with --ref,
    * records that reviewer. Refuses while a review of that commit is held: started within the review time limit, or
-   * reserved within `startTimeoutMinutes` with no reviewer recorded, and not cleared since with `crew review-clear`.
+   * reserved within `startTimeoutMinutes` with no reviewer recorded, and neither cleared since with `crew review-clear`
+   * nor ended by a verdict on that commit.
    */
   async 'review-start'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
@@ -1085,7 +1086,7 @@ const commands = {
     const fresh = ghJson(['pr', 'view', String(pr.number), ...ctx.R, '--json', 'headRefOid,comments']);
     const sha = fresh.headRefOid;
     const status = commitStatuses(ctx, sha).find((s) => s.context === REVIEW_CONTEXT);
-    const holder = reviewHolder({ sha, runs: readMarkers(fresh.comments, 'run'), status: status ? { state: status.state, at: status.created_at } : null }, Date.now(), cfg.reviewTimeoutMinutes, cfg.startTimeoutMinutes);
+    const holder = reviewHolder({ sha, runs: readMarkers(fresh.comments, 'run'), verdicts: readMarkers(fresh.comments, 'verdict'), status: status ? { state: status.state, at: status.created_at } : null }, Date.now(), cfg.reviewTimeoutMinutes, cfg.startTimeoutMinutes);
     const ref = typeof flags.ref === 'string' ? flags.ref : null;
     if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the review of #${pr.number} at ${sha.slice(0, 7)}`, holder);
     ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, { state: 'pending', context: REVIEW_CONTEXT, description: 'A crew reviewer is on it' });
@@ -1499,8 +1500,12 @@ const commands = {
       const edit = ['pr', 'edit', String(existing.number), ...ctx.R];
       if (title) edit.push('--title', title);
       if (title || body) gh(body ? [...edit, '--body-file', '-'] : edit, body ? { input: withClose(body) } : undefined);
+      // Handed in again, after the note: the marker says this commit is ready for review now. A reject asked only for
+      // a change that needs no commit (the description) can then be reviewed again on the same commit
+      // (`handedInAgain` in lib/plan.mjs).
       const note = readText(flags, 'comment-file', false);
-      if (note) comment(ctx, 'pr', existing.number, note);
+      const handedIn = marker('handed-in', { sha: git(['rev-parse', 'HEAD'], { cwd: ctx.root }), at: now() });
+      comment(ctx, 'pr', existing.number, note ? `${note.trimEnd()}\n\n${handedIn}` : `Handed in again. ${handedIn}`);
     } else {
       if (!title) throw new CrewError('A new pull request needs --title and --body-file.');
       url = gh(['pr', 'create', ...ctx.R, '--base', cfg.baseBranch, '--head', branch, '--title', title, '--body-file', '-'], { input: withClose(readText(flags)) }).trim();
