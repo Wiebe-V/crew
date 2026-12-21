@@ -61,7 +61,7 @@ Step 1 comes before the agent exists on purpose. If your turn dies between the t
 
 **When a reserving call fails and its retry is refused as held.** A reserving call (`crew claim <issue>`, `crew review-start`, `crew after-merge start`, `crew asked`) can fail for you after GitHub took it, a network timeout for instance. Running it again is then refused: "reserved ... by another turn", or for `crew claim` "already in progress". Treat that refusal as you would any other: skip the action, start no agent, and do not release, clear or mark it done to get it back. You cannot tell your own failed call from another turn that is starting the agent right now, and clearing that turn's reservation would put a second agent on the same work. Nothing is lost: a reservation that gets no agent recorded frees itself after `startTimeoutMinutes` (a question's after 30 minutes), and a later tick plans the action again.
 
-### `review` (a pull request has no verdict on its head commit)
+### `review` (a pull request has no verdict on its head commit, or was handed in again since that commit was sent back)
 
 1. `crew review-start <pr>` reserves the review. If it refuses, another turn has this review: skip it, do not retry. If it failed and its retry is refused, see "When a reserving call fails" under `start`.
 2. `crew brief reviewer <pr>`

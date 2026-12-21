@@ -138,3 +138,11 @@ test('a pull request covers only the open tasks GitHub links, and falls back on 
   const none = normalisePr(rawPr({ headRefName: 'other' }), prCfg, tasks);
   assert.deepEqual([none.issue, none.issues], [null, []]);
 });
+
+test('a hand-in on a pull request is read only from someone with write access', () => {
+  const handIn = (authorAssociation) => ({ body: 'Handed in again. <!-- crew:handed-in {"sha":"abc","at":"2026-01-01T11:00:00.000Z"} -->', createdAt: '2026-01-01T11:00:00.000Z', authorAssociation });
+  const stranger = normalisePr(rawPr({ comments: [handIn('NONE'), handIn('CONTRIBUTOR')] }), prCfg, new Set([12]));
+  assert.deepEqual(stranger.handIns, []);
+  const owner = normalisePr(rawPr({ comments: [handIn('OWNER')] }), prCfg, new Set([12]));
+  assert.deepEqual(owner.handIns, [{ sha: 'abc', at: '2026-01-01T11:00:00.000Z' }]);
+});
