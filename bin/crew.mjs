@@ -6,9 +6,9 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { join } from 'node:path';
 import { CrewError, GH_TIME_LIMIT_MS, gh, ghApi, ghJson, git, setAfterWrite, setOutgoingGuard, setTiming, sh } from '../lib/sh.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, readRounds, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
-import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, questionWaitsFor, requiredChecksState, reviewHolder, roundBasis, roundState, startOrder, waitsForWork } from '../lib/plan.mjs';
+import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, requiredChecksState, reviewHolder, roundBasis, roundState, waitsForWork } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
@@ -17,7 +17,7 @@ import { giveVerdict, mergeIfApproved } from '../lib/verdict.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, forgetSnapshot, listStates, machineDefaults, machineLoad, machinePlaybookPath, machineProject, setMachineProject, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
-import { jobReviewWord, overviewText, prReviewWord, projectRow, roundLines, unreadableRow } from '../lib/overview.mjs';
+import { boardView, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { DIRTY, branchWorkQuery, decide, leftoversFolder, parseWorktrees, readBranchWork, removeTree, samePath, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
@@ -390,100 +390,9 @@ const commands = {
       title: i.title,
       notes: i.comments.filter(trusted).filter((c) => c.body.includes('crew:flag')).map((c) => stripMarkers(c.body).replace(/^\*\*Needs a look:\*\*\s*/, '')),
     }));
-    const tasks = snap.issues.filter((i) => i.kind === 'task');
-    const by = (state) => tasks.filter((t) => t.state === state);
-    // A pull request covers every open task it closes; the first that does is the one shown.
-    const prOf = (t) => snap.prs.find((x) => (x.issues ?? [x.issue]).includes(t.number));
-    // A task an open pull request covers counts as in review, even one still labelled ready.
-    const reviewing = (t) => t.state === 'in-review' || (['ready', 'draft'].includes(t.state) && prOf(t) && !prOf(t).fork);
-    // A question that waits for work (`crew ask --after`) is not on the owner yet: it is shown with the work it names.
-    const questions = snap.issues.filter((i) => i.labels.includes('needs-owner'));
-    const forWork = questions.filter((q) => waitsForWork(q, snap));
-    const startNow = new Set(p.actions.filter((a) => a.do === 'start').flatMap((a) => [a.issue, ...(a.also ?? [])]));
-    const ready = by('ready')
-      .filter((t) => !reviewing(t))
-      .map((t) => {
-        const unmet = t.deps.filter((d) => snap.deps[d]?.state !== 'CLOSED');
-        return { number: t.number, title: t.title, priority: t.priority, waitsFor: unmet };
-      })
-      // What can start comes first, in the order the engine will take it: priority, then the board's order.
-      .sort((a, b) => Math.sign(a.waitsFor.length) - Math.sign(b.waitsFor.length) || startOrder(snap.order)(a, b));
-    const board = {
-      repo: ctx.slug,
-      public: ctx.public,
-      at: snap.now,
-      // A task reserved for a worker that was never started holds a slot, but nobody works on it: shown apart.
-      working: by('in-progress').filter((t) => !p.reserved.includes(t.number)).map((t) => ({ number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null })),
-      reserved: by('in-progress').filter((t) => p.reserved.includes(t.number)).map((t) => ({ number: t.number, title: t.title })),
-      inReview: tasks.filter(reviewing).map((t) => (t.job ? { number: t.number, title: t.title, job: true, pullRequest: null, review: jobReviewWord(t.number, snap.jobs?.[t.number], p) } : { number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null, review: prReviewWord(prOf(t), p) })),
-      ready,
-      blocked: by('blocked').map((t) => ({ number: t.number, title: t.title })),
-      drafts: by('draft').filter((t) => !reviewing(t)).map((t) => ({ number: t.number, title: t.title })),
-      needsALook: flagged,
-      waitingOnOwner: questions.filter((q) => !forWork.includes(q)).map((q) => ({ number: q.number, title: q.title, shown: q.labels.includes('asked') })),
-      waitingForWork: forWork.map((q) => ({ number: q.number, title: q.title, waitsFor: questionWaitsFor(q, snap.deps) })),
-      doneLast24h: done,
-      answeredLast24h: answered,
-      capacity: p.running,
-      limits: p.limits,
-      paused: p.paused,
-      // Where the settings in force come from: the base branch at a commit, or this folder's copy when it has none.
-      settings: { from: cfg.source.from, branch: cfg.source.branch, commit: cfg.source.sha, readAt: cfg.source.at },
-      // The branch is broken (`{ sha, note }`), and only priority tasks start. null while it is not.
-      stopped: p.stopped,
-      // After-merge steps that are due and wait to cover later merges too (`{ sha, at }`). null when none wait.
-      afterMergeWaits: p.afterMergeWaits,
-      // Manager rounds: one running (`{ at, thread, reserved }`), one due and waiting for its interval, the last one's line.
-      managerRound: p.managerRound,
-      engine: engineState(ctx),
-      protected: isProtected(ctx),
-      notes: p.notes,
-    };
+    const { board, text } = boardView({ ctx, cfg, snap, p, done, answered, flagged, engine: engineState(ctx), isProtected: isProtected(ctx) });
     if (flags.json) return print(board);
-
-    const line = (i, extra = '') => `  #${i.number} ${i.title}${extra}`;
-    const block = (title, rows, count = rows.length) => (rows.length ? [`${title} (${count})`, ...rows, ''] : []);
-    const shownReady = ready.slice(0, 15);
-    const utc = (iso) => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
-    // What holds this project back on this machine today, beyond what its config says.
-    const limitWords = { maxWorkers: 'workers', maxReviewers: 'reviewers', maxAgents: 'agents in total', maxStartsPerDay: 'tasks started per 24 hours' };
-    const holds = [
-      ...(p.stopped
-        ? [`LINE STOPPED: the after-merge steps found ${cfg.baseBranch} broken at ${p.stopped.sha.slice(0, 7)}${p.stopped.note ? `: ${p.stopped.note}` : ''}. Only priority tasks start, so the fix comes first; reviews and merges go on. It starts again by itself once a later commit passes its after-merge steps.`]
-        : []),
-      ...(p.afterMergeWaits
-        ? [`After-merge steps for ${p.afterMergeWaits.sha.slice(0, 7)} are due and wait to cover later merges too: they start at ${utc(p.afterMergeWaits.at)}, or sooner once nothing is being worked on, reviewed or waiting to merge (afterMergeEveryMinutes is ${cfg.afterMergeEveryMinutes}).`]
-        : []),
-      ...(p.paused ? [`PAUSED on this machine since ${utc(p.paused.at ?? snap.now)}${p.paused.reason ? `: ${p.paused.reason}` : ''}. No agent is started; approved work still merges. \`crew resume\` lifts it.`] : []),
-      ...(p.limits.tightenedHere.length
-        ? [`Limits set on this machine: ${p.limits.tightenedHere.map((k) => `${limitWords[k]}: ${p.limits.inForce[k]} (the project's own: ${cfg[k] ?? 'none'})`).join(', ')}. \`crew limit --clear\` removes them.`]
-        : []),
-      ...(p.limits.atDailyCap ? [`At its daily cap: ${p.running.startsLast24h} task(s) started in the last 24 hours. The next may start at ${utc(p.limits.nextStartAt)}.`] : []),
-    ];
-    const text = [
-      `${ctx.slug}${ctx.public ? ' (PUBLIC: anyone can read what is written here)' : ''} · ${snap.now.slice(0, 16).replace('T', ' ')} UTC`,
-      '',
-      ...(holds.length ? [...holds, ''] : []),
-      ...(roundLines(p.managerRound, snap.now).length ? [...roundLines(p.managerRound, snap.now), ''] : []),
-      ...block(`Working ${p.running.workers}/${p.running.maxWorkers}`, board.working.map((t) => line(t, t.pullRequest ? ` · reworking PR #${t.pullRequest}` : ''))),
-      ...block('Reserved, no worker yet', board.reserved.map((t) => line(t, ' · released if none starts'))),
-      ...block('In review', board.inReview.map((t) => line(t, t.job ? ` · job report ${t.review}` : ` · PR #${t.pullRequest ?? '?'} ${t.review}`))),
-      ...block('Needs a look', flagged.flatMap((f) => [line(f), ...f.notes.map((n) => `      ${n}`)]), flagged.length),
-      ...block('Waiting on the owner', board.waitingOnOwner.map((q) => line(q, q.shown ? '' : ' · not shown yet'))),
-      ...block('Questions waiting for work', board.waitingForWork.map((q) => line(q, ` · put to the owner when ${q.waitsFor.map(refText).join(', ')} ${q.waitsFor.length === 1 ? 'is' : 'are'} done`))),
-      ...block('Blocked', board.blocked.map((t) => line(t))),
-      ...block('Ready', [
-        ...shownReady.map((t) => line(t, `${t.priority ? ' · priority' : ''}${t.waitsFor.length ? ` · waits for ${t.waitsFor.map(refText).join(', ')}` : startNow.has(t.number) ? ' · starts on the next tick' : ''}`)),
-        ...(ready.length > shownReady.length ? [`  … and ${ready.length - shownReady.length} more`] : []),
-      ], ready.length),
-      ...block('Drafts, not ready yet', board.drafts.map((t) => line(t))),
-      ...block('Done in the last 24 hours', done.map((t) => line(t))),
-      ...block('Answered in the last 24 hours', answered.map((t) => line(t))),
-      ...(p.notes.length ? ['Notes', ...p.notes.map((n) => `  ${n}`), ''] : []),
-      board.engine.thread ? `Engine thread: ${board.engine.thread}` : 'No engine is registered on this machine: see roles/setup.md.',
-      board.protected ? '' : `Merges are not gated yet: run \`crew protect\`.`,
-    ];
-    print(text.join('\n').trimEnd());
+    print(text);
   },
 
   /**
