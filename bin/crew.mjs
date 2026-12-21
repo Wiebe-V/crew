@@ -6,17 +6,18 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { join } from 'node:path';
 import { CrewError, gh, ghApi, ghJson, git, setAfterWrite, setOutgoingGuard, setTiming, sh } from '../lib/sh.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, fixMainKey, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, readRounds, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
-import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, questionWaitsFor, requiredChecksState, reviewHolder, startOrder, waitsForWork } from '../lib/plan.mjs';
+import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, questionWaitsFor, requiredChecksState, reviewHolder, roundBasis, roundState, startOrder, waitsForWork } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
-import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
+import { giveVerdict, mergeIfApproved } from '../lib/verdict.mjs';
+import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, forgetSnapshot, listStates, machineDefaults, machineLoad, machinePlaybookPath, machineProject, setMachineProject, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
-import { jobReviewWord, overviewText, prReviewWord, projectRow, unreadableRow } from '../lib/overview.mjs';
+import { jobReviewWord, overviewText, prReviewWord, projectRow, roundLines, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { DIRTY, branchWorkQuery, decide, leftoversFolder, parseWorktrees, readBranchWork, removeTree, samePath, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
@@ -311,6 +312,32 @@ function openJob(ctx, n) {
 /** The issue number given with `--job <issue>`, or null without the flag. */
 const jobFlag = (flags) => (flags.job === undefined ? null : number(flags.job === true ? '' : flags.job, 'the job\'s issue number after --job'));
 
+/**
+ * The open issues that keep the record of manager rounds (lib/plan.mjs), oldest first, with their comments. Two
+ * engines may each have made one; the planner reads them all, and new markers go on the oldest.
+ */
+function roundIssues(ctx) {
+  // By GraphQL, not `gh issue list --label`, which goes through GitHub's search and can miss an issue made seconds ago:
+  // the call that records a round's thread comes right after the one that made the issue. The newest comments, as the
+  // planner reads them (lib/snapshot.mjs).
+  const [owner, name] = ctx.slug.split('/');
+  const query = `query RoundIssues($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issues(states: OPEN, first: 20, labels: ${JSON.stringify([ROUNDS_LABEL])}) { nodes { number comments(last: 100) { nodes { body createdAt authorAssociation } } } } } }`;
+  const data = ghJson(['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`]);
+  const nodes = data?.data?.repository?.issues?.nodes;
+  if (!nodes) throw new CrewError(`GitHub did not return the issues of ${ctx.slug}.`);
+  return nodes.map((i) => ({ number: i.number, comments: i.comments?.nodes ?? [] })).sort((a, b) => a.number - b.number);
+}
+
+/** Where manager rounds stand now, read from their issues. */
+const roundsNow = (ctx, cfg, issues) => roundState(readRounds(issues.flatMap((i) => i.comments ?? [])), Date.now(), cfg.managerRoundTimeoutMinutes, cfg.startTimeoutMinutes);
+
+/** Makes the issue that keeps the record of manager rounds, and its label. Returns its number. */
+function createRoundIssue(ctx) {
+  gh(['label', 'create', ROUNDS_LABEL, ...ctx.R, '--color', ROUNDS_COLOR, '--description', ROUNDS_DESCRIPTION, '--force']);
+  const url = gh(['issue', 'create', ...ctx.R, '--title', ROUNDS_TITLE, '--label', ROUNDS_LABEL, '--body-file', '-'], { input: ROUNDS_BODY }).trim();
+  return Number(url.split('/').pop());
+}
+
 const commands = {
   // ---- reading the board -------------------------------------------------------------------------------------
 
@@ -406,6 +433,8 @@ const commands = {
       stopped: p.stopped,
       // After-merge steps that are due and wait to cover later merges too (`{ sha, at }`). null when none wait.
       afterMergeWaits: p.afterMergeWaits,
+      // Manager rounds: one running (`{ at, thread, reserved }`), one due and waiting for its interval, the last one's line.
+      managerRound: p.managerRound,
       engine: engineState(ctx),
       protected: isProtected(ctx),
       notes: p.notes,
@@ -435,6 +464,7 @@ const commands = {
       `${ctx.slug}${ctx.public ? ' (PUBLIC: anyone can read what is written here)' : ''} · ${snap.now.slice(0, 16).replace('T', ' ')} UTC`,
       '',
       ...(holds.length ? [...holds, ''] : []),
+      ...(roundLines(p.managerRound, snap.now).length ? [...roundLines(p.managerRound, snap.now), ''] : []),
       ...block(`Working ${p.running.workers}/${p.running.maxWorkers}`, board.working.map((t) => line(t, t.pullRequest ? ` · reworking PR #${t.pullRequest}` : ''))),
       ...block('Reserved, no worker yet', board.reserved.map((t) => line(t, ' · released if none starts'))),
       ...block('In review', board.inReview.map((t) => line(t, t.job ? ` · job report ${t.review}` : ` · PR #${t.pullRequest ?? '?'} ${t.review}`))),
@@ -537,8 +567,8 @@ const commands = {
     const role = pos[0];
     // A brief about one task or one pull request reads only those, the playbook and the counters; the inbox and the
     // after-merge steps read the board.
-    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|checks] | rework --job <issue> | inbox | after-merge [--sha S]';
-    if (!['worker', 'reviewer', 'rework', 'inbox', 'after-merge'].includes(role)) throw new CrewError(usage);
+    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|checks] | rework --job <issue> | inbox | after-merge [--sha S] | round';
+    if (!['worker', 'reviewer', 'rework', 'inbox', 'after-merge', 'round'].includes(role)) throw new CrewError(usage);
     const jobN = jobFlag(flags);
     const onJob = jobN != null && (role === 'reviewer' || role === 'rework');
     const n = ['worker', 'reviewer', 'rework'].includes(role) && !onJob ? number(pos[1], 'an issue or pull request number') : null;
@@ -555,6 +585,7 @@ const commands = {
       const sha = afterMergeCommit(ctx, cfg, flags);
       return print(afterMergeBrief(ctx, cfg, snap, sha, steps, sinceLastRun(afterMergeHistory(ctx, cfg.baseBranch), sha)));
     }
+    if (role === 'round') return print(roundBrief(ctx, snap));
     if (role === 'inbox') {
       // A question that waits for work is not the owner's yet; the tick after that work closes asks it.
       const open = snap.issues.filter((i) => i.labels.includes('needs-owner') && !waitsForWork(i, snap));
@@ -1089,15 +1120,17 @@ const commands = {
     const prN = number(pos[0], 'a pull request number');
     const snap = await fetchAround(ctx, cfg, { pr: prN });
     const { pr, task, others } = findPr(snap, prN);
-    const refuse = (why) => print({ merged: false, pr: pr.number, why });
-    if (pr.isDraft) return refuse('It is a draft.');
-    if (pr.review?.state !== 'SUCCESS') return refuse(`The head commit ${pr.sha.slice(0, 7)} has no passing ${REVIEW_CONTEXT} verdict.`);
-    const checks = requiredChecksState(pr, cfg.requiredChecks);
-    if (checks.state !== 'green') return refuse(`Required checks are ${checks.state}${checks.failed.length ? `: ${checks.failed.join(', ')}` : ''}.`);
-    if (pr.mergeable !== 'MERGEABLE') return refuse(`GitHub says it is ${String(pr.mergeable).toLowerCase()}.`);
-    if (cfg.titlePattern && !new RegExp(cfg.titlePattern).test(pr.title)) return refuse(`Its title does not match ${cfg.titlePattern}.`);
+    // The checks, in lib/verdict.mjs: an approving verdict whose status call failed counts, and its status is set from
+    // the reviewer's marker before the merge, since the ruleset requires it.
+    const gate = mergeIfApproved({
+      pr,
+      checks: requiredChecksState(pr, cfg.requiredChecks),
+      titlePattern: cfg.titlePattern,
+      setStatus: (status) => ghApi('POST', `repos/${ctx.slug}/statuses/${pr.sha}`, status),
+      merge: () => gh(mergeArgs(cfg, pr.number, ctx.R, pr.sha)),
+    });
+    if (!gate.merged) return print({ merged: false, pr: pr.number, why: gate.why });
 
-    gh(mergeArgs(cfg, pr.number, ctx.R, pr.sha));
     // Every task it covers is done. GitHub closes those it linked; the rest are closed here.
     for (const t of [task, ...others]) {
       if (viewIssue(ctx, t.number).state === 'OPEN') gh(['issue', 'close', String(t.number), ...ctx.R, '--reason', 'completed']);
@@ -1115,7 +1148,7 @@ const commands = {
       readHead: () => headOf(ctx, cfg),
       queue: (sha) => setAfterMerge(ctx, sha, 'pending', AFTER_MERGE_QUEUED),
     });
-    print({ merged: true, pr: pr.number, issue: task.number, ...(others.length ? { also: others.map((t) => t.number) } : {}), commit, afterMerge, ...(queuedOn && queuedOn !== commit ? { afterMergeOn: queuedOn } : {}) });
+    print({ merged: true, pr: pr.number, issue: task.number, ...(others.length ? { also: others.map((t) => t.number) } : {}), ...(gate.statusSet ? { reviewStatus: 'set from the reviewer\'s verdict, whose status call had failed' } : {}), commit, afterMerge, ...(queuedOn && queuedOn !== commit ? { afterMergeOn: queuedOn } : {}) });
   },
 
   /**
@@ -1165,6 +1198,47 @@ const commands = {
       setAfterMerge(ctx, sha, state, description);
       if (readProjectState(ctx.slug).afterMerge?.sha === sha) writeState(ctx.slug, { afterMerge: null });
       return print({ afterMerge: result, commit: sha, description });
+    }
+    throw new CrewError(usage);
+  },
+
+  /**
+   * Manager rounds (lib/plan.mjs): an agent with the manager's role, started when workers stand idle while drafts or
+   * blocked tasks wait. Recorded as markers on an issue of their own, so a second engine or machine starts no second.
+   *   start                         reserve a round (refused while one runs or is reserved)
+   *   start --thread <id>           record the round's thread, completing the reservation made a moment ago
+   *   done --note "<one line>"      the round reports what it did; it stops counting as an agent
+   */
+  async round({ pos, flags }) {
+    const { ctx, cfg } = load(flags);
+    const usage = 'Usage: crew round start [--thread <id>] | done --note "<one line of what the round did>"';
+    const sub = pos[0];
+    if (sub === 'start') {
+      if (cfg.managerRounds === false) throw new CrewError('Manager rounds are off for this project ("managerRounds": false in .crew/config.json).');
+      const ref = typeof flags.ref === 'string' ? flags.ref : null;
+      const thread = typeof flags.thread === 'string' ? flags.thread : null;
+      const completing = Boolean(ref || thread);
+      const issues = roundIssues(ctx);
+      const { holder } = roundsNow(ctx, cfg, issues);
+      if (!mayReserve(holder, completing)) refuseHeld('the manager round', holder);
+      if (completing && !holder) throw new CrewError('No manager round is reserved, so there is no thread to record. A reservation frees itself after startTimeoutMinutes; a later tick plans the round again.');
+      const n = issues[0]?.number ?? createRoundIssue(ctx);
+      const at = now();
+      if (completing) comment(ctx, 'issue', n, `Manager round started. ${marker('round', { begun: holder.at, ref, thread, at })}`);
+      else comment(ctx, 'issue', n, `Manager round reserved: its thread is being opened. ${marker('round', { reserved: true, at })}`);
+      return print({ round: completing ? 'started' : 'reserved', issue: n, at, ...(completing ? { thread, ref } : {}) });
+    }
+    if (sub === 'done') {
+      const note = typeof flags.note === 'string' ? flags.note.replace(/\s+/g, ' ').trim() : '';
+      if (!note) throw new CrewError('Say in one line what the round did: --note "..."');
+      const issues = roundIssues(ctx);
+      if (!issues.length || !readRounds(issues.flatMap((i) => i.comments ?? [])).runs.length) throw new CrewError('No manager round was started on this project, so there is none to end.');
+      // What the board holds now, read anew: the next round is planned only once something in it changed.
+      const basis = roundBasis(await loadSnapshot(ctx, cfg, { fresh: true }));
+      const at = now();
+      // The note is the agent's own words: made unable to carry a marker of its own.
+      comment(ctx, 'issue', issues[0].number, `${ROUND_DONE_HEADING} ${inertMarkers(note)}\n\n${marker('round-done', { at, basis })}`);
+      return print({ round: 'done', issue: issues[0].number, at, note });
     }
     throw new CrewError(usage);
   },
@@ -1491,14 +1565,17 @@ const commands = {
     }
     const body = readText(flags).trim();
     const result = flags.approve ? 'approve' : 'reject';
-    const heading = flags.approve ? '## Review: approved' : '## Review: changes needed';
-    comment(ctx, 'pr', pr.number, `${heading}\n\nCommit ${pr.sha.slice(0, 7)}.\n\n${body}\n\n${marker('verdict', { result, sha: pr.sha, at: now() })}`);
-    ghApi('POST', `repos/${ctx.slug}/statuses/${pr.sha}`, {
-      state: flags.approve ? 'success' : 'failure',
-      context: REVIEW_CONTEXT,
-      description: flags.approve ? 'Approved by a crew reviewer' : 'A crew reviewer asked for changes',
+    // The comment and the status are two calls; lib/verdict.mjs tries the status again, and a second run of this
+    // command after a failed one adds no second comment.
+    const { commented } = giveVerdict({
+      pr,
+      result,
+      body,
+      at: now(),
+      comment: (text) => comment(ctx, 'pr', pr.number, text),
+      setStatus: (status) => ghApi('POST', `repos/${ctx.slug}/statuses/${pr.sha}`, status),
     });
-    print({ verdict: result, pr: pr.number, sha: pr.sha });
+    print({ verdict: result, pr: pr.number, sha: pr.sha, ...(commented ? {} : { comment: 'already there from an earlier run; only the status was set' }) });
   },
 
   // ---- housekeeping ----------------------------------------------------------------------------------------------
@@ -1750,7 +1827,7 @@ Manager
   steer <issue> --body-file F | --text "..."   new directions for the worker on a task
 
 Engine
-  brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S]
+  brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S] | round
   brief reviewer --job <issue> | rework --job <issue>
   claim <issue> [--also 13,14] [--ref R --thread T] [--rework --reason R]
   release <issue> --reason "..." [--block] [--no-worker] [--also 13,14]
@@ -1761,6 +1838,7 @@ Engine
   chore <key>                                 file a recurring chore from .crew/chores.json as a ready task
   fix-main --sha S                            file the priority task that fixes a branch broken at S
   after-merge start [--sha S] [--ref R --thread T]   reserve the after-merge steps of S (default: the head); record their agent
+  round start [--thread T]                    reserve a manager round (refused if one runs); record its thread
   flag <issue|playbook> --note "..."          leave a note for the manager      unflag <issue...>
   asked <question...> [--thread T]            reserve questions to show the owner (refused if held); record the thread
   stopped <issue> [--also 13,14]              the agents of a cancelled task are stopped: put it back, close its pull request
@@ -1772,6 +1850,9 @@ Worker and reviewer
   verdict <pr> --sha S --approve|--reject --body-file F
   report <job> --result done|failed --body-file F        hand a job in
   verdict --job <issue> --approve|--reject --body-file F
+
+Manager round
+  round done --note "<one line>"         the round reports what it did; it stops counting as an agent
 
 After-merge agent
   after-merge done --sha S --result ok|broken|blocked [--note "..."]

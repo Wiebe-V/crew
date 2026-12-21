@@ -23,6 +23,8 @@ Write your findings to a file, then:
 - `crew verdict <pr> --sha <commit you reviewed> --approve --body-file <file>`
 - `crew verdict <pr> --sha <commit you reviewed> --reject --body-file <file>`
 
+If it ends with "The verdict is not complete", your comment is on the pull request but the review status could not be set. Run the same command again, with the same file: it adds no second comment and sets the status.
+
 **Approve** only when every acceptance criterion is verified, the checks pass, and nothing in step 7 stands. Your comment lists each criterion with how you verified it, and the checks you ran with their results.
 
 **Reject** when any of that fails. Your comment is the worker's whole instruction for the next round, so make it one it can act on without asking:

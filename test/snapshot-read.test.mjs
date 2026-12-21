@@ -32,9 +32,18 @@ const brief = (extra = '') => `${extra}\n\n## Goal\n\nSomething small.\n\n## Acc
 const issue = (number, labels, body = brief(), comments = []) => ({ number, title: `Issue ${number}`, url: `https://example.test/${number}`, createdAt: at(1000 - number), updatedAt: at(60), labels, body, comments });
 
 /** A made-up board with something for every rule that reads a body or a comment. */
-function board({ broken = false, chores = false, manyDrafts = 0, manyReady = 0 } = {}) {
+function board({ broken = false, chores = false, manyDrafts = 0, manyReady = 0, rounds = false } = {}) {
   return {
     issues: [
+      ...(rounds
+        ? [
+            issue(50, ['manager-rounds'], 'The record.', [
+              said(`Manager round reserved. ${marker('round', { reserved: true, at: at(40) })}`, 40),
+              said(`Manager round started. ${marker('round', { begun: at(40), thread: 'thread-r', at: at(39) })}`, 39),
+            ]),
+            issue(51, ['task', 'attention'], brief(), [said(`**Needs a look:** odd. ${marker('flag', { at: at(20) })}`, 20)]),
+          ]
+        : []),
       ...Array.from({ length: manyDrafts }, (_, k) => issue(1000 + k, ['task'])),
       ...Array.from({ length: manyReady }, (_, k) => issue(2000 + k, ['task', 'ready'], brief('Depends on: #11'))),
       issue(1, ['playbook'], '## After a merge\n\nRun the tests on the merged commit.\n'),
@@ -109,7 +118,7 @@ function fakeGitHub(b, { delay = 5, failFirst = () => false } = {}) {
       state: 'OPEN',
       labels: { nodes: i.labels.map((name) => ({ name })) },
       ...(/\bbody\b/.test(withoutComments(fields)) ? { body: i.body } : {}),
-      ...(/comments\(first/.test(fields) ? { comments: { nodes: i.comments } } : /comments \{ totalCount/.test(fields) ? { comments: { totalCount: i.comments.length } } : {}),
+      ...(/comments\((first|last)/.test(fields) ? { comments: { nodes: i.comments } } : /comments \{ totalCount/.test(fields) ? { comments: { totalCount: i.comments.length } } : {}),
     });
     if (['Board', 'BoardMore', 'PlaybookAndCounters'].includes(op)) {
       // Each list the query names, with the fields it asks for (up to the brace that closes its `nodes {`).
@@ -261,6 +270,16 @@ test('a brief about one pull request reads it, the tasks it closes, the playbook
   assert.deepEqual(snap.issues.map((i) => i.number).sort((a, b) => a - b), [15, 21]);
   assert.deepEqual([snap.prs[0].issue, snap.prs[0].issues], [15, [15, 21]]);
   assert.equal(snap.playbook.number, 1);
+});
+
+test('the record of manager rounds and the notes for the manager are read with the board, and plan the same either way', async () => {
+  const snap = await fetchSnapshot(ctx, cfg, io(fakeGitHub(board({ rounds: true }))));
+  assert.deepEqual(snap.rounds.runs.map((r) => Boolean(r.reserved)), [true, false]);
+  assert.deepEqual(snap.notes, [{ number: 51, at: at(20) }]);
+  const p = planOf(snap);
+  assert.equal(p.managerRound.running.thread, 'thread-r');
+  const all = await fetchSnapshot(ctx, cfg, { ...io(fakeGitHub(board({ rounds: true }))), full: true });
+  assert.deepEqual(p, planOf(all));
 });
 
 // ---- not reading twice -------------------------------------------------------------------------------------------

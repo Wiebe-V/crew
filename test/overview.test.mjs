@@ -56,7 +56,7 @@ test('a project shows its limits in force, what runs by kind, its last tick and 
     issues: [task(1, 'in-progress'), task(2, 'ready'), task(3, 'ready'), task(4, 'blocked'), task(5, 'in-review')],
     runs: { 1: [{ role: 'worker', at: ago(5) }] },
   });
-  assert.deepEqual(r.running, { workers: 1, reviewers: 0, afterMerge: 0, agents: 1 });
+  assert.deepEqual(r.running, { workers: 1, reviewers: 0, afterMerge: 0, managerRound: 0, agents: 1 });
   assert.deepEqual(r.tasks, { ready: 2, readyWaiting: 0, blocked: 1, inReview: 1 });
   const out = text([r]);
   assert.match(out, /\n\nsomeone\/app\n {2}Limits: workers 3, reviewers 2, agents in total none, tasks started per 24 hours none\n/);
@@ -65,6 +65,19 @@ test('a project shows its limits in force, what runs by kind, its last tick and 
   assert.match(out, / {2}Tasks: 2 ready, 1 blocked, 1 in review\n/);
   assert.match(out, / {2}Nothing waits on the owner\./);
   assert.doesNotMatch(out, /PAUSED|set on this machine|Needs a look/);
+});
+
+test('a project shows a running manager round, and the last one\'s line', () => {
+  const runs = [{ reserved: true, at: ago(300) }, { begun: ago(300), thread: 't1', at: ago(299) }, { reserved: true, at: ago(15) }, { begun: ago(15), thread: 't2', at: ago(14) }];
+  const done = [{ at: ago(240), note: 'made #12 ready', basis: null }];
+  const deps = {};
+  const snap = { repo: 'someone/app', now: NOW, issues: [task(1, 'blocked')], prs: [], deps, runs: {}, releases: {}, playbook: null, afterMerge: null, rounds: { runs, done }, machine: { limits: null, paused: null, starts: [], maxAgents: null, others: [] } };
+  const r = projectRow({ record: { repo: 'someone/app', running: { agents: 1, at: ago(10) } }, cfg: cfg(), snap, p: plan(snap, cfg()), needsALook: 0 });
+  assert.equal(r.running.managerRound, 1);
+  const out = text([r]);
+  assert.match(out, / {2}Running: workers 0\/3, reviewers 0\/2, after-merge 0, manager round 1; 1 agents in total\n/);
+  assert.match(out, / {2}Manager round running, started 15 minutes ago/);
+  assert.match(out, / {2}Last manager round ended 4 hours ago: made #12 ready\n/);
 });
 
 test('a ready task that waits for an open issue is counted as waiting', () => {

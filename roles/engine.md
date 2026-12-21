@@ -28,7 +28,7 @@ An action that carries `also` is for several tasks that one worker does in one p
 
 An action that carries `job: true` is for a **job**: a task that ends in a report on its issue instead of a pull request. It has `issue` and no `pr`. Where the steps below name a pull request, a job's step says what to run instead.
 
-`models.worker` and `models.reviewer` are either null or `{ provider, model, effort }`. When set, pass `target: { providerInstanceId: provider, model: model, options: { effort: effort } }` to `delegate_task`. When null, leave `target` out and the agent inherits your settings.
+`models.worker` and `models.reviewer` are either null or `{ provider, model, effort }`. When set, pass `target: { providerInstanceId: provider, model: model, options: { effort: effort } }` to `delegate_task`. When null, leave `target` out and the agent inherits your settings. `models.manager` is for a manager round, see `round`.
 
 ### `stop` (the manager cancelled a task; `refs` are the agents working on it now)
 
@@ -86,6 +86,8 @@ For a job, step 1 is `crew brief rework --job <issue>`; the rest is the same.
 
 `crew merge <pr>`. It checks the verdict and the commit again itself. If it answers `merged: false`, leave it; the next tick decides.
 
+A merge may be planned while the `crew/review` status still says pending: the reviewer's verdict comment is on the head commit, and the call that sets the status failed. The verdict counts; `crew merge` sets the status from the reviewer's own comment before it merges. Never set it yourself.
+
 ### `close` (a reviewer approved a job's report that says it is done)
 
 `crew close <issue>`. It checks the report and the verdict again itself. If it answers `closed: false`, leave it; the next tick decides.
@@ -142,6 +144,20 @@ These are questions nobody has put to the owner yet (a worker's, your own, or on
 5. `crew asked <question numbers...> --thread <new thread id>`
 
 If step 3 fails, run `crew asked --clear <question numbers...>`, so the next tick asks them.
+
+### `round` (workers stand idle while drafts or blocked tasks wait)
+
+Only a manager turns a draft into a ready task or unblocks a blocked one, and the owner may not open a chat for days. So when a worker slot would stay empty this tick and drafts or blocked tasks wait, `crew next` plans one manager round: an agent with the manager's role that moves what it can and asks the owner the rest. It counts as one agent until it reports done or its time limit passes. You start it as you start the questions thread:
+
+1. `crew round start` reserves the round. If it refuses, another turn or another machine has one: skip this action, do not retry. If it failed and its retry is refused, see "When a reserving call fails" under `start`.
+2. `crew brief round` and keep the text it prints.
+3. `t3_thread_launch({ title: "Manager round · <repo name>", message: <that text>, modelSelection })`. A round's thread is its own, not a task under you: the owner may answer its questions there. For `modelSelection` take `models.manager`, else `models.worker`: when it is `{ provider, model, effort }`, pass `{ instanceId: provider, model: model, options: { effort: effort } }`; when both are null, leave it out.
+4. `t3_thread_group({ action: "ungroup", threadId: <new thread id> })`, so it stands on its own in the sidebar. If the call fails, go on.
+5. `crew round start --thread <new thread id>`. If it fails, run it again: until it is done, the round counts as reserved and frees itself after `startTimeoutMinutes`.
+
+If step 2 or 3 fails, start nothing else for it and do not try to clear the reservation: it frees itself after `startTimeoutMinutes`, and a later tick plans the round again. Run `crew flag playbook --note "Could not start a manager round: <error>"`, so a person hears of it if it keeps failing.
+
+You never do a round's work yourself, and you do not wait for it: it wakes you when it made tasks ready, and reports done on its own with `crew round done`. A round that goes silent stops counting after `managerRoundTimeoutMinutes`; nothing needs checking.
 
 ## First run
 

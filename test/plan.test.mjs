@@ -142,9 +142,11 @@ test('a dependency in another repository that cannot be read is not met, and the
 });
 
 test('drafts and blocked tasks are never started', () => {
-  const p = plan(snap({ issues: [task(1, 'draft'), task(2, 'blocked')] }), cfg());
+  const p = plan(snap({ issues: [task(1, 'draft'), task(2, 'blocked')] }), cfg({ managerRounds: false }));
   assert.deepEqual(kinds(p), []);
   assert.equal(p.heartbeat, 'pause');
+  // With manager rounds on, a round is planned for them; still neither starts.
+  assert.deepEqual(kinds(plan(snap({ issues: [task(1, 'draft'), task(2, 'blocked')] }), cfg())), ['round:']);
 });
 
 test('two tasks in the same area do not run at once', () => {
@@ -353,7 +355,7 @@ test('a question waits until everything it names is closed, not just some of it'
 });
 
 test('a question without dependencies is asked straight away, beside one that waits', () => {
-  const p = plan(snap({ issues: [task(1, 'blocked'), question(5), question(6, false, [1])] }), cfg());
+  const p = plan(snap({ issues: [task(1, 'blocked'), question(5), question(6, false, [1])] }), cfg({ managerRounds: false }));
   assert.deepEqual(p.actions, [{ do: 'ask-owner', questions: [{ issue: 5, title: 'question 5' }] }]);
   assert.equal(p.queue.waitingOnOwner, 1);
   assert.equal(p.queue.questionsWaitingForWork, 1);
@@ -382,7 +384,7 @@ test('a question is not held back by an issue of another repository', () => {
 
 test('a question whose reservation to be asked lapsed goes back to waiting for its work while that work is open', () => {
   const asks = { 5: [{ reserved: true, at: ago(ASK_RESERVATION_MINUTES + 1) }] };
-  const open = plan(snap({ issues: [task(1, 'blocked'), question(5, true, [1])], asks }), cfg());
+  const open = plan(snap({ issues: [task(1, 'blocked'), question(5, true, [1])], asks }), cfg({ managerRounds: false }));
   assert.deepEqual(open.actions, []);
   assert.equal(open.queue.questionsWaitingForWork, 1);
   assert.equal(open.queue.waitingOnOwner, 0);
@@ -575,7 +577,7 @@ test('a pull request from a fork is never reviewed or merged, even when it claim
 });
 
 test('the heartbeat pauses only when nothing is in flight', () => {
-  assert.equal(plan(snap({ issues: [task(1, 'draft'), question(2, true)] }), cfg()).heartbeat, 'pause');
+  assert.equal(plan(snap({ issues: [task(1, 'draft'), question(2, true)] }), cfg({ managerRounds: false })).heartbeat, 'pause');
   assert.equal(plan(snap({ issues: [task(1, 'in-progress')], runs: { 1: [{ role: 'worker', at: ago(5) }] } }), cfg()).heartbeat, 'run');
   assert.equal(plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { review: { state: 'PENDING', at: ago(5) } })] }), cfg()).heartbeat, 'run');
 });
@@ -690,7 +692,7 @@ test('with afterMergeEveryMinutes, due steps are planned for the head once the w
 });
 
 test('with afterMergeEveryMinutes, due steps start at once when the project is quiet', () => {
-  const p = plan(snap({ issues: [task(2, 'ready'), task(3, 'draft')], afterMerge: startedAgo(20) }), cfg({ afterMergeEveryMinutes: 60 }));
+  const p = plan(snap({ issues: [task(2, 'ready'), task(3, 'draft')], afterMerge: startedAgo(20) }), cfg({ afterMergeEveryMinutes: 60, managerRounds: false }));
   assert.deepEqual(kinds(p), ['after-merge:', 'start:2']);
   assert.equal(p.afterMergeWaits, null);
   // Not quiet: a review under way, or a pull request waiting to merge.
