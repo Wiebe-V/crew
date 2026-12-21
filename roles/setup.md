@@ -16,12 +16,13 @@ For the agent asked to put crew on a project. The owner does none of these steps
      "models": {
        "engine": { "provider": "...", "model": "...", "effort": "medium" },
        "worker": { "provider": "...", "model": "...", "effort": "high" },
-       "reviewer": { "provider": "...", "model": "...", "effort": "high" }
+       "reviewer": { "provider": "...", "model": "...", "effort": "high" },
+       "manager": { "provider": "...", "model": "...", "effort": "high" }
      }
    }
    ```
 
-   `models` apply to every project that has not chosen its own; provider names differ from machine to machine, so they are kept here and not in a repository. `projectsDir` is where `crew new` creates folders. Any other key (`maxWorkers`, say) is written into the config of projects created on this machine.
+   `models` apply to every project that has not chosen its own (`manager` is for the manager rounds the engine starts; without it they run on the worker's); provider names differ from machine to machine, so they are kept here and not in a repository. `projectsDir` is where `crew new` creates folders. Any other key (`maxWorkers`, say) is written into the config of projects created on this machine.
 4. **Private terms**, `~/.crew/private-terms.txt`, needed before crew touches any public repository. See "A public repository" below.
 5. **Rules for every project on this machine**, `~/.crew/playbook.md`, when projects here share something they could step on each other over: a container runtime, a memory limit, a server several of them use. It has the same `## ` sections as a project's playbook (`Everyone`, `Workers`, `Reviewers`, `Engine`); every brief shows them first, under their own heading, and `crew next` gives the engine its section. Write it with `crew playbook --machine --set-file <file>`, read it with `crew playbook --machine`. It describes a private setup, so crew never sends it to GitHub; do not copy it into a repository or a project's playbook either.
 6. **The board**, when the owner wants every task of every project on one GitHub Project. Give the `gh` login the `project` scope (`gh auth refresh -s project`; the owner approves it in the browser), then run `crew project create --title "<a name>"` in one project folder and `crew project link` in each of the others.

@@ -41,7 +41,8 @@ crew removes the conversation as a place where anything is kept. Every agent sta
 | A task and its acceptance criteria | A GitHub issue |
 | Whether it is ready, being worked on, in review, blocked | A label on that issue |
 | The work | A pull request that closes the issue |
-| Whether the work passed review | A commit status, `crew/review`, on the exact commit that was reviewed |
+| Whether the work passed review | A commit status, `crew/review`, on the exact commit that was reviewed, set beside the reviewer's verdict comment. If setting the status fails, the comment counts: `crew merge` sets the status from it |
+| When a manager round ran, and what it did | Comments on one issue labelled `manager-rounds` |
 | A question for you | An issue labelled `needs-owner` |
 | A decision | That issue, closed, with your answer |
 | Standing rules for the project | One issue, the playbook |
@@ -74,6 +75,9 @@ flowchart LR
 | **Engine** | A heartbeat, and whenever something finishes | Starts workers and reviewers, merges what passed, and removes the worktrees of finished work. Changes left in one are saved first, as a patch and a list of untracked files under `~/.crew/leftovers/`; while its pull request or task is open, it is kept. Nothing else |
 | **Worker** | The engine | Implements one issue, opens one pull request |
 | **Reviewer** | The engine | Verifies the change against the task, approves it or sends it back |
+| **Manager round** | The engine, when workers stand idle while drafts or blocked tasks wait | A manager with no one to talk to: makes ready what can move, asks you what only you can decide, handles the engine's notes, and reports done in one line |
+
+A project should not stand still because nobody opened a chat. When a worker slot would stay empty while drafts or blocked tasks wait, the engine starts one **manager round**: an agent with the manager's role and a brief of its own. For each draft it reads what the draft waits for (its `## Before this is ready` section); if that has happened, it finishes the brief and makes it ready, and if only you can decide, it asks you. It starts at most once in `managerRoundEveryMinutes`, only when something changed since the last (a task or question closed, a draft or blocked task new or edited, a new note), and counts as an agent until it reports done. `crew board` and `crew overview` show one running and the last one's line.
 
 Three things keep it honest:
 
@@ -173,7 +177,7 @@ Some work ends in a result, not in a change to the code: running something long 
 | `checks` | from `package.json` | Commands a worker runs before handing in, and the reviewer runs again unless `review` is `"read"` |
 | `requiredChecks` | `[]` | Names of CI checks on GitHub that must be green before review and merge |
 | `maxWorkers` / `maxReviewers` | 3 / 2 | How many run at once |
-| `maxAgents` | none | How many agents run at once in total: workers, reviewers and the after-merge agent together. When it is reached, a free slot goes to a rework that needs a new agent first, then a review, then after-merge steps, then a new task. Merges never wait for it |
+| `maxAgents` | none | How many agents run at once in total: workers, reviewers, the after-merge agent and a manager round together. When it is reached, a free slot goes to a rework that needs a new agent first, then a review, then after-merge steps, then a new task, then a manager round. Merges never wait for it |
 | `maxStartsPerDay` | none | How many tasks may start in any 24 hours. When it is reached no new task starts until the oldest of those starts is a day old; reviews and reworks of work already started go on |
 | `maxAttempts` / `maxReviewRounds` | 3 / 3 | After this many failed tries, the crew stops and asks you |
 | `startTimeoutMinutes` | 10 | How long a task may be reserved (`in-progress`) with no worker started on it. After this it is released, and that does not count as one of its `maxAttempts`. It holds a slot meanwhile, so it is minutes, not the hours a worker may take |
@@ -186,7 +190,10 @@ Some work ends in a result, not in a change to the code: running something long 
 | `mergeMethod` | `squash` | How `crew merge` merges. `squash` makes the pull request one commit, its title the subject. `merge` keeps every commit of the branch, unchanged, under a merge commit, for a project that keeps one commit per task or checks every commit; workers and reviewers are then told that each commit must stand on its own. `crew doctor` reports any other value and `crew merge` refuses it |
 | `review` | `run` | How deep a review goes. `run`: the reviewer checks the pull request out and runs the checks again. `read`: it judges the change by reading it against the task, with the worker's pasted results as the evidence, and installs and runs nothing. With `read` a project gives up the second run of its checks, so something else should catch a break: after-merge steps that run them, or a scheduled run. `crew doctor` reports any other value, and reviewers then run the checks |
 | `branchPrefix` | `t/` | Branches are `t/<issue>-<slug>` |
-| `models` | this machine's defaults | `{ provider, model, effort }` for `engine`, `worker`, `reviewer` |
+| `managerRounds` | `true` | Whether the engine starts a manager round when workers stand idle while drafts or blocked tasks wait. `false` turns rounds off |
+| `managerRoundEveryMinutes` | 120 | At most one manager round in this many minutes, counted from when the last one started |
+| `managerRoundTimeoutMinutes` | 60 | A manager round counts as an agent until it reports done, or until this long after it started |
+| `models` | this machine's defaults | `{ provider, model, effort }` for `engine`, `worker`, `reviewer`, and `manager` for a manager round (without it, the worker's) |
 
 The config is what the project intends, and changing it is a task with a review. What a machine can take today changes faster, so you can also hold a project back on the spot, on this machine only, from the engine's next tick:
 

@@ -14,6 +14,10 @@ Where in the code this lives (paths), how it works today, and anything the owner
 
 - What not to touch, so the change stays small.
 
+## Before this is ready
+
+For a draft only: what it waits for before a worker can start it (an answer from the owner, another task's result, a decision still to be made), so a later manager round can tell whether it can move. Leave this section out of a ready task.
+
 ## Acceptance criteria
 
 - [ ] A statement a reviewer can check by running something.
