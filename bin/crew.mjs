@@ -4,7 +4,7 @@
 // machine for a few seconds and forgotten when a command changes the board (`loadSnapshot` in lib/snapshot.mjs).
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CrewError, gh, ghApi, ghJson, git, setAfterWrite, setOutgoingGuard, setTiming, sh } from '../lib/sh.mjs';
+import { CrewError, GH_TIME_LIMIT_MS, gh, ghApi, ghJson, git, setAfterWrite, setOutgoingGuard, setTiming, sh } from '../lib/sh.mjs';
 import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, readRounds, refText, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
@@ -697,7 +697,8 @@ const commands = {
     const entries = Array.isArray(data) ? data : data.tasks;
     if (!Array.isArray(entries)) throw new CrewError('The file must hold a list of entries, or an object with a "tasks" list.');
     const issues = new Map();
-    for (const i of ghJson(['issue', 'list', ...ctx.R, '--state', 'all', '--limit', '5000', '--json', 'number,title,body,state,labels'])) {
+    // Up to fifty pages, which gh fetches one after another: on a board that large this takes most of a minute.
+    for (const i of ghJson(['issue', 'list', ...ctx.R, '--state', 'all', '--limit', '5000', '--json', 'number,title,body,state,labels'], { timeoutMs: 3 * GH_TIME_LIMIT_MS })) {
       // Anyone can open an issue on a public repository; only labelled ones are the project's own.
       const key = i.labels.some((l) => ['task', 'needs-owner', 'decision'].includes(l.name)) ? keyOf(i.body) : null;
       if (key) issues.set(key, { number: i.number, title: i.title, body: i.body, state: i.state, labels: i.labels.map((l) => l.name) });
