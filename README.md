@@ -77,7 +77,7 @@ flowchart LR
 | **Reviewer** | The engine | Verifies the change against the task, approves it or sends it back |
 | **Manager round** | The engine, when workers stand idle while drafts or blocked tasks wait | A manager with no one to talk to: makes ready what can move, asks you what only you can decide, handles the engine's notes, and reports done in one line |
 
-A project should not stand still because nobody opened a chat. When a worker slot would stay empty while drafts or blocked tasks wait, the engine starts one **manager round**: an agent with the manager's role and a brief of its own. For each draft it reads what the draft waits for (its `## Before this is ready` section); if that has happened, it finishes the brief and makes it ready, and if only you can decide, it asks you. It starts at most once in `managerRoundEveryMinutes`, only when something changed since the last (a task or question closed, a draft or blocked task new or edited, a new note), and counts as an agent until it reports done. `crew board` and `crew overview` show one running and the last one's line.
+A project should not stand still because nobody opened a chat. When a worker slot would stay empty while drafts or blocked tasks wait, the engine starts one **manager round**: an agent with the manager's role and a brief of its own. For each draft it reads what the draft waits for (its `## Before this is ready` section); if that has happened, it finishes the brief and makes it ready, and if only you can decide, it asks you. It starts only when something changed since the last (a task or question closed, a draft or blocked task new or edited, a new note), at most once in `managerRoundEveryMinutes`; but when you answered a question since the last one started, it starts on the next tick instead of waiting out that interval, as an answer is often all a task waits for. It counts as an agent until it reports done. `crew board` and `crew overview` show one running and the last one's line.
 
 Three things keep it honest:
 
@@ -191,7 +191,7 @@ Some work ends in a result, not in a change to the code: running something long 
 | `review` | `run` | How deep a review goes. `run`: the reviewer checks the pull request out and runs the checks again. `read`: it judges the change by reading it against the task, with the worker's pasted results as the evidence, and installs and runs nothing. With `read` a project gives up the second run of its checks, so something else should catch a break: after-merge steps that run them, or a scheduled run. `crew doctor` reports any other value, and reviewers then run the checks |
 | `branchPrefix` | `t/` | Branches are `t/<issue>-<slug>` |
 | `managerRounds` | `true` | Whether the engine starts a manager round when workers stand idle while drafts or blocked tasks wait. `false` turns rounds off |
-| `managerRoundEveryMinutes` | 120 | At most one manager round in this many minutes, counted from when the last one started |
+| `managerRoundEveryMinutes` | 120 | At most one manager round in this many minutes, counted from when the last one started; an answer from you since then starts one on the next tick |
 | `managerRoundTimeoutMinutes` | 60 | A manager round counts as an agent until it reports done, or until this long after it started |
 | `models` | this machine's defaults | `{ provider, model, effort }` for `engine`, `worker`, `reviewer`, and `manager` for a manager round (without it, the worker's) |
 

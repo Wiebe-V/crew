@@ -123,6 +123,8 @@ function fakeGitHub(b, { delay = 5, failFirst = () => false } = {}) {
     if (['Board', 'BoardMore', 'PlaybookAndCounters'].includes(op)) {
       // Each list the query names, with the fields it asks for (up to the brace that closes its `nodes {`).
       const repository = query.includes('chores: object(expression: "HEAD:.crew/chores.json")') ? { chores: b.chores ? { text: b.chores } : null } : {};
+      // The newest answered questions, closed with the `decision` label.
+      if (query.includes('answered: issues(states: CLOSED, first: 20, labels: ["decision"]')) repository.answered = { nodes: b.answered ?? [] };
       const list = /(\w+): issues\(states: OPEN, first: 100(?:, after: \$after)?, orderBy: \{ field: CREATED_AT, direction: DESC \}(?:, labels: (\[[^\]]*\]))?\) \{ pageInfo \{ hasNextPage endCursor \} nodes \{ /g;
       for (const m of query.matchAll(list)) {
         let depth = 1;
@@ -280,6 +282,16 @@ test('the record of manager rounds and the notes for the manager are read with t
   assert.equal(p.managerRound.running.thread, 'thread-r');
   const all = await fetchSnapshot(ctx, cfg, { ...io(fakeGitHub(board({ rounds: true }))), full: true });
   assert.deepEqual(p, planOf(all));
+});
+
+test('the owner\'s newest answers are read in the same request as the board', async () => {
+  const b = { ...board(), answered: [{ number: 33, closedAt: at(10) }, { number: 32, closedAt: at(300) }] };
+  const fake = fakeGitHub(b);
+  const snap = await fetchSnapshot(ctx, cfg, io(fake));
+  assert.deepEqual(snap.answers, [{ number: 33, at: at(10) }, { number: 32, at: at(300) }]);
+  assert.equal(fake.calls.filter((c) => c.op === 'Board').length, 1);
+  // A repository with none answered yet.
+  assert.deepEqual((await fetchSnapshot(ctx, cfg, io(fakeGitHub(board())))).answers, []);
 });
 
 // ---- not reading twice -------------------------------------------------------------------------------------------

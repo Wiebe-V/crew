@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG, readRounds } from '../lib/model.mjs';
-import { plan, roundBasis, roundChanges, roundState } from '../lib/plan.mjs';
+import { answersSince, plan, roundBasis, roundChanges, roundState } from '../lib/plan.mjs';
 import { roundLines } from '../lib/overview.mjs';
 import { roundBrief } from '../lib/briefs.mjs';
 
@@ -27,9 +27,9 @@ const task = (number, state, over = {}) => ({
 const question = (number) => ({ number, title: `question ${number}`, kind: 'question', state: null, labels: ['needs-owner', 'asked'], deps: [], area: [] });
 const worker = (n) => ({ [n]: [{ role: 'worker', at: ago(5), ref: `agent-${n}`, thread: `thread-${n}` }] });
 
-function snap({ issues = [], runs = {}, rounds = { runs: [], done: [] }, notes = [], machine, afterMerge = null } = {}) {
+function snap({ issues = [], runs = {}, rounds = { runs: [], done: [] }, notes = [], answers = [], machine, afterMerge = null } = {}) {
   const deps = Object.fromEntries(issues.map((i) => [i.number, { state: 'OPEN' }]));
-  return { now: NOW, issues, prs: [], deps, runs, releases: {}, requests: {}, asks: {}, playbook: null, afterMerge, rounds, notes, machine };
+  return { now: NOW, issues, prs: [], deps, runs, releases: {}, requests: {}, asks: {}, playbook: null, afterMerge, rounds, notes, answers, machine };
 }
 
 const kinds = (p) => p.actions.map((a) => `${a.do}:${a.issue ?? a.pr ?? ''}`);
@@ -141,6 +141,87 @@ test('a new note for the manager makes a round due again; one already seen does 
 test('a round that never reported done leaves the next one due once the interval has passed', () => {
   const rounds = { runs: [reserved(200), recorded(199, 200)], done: [] };
   assert.equal(planned(plan(snap({ issues: [task(1, 'draft')], rounds }), cfg())), true);
+});
+
+// ---- an owner's answer -------------------------------------------------------------------------------------------
+
+/** An answer as lib/snapshot.mjs reads it: the question's number and when it was closed. */
+const answer = (number, minutes) => ({ number, at: ago(minutes) });
+const dueAfter = (startedMinutes, every) => new Date(Date.parse(ago(startedMinutes)) + every * 60_000).toISOString();
+
+test('an owner answer after the last round started plans a round now, not at the end of managerRoundEveryMinutes', () => {
+  // The round started 30 minutes ago (its thread recorded a minute later) and ended 20 minutes ago, with #9 open.
+  const then = snap({ issues: [task(2, 'blocked'), question(9)] });
+  const rounds = ranOn(then, 30, 20);
+  // Ten minutes ago the owner answered #9, which closed it.
+  const p = plan(snap({ issues: [task(2, 'blocked')], rounds, answers: [answer(9, 10)] }), cfg({ managerRoundEveryMinutes: 120 }));
+  assert.deepEqual(kinds(p), ['round:']);
+  assert.equal(p.actions[0].blocked, 1);
+  assert.match(p.actions[0].why, /the owner answered #9/);
+  assert.doesNotMatch(p.actions[0].why, /closed since/);
+  assert.equal(p.managerRound.waitsUntil, null);
+  const note = p.notes.find((n) => /manager round/.test(n));
+  assert.match(note, /The owner answered #9 since the last manager round started, so a manager round starts on the next tick, not at /);
+  assert.ok(note.includes(`${dueAfter(29, 120).slice(0, 16).replace('T', ' ')} UTC`), note);
+  // An answer to a question asked after that round ended counts as well: it was never among the round's open issues.
+  const later = plan(snap({ issues: [task(2, 'blocked'), question(9)], rounds: ranOn(snap({ issues: [task(2, 'blocked'), question(9)] }), 30, 20), answers: [answer(11, 5)] }), cfg());
+  assert.deepEqual(kinds(later), ['round:']);
+  assert.match(later.actions[0].why, /the owner answered #11/);
+  // A round that never reported done and ran out of time 30 minutes ago: an answer since it started plans the next at
+  // once too.
+  const unreported = plan(snap({ issues: [task(2, 'blocked')], rounds: { runs: [reserved(90), recorded(89, 90)], done: [] }, answers: [answer(9, 10)] }), cfg({ managerRoundEveryMinutes: 120 }));
+  assert.deepEqual(kinds(unreported), ['round:']);
+});
+
+test('without an answer since the last round started, the round waits for managerRoundEveryMinutes as before', () => {
+  const then = snap({ issues: [task(2, 'blocked'), question(9)] });
+  const rounds = ranOn(then, 30, 20);
+  const every = cfg({ managerRoundEveryMinutes: 120 });
+  // The board changed (the blocked task was edited), but no answer came: the round starts at the interval's time.
+  const changed = [task(2, 'blocked', { editedAt: ago(10) }), question(9)];
+  for (const answers of [[], [answer(8, 40)]]) {
+    const p = plan(snap({ issues: changed, rounds, answers }), every);
+    assert.equal(planned(p), false);
+    assert.equal(p.managerRound.waitsUntil, dueAfter(29, 120));
+    const note = p.notes.find((n) => /manager round/.test(n));
+    assert.equal(note, `Workers stand idle while 0 draft(s) and 1 blocked task(s) wait. A manager round starts at ${dueAfter(29, 120).slice(0, 16).replace('T', ' ')} UTC (managerRoundEveryMinutes is 120).`);
+  }
+  // An answer given while the round ran, before it reported done, is in what that round saw: it does not count again.
+  const during = ranOn(snap({ issues: [task(2, 'blocked')] }), 30, 20);
+  const p = plan(snap({ issues: [task(2, 'blocked'), task(3, 'draft')], rounds: during, answers: [answer(9, 25)] }), every);
+  assert.equal(planned(p), false);
+  assert.equal(p.managerRound.waitsUntil, dueAfter(29, 120));
+  // Nothing else changed and the answer was seen: no round, and nothing waits.
+  const quiet = plan(snap({ issues: [task(2, 'blocked')], rounds: during, answers: [answer(9, 25)] }), every);
+  assert.equal(planned(quiet), false);
+  assert.equal(quiet.managerRound.waitsUntil, null);
+});
+
+test('an owner answer does not plan a round when another condition holds it back', () => {
+  const issues = [task(2, 'blocked')];
+  const rounds = ranOn(snap({ issues: [task(2, 'blocked'), question(9)] }), 30, 20);
+  const answers = [answer(9, 10)];
+  assert.equal(planned(plan(snap({ issues, rounds, answers }), cfg({ managerRounds: false }))), false);
+  assert.equal(planned(plan(snap({ issues, rounds, answers, machine: { paused: { at: ago(5), reason: null } } }), cfg())), false);
+  // A round running already.
+  const running = { runs: [...rounds.runs, reserved(5), recorded(4, 5)], done: rounds.done };
+  assert.equal(planned(plan(snap({ issues, rounds: running, answers: [answer(9, 10)] }), cfg())), false);
+  // No free slot.
+  const busy = plan(snap({ issues: [...issues, task(4, 'in-progress')], runs: worker(4), rounds, answers }), cfg({ maxWorkers: 1 }));
+  assert.equal(planned(busy), false);
+  // Nothing stuck.
+  assert.equal(planned(plan(snap({ issues: [task(4, 'in-progress')], runs: worker(4), rounds, answers }), cfg())), false);
+});
+
+test('answersSince counts answers after the last round started, and after it ended when it reported done', () => {
+  const snapWith = (answers) => snap({ answers });
+  const started = roundState({ runs: [reserved(30), recorded(29, 30)], done: [] }, Date.parse(NOW));
+  assert.deepEqual(answersSince(started, snapWith([answer(9, 40), answer(12, 10), answer(11, 20)])), [11, 12]);
+  const ended = roundState(ranOn(snap(), 30, 20), Date.parse(NOW));
+  assert.deepEqual(answersSince(ended, snapWith([answer(9, 25), answer(12, 10)])), [12]);
+  // No round yet: every answer counts. A board read without answers has none.
+  assert.deepEqual(answersSince(roundState({}, Date.parse(NOW)), snapWith([answer(9, 400)])), [9]);
+  assert.deepEqual(answersSince(started, { issues: [] }), []);
 });
 
 test('roundChanges without a basis says no round has ended yet', () => {
