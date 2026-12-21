@@ -268,6 +268,13 @@ test('the round\'s brief says everything a round does', () => {
     /never answers a question that is the owner's/,
     /crew role manager/,
   ]) assert.match(text, needle);
+  // A draft's question never goes through `--blocks`, which would make the unfinished draft ready.
+  const guessing = text.slice(text.indexOf('not made ready on a guess'));
+  assert.match(guessing.slice(0, guessing.indexOf('\n')), /`crew ask --here` without `--blocks`/);
+  for (const line of text.split('\n').filter((l) => /--blocks/.test(l) && /draft/i.test(l))) {
+    assert.match(line, /without `--blocks`|leave off `--blocks`/, `a line that could send a draft through --blocks: ${line}`);
+  }
+  assert.match(text, /Unless you closed it, make it ready/);
 });
 
 test('the engine\'s role describes the round action step by step, and what to do when a step fails', async () => {
