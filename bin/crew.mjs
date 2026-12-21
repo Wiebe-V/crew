@@ -11,7 +11,7 @@ import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, c
 import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, questionWaitsFor, requiredChecksState, reviewHolder, roundBasis, roundState, startOrder, waitsForWork } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
-import { writeClaim } from '../lib/claim.mjs';
+import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { giveVerdict, mergeIfApproved } from '../lib/verdict.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
@@ -887,7 +887,7 @@ const commands = {
     const labels = labelNames(issue);
     if (issue.state !== 'OPEN' || !labels.includes('task')) throw new CrewError(`#${n} is not an open task.`);
     const attach = typeof flags.ref === 'string';
-    if (!attach && !flags.rework && labels.includes('in-progress')) throw new CrewError(`#${n} is already in progress. If its worker is gone, run \`crew release ${n}\` first.`);
+    refuseInProgress(n, labels, { attach, rework: Boolean(flags.rework) });
     // Tasks done together with this one (`also` on the start action). Their run markers stay on this one, the lead;
     // the second call (with --ref) keeps the group the first recorded.
     let also = alsoOf(flags, n);
@@ -897,7 +897,7 @@ const commands = {
     for (const { m, issue: f } of followers) {
       const fl = labelNames(f);
       if (f.state !== 'OPEN' || !fl.includes('task')) throw new CrewError(`#${m} is not an open task, so it cannot go with #${n}.`);
-      if (!attach && !flags.rework && fl.includes('in-progress')) throw new CrewError(`#${m} is already in progress, so it cannot go with #${n}. If its worker is gone, run \`crew release ${m}\` first.`);
+      refuseInProgress(m, fl, { attach, rework: Boolean(flags.rework), lead: n });
       // Numbers are handed out to the task a worker is started on, and recorded on it. A follower keeps no run
       // markers of its own, so one that takes numbers would be started without them.
       const ff = parseFields(f.body, ctx.slug);

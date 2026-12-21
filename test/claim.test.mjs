@@ -1,8 +1,9 @@
 // The order of `crew claim`'s writes (lib/claim.mjs), with a stand-in for `gh` that records each call and fails the
-// ones a test picks.
+// ones a test picks; and what a refused claim of a task in progress tells the caller.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { writeClaim } from '../lib/claim.mjs';
+import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { CrewError } from '../lib/sh.mjs';
 
 const ctx = { slug: 'someone/project', R: ['-R', 'someone/project'] };
@@ -79,6 +80,37 @@ test('a group is claimed lead first, marker before label, then each task that go
     /Already done: posted the run marker on #12; set the in-progress label on #12\. Then setting the in-progress label on #13 failed\.\nNo worker may be started/,
   );
   assert.deepEqual(failing.calls.map((c) => c.what), ['comment #12', 'label #12', 'label #13']);
+});
+
+test('a fresh claim of a task in progress is refused without telling the caller to release it, lead or --also', () => {
+  const labels = ['task', 'in-progress'];
+  const refused = (fn, first) =>
+    assert.throws(fn, (e) => {
+      assert.ok(e instanceof CrewError);
+      assert.match(e.message, first);
+      // The caller may be retrying its own failed call; releasing could put a second worker on the task.
+      assert.doesNotMatch(e.message, /crew release/);
+      assert.match(e.message, /do not release it/);
+      assert.match(e.message, /freed by the planner after `startTimeoutMinutes`/);
+      assert.match(e.message, /released by the action `crew next` gives for it/);
+      return true;
+    });
+  refused(() => refuseInProgress(12, labels), /^#12 is already in progress\. Skip it/);
+  refused(() => refuseInProgress(13, labels, { lead: 12 }), /^#13 is already in progress, so it cannot go with #12\. Skip it/);
+
+  // What claim still lets through: a task not in progress, the second call (--ref) and a rework.
+  assert.doesNotThrow(() => refuseInProgress(12, ['task', 'ready']));
+  assert.doesNotThrow(() => refuseInProgress(12, labels, { attach: true }));
+  assert.doesNotThrow(() => refuseInProgress(13, labels, { rework: true, lead: 12 }));
+});
+
+test('crew claim refuses through refuseInProgress for the lead and each task with it, and nowhere suggests a release', () => {
+  const bin = readFileSync(new URL('../bin/crew.mjs', import.meta.url), 'utf8');
+  const body = bin.slice(bin.indexOf('  claim({ pos, flags }) {'), bin.indexOf('\n  },', bin.indexOf('  claim({ pos, flags }) {')));
+  assert.match(body, /refuseInProgress\(n, labels, \{ attach, rework: Boolean\(flags\.rework\) \}\)/);
+  assert.match(body, /refuseInProgress\(m, fl, \{ attach, rework: Boolean\(flags\.rework\), lead: n \}\)/);
+  assert.doesNotMatch(body, /already in progress/);
+  assert.doesNotMatch(body, /crew release/);
 });
 
 test('a bug in a step is not dressed up as a failed claim', () => {
