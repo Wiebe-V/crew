@@ -310,15 +310,22 @@ function stackTarget(ctx, n, deps, prN) {
 }
 
 /**
+ * The state of pull request `n` as `stackHold` (lib/plan.mjs) takes it: `OPEN`, `MERGED`, or `CLOSED` for closed
+ * without merging.
+ */
+const prStateOf = (ctx, n) => ghJson(['pr', 'view', String(n), ...ctx.R, '--json', 'state']).state;
+
+/**
  * Why a pull request whose lead task is `task` may not merge yet because it is stacked, or null. Its run markers are
- * read from the task's comments, and the task it is stacked on is looked up only when there is one.
+ * read from the task's comments, and the pull request it was started on is looked up only when there is one: only its
+ * merge lets the stacked one go, not its task's issue being closed.
  */
 function stackHoldOf(ctx, cfg, task, sha) {
   const runs = readMarkers(issueComments(ctx, task.number), 'run');
   const stack = stackOf(runs);
   if (!stack) return null;
-  const open = viewIssue(ctx, stack.issue).state === 'OPEN';
-  return stackHold(runs, sha, (m) => m === stack.issue && open, cfg.baseBranch);
+  const state = prStateOf(ctx, stack.pr);
+  return stackHold(runs, sha, (m) => (m === stack.pr ? state : null), cfg.baseBranch, task.number);
 }
 
 /**
@@ -567,8 +574,8 @@ const commands = {
     const own = withOwnRuns(task);
     if (role === 'reviewer') {
       const stack = stackOf(own.runs[task.number]);
-      const stackOpen = stack ? viewIssue(ctx, stack.issue).state === 'OPEN' : false;
-      return print(reviewerBrief(ctx, cfg, own, pr, task, others, { stackOpen }));
+      const stackState = stack ? prStateOf(ctx, stack.pr) : null;
+      return print(reviewerBrief(ctx, cfg, own, pr, task, others, { stackState }));
     }
     if (role === 'rework') return print(reworkBrief(ctx, cfg, own, pr, task, typeof flags.reason === 'string' ? flags.reason : 'review', others));
     throw new CrewError(usage);
@@ -890,7 +897,7 @@ const commands = {
     const words = attach ? (flags.rework ? 'A worker is reworking the pull request.' : 'A worker has started.') : 'Reserved for a worker.';
     const withWords =
       (also.length ? ` Together with ${also.map((m) => `#${m}`).join(', ')}.` : '') +
-      (data.stackOn ? ` On the branch of pull request #${data.stackOn.pr} (task #${data.stackOn.issue}, in review); it merges only after #${data.stackOn.issue}.` : '');
+      (data.stackOn ? ` On the branch of pull request #${data.stackOn.pr} (task #${data.stackOn.issue}, in review); it merges only after #${data.stackOn.pr} has merged.` : '');
     const given = data.numbers ? ` Numbers given: ${numbersText(data.numbers)}.` : '';
     // The marker first, the label second (lib/claim.mjs): a label without a marker would hold a slot with no worker
     // behind it. A rework leaves the others in review: their pull request is open, and only its lead goes back to work.

@@ -29,13 +29,13 @@ function pr(number, issue, over = {}) {
   return { number, issue, title: `pr ${number}`, sha: `sha${number}`, isDraft: false, mergeable: 'MERGEABLE', checks: [], review: null, reviewRuns: [], verdicts: [], ...over };
 }
 
-function snap({ issues = [], prs = [], runs = {}, releases = {}, requests = {}, asks = {}, closed = [], outside = {}, afterMerge = null, machine } = {}) {
+function snap({ issues = [], prs = [], runs = {}, releases = {}, requests = {}, asks = {}, closed = [], outside = {}, afterMerge = null, machine, stackPrs } = {}) {
   const deps = {};
   for (const i of issues) deps[i.number] = { state: 'OPEN' };
   for (const n of closed) deps[n] = { state: 'CLOSED' };
   // Issues of other repositories, as lib/snapshot.mjs looks them up: OPEN, CLOSED or MISSING (unreadable).
   for (const [ref, state] of Object.entries(outside)) deps[ref] = { state };
-  return { now: NOW, issues, prs, deps, runs, releases, requests, asks, playbook: null, afterMerge, machine };
+  return { now: NOW, issues, prs, deps, runs, releases, requests, asks, playbook: null, afterMerge, machine, stackPrs };
 }
 
 // The after-merge state of the default branch's head, as lib/snapshot.mjs reads it.
@@ -1513,7 +1513,7 @@ test('a stacked pull request is reviewed while its dependency is open, but never
   const issues = [task(1, 'in-review'), task(2, 'in-review', { deps: [1] })];
   const p = plan(snap({ issues, prs: [depInReview(), approved], runs: stackedRuns() }), stackCfg());
   assert.ok(!kinds(p).includes('merge:2'));
-  assert.match(p.notes.join(' '), /#11 is approved and waits\. It is stacked on the branch of pull request #10, for task #1, which is still open: it merges only after #1/);
+  assert.match(p.notes.join(' '), /#11 is approved and waits\. It is stacked on the branch of pull request #10, for task #1, which has not merged yet: it merges only after #10/);
   // Not stacked: the same approved pull request merges.
   assert.ok(kinds(plan(snap({ issues, prs: [depInReview(), approved] }), stackCfg())).includes('merge:2'));
   // The hold is the marker's, not the key's: turning the key off does not let it merge early.
@@ -1523,19 +1523,38 @@ test('a stacked pull request is reviewed while its dependency is open, but never
   assert.ok(kinds(plan(snap({ issues, prs: [depInReview(), fresh], runs: stackedRuns() }), stackCfg())).includes('review:2'));
 });
 
-test('once its dependency has closed, a stacked branch merges the base branch and is reviewed again before it merges', () => {
+test('once the pull request it was started on has merged, a stacked branch merges the base branch and is reviewed again before it merges', () => {
   const approved = (sha) => pr(11, 2, { sha, branch: 't/2-top', review: { state: 'SUCCESS', at: ago(5) } });
   const issues = [task(2, 'in-review', { deps: [1] })];
-  const p = plan(snap({ issues, prs: [approved('old')], runs: stackedRuns(), closed: [1] }), stackCfg());
+  const merged = { stackPrs: { 10: 'MERGED' }, closed: [1] };
+  const p = plan(snap({ issues, prs: [approved('old')], runs: stackedRuns(), ...merged }), stackCfg());
   const rework = p.actions.find((a) => a.do === 'rework');
   assert.deepEqual([rework?.pr, rework?.reason, rework?.thread], [11, 'stack-merged', 'th2']);
   assert.ok(!kinds(p).includes('merge:2'));
   // The rework was handed out on `old` and the worker pushed a merge commit: a new head, approved again, merges.
   const done = [{ role: 'rework', reason: 'stack-merged', sha: 'old', at: ago(30), ref: 'w2', thread: 'th2' }];
-  assert.deepEqual(kinds(plan(snap({ issues, prs: [approved('new')], runs: stackedRuns(done), closed: [1] }), stackCfg())), ['merge:2']);
+  assert.deepEqual(kinds(plan(snap({ issues, prs: [approved('new')], runs: stackedRuns(done), ...merged }), stackCfg())), ['merge:2']);
   // Handed in again without a new commit, twice: it goes to the owner rather than round and round.
   const twice = [...done, { role: 'rework', reason: 'stack-merged', sha: 'old', at: ago(10), ref: 'w2', thread: 'th2' }];
-  assert.deepEqual(kinds(plan(snap({ issues, prs: [approved('old')], runs: stackedRuns(twice), closed: [1] }), stackCfg())), ['escalate:2']);
+  assert.deepEqual(kinds(plan(snap({ issues, prs: [approved('old')], runs: stackedRuns(twice), ...merged }), stackCfg())), ['escalate:2']);
+});
+
+test('a stacked pull request whose dependency closed without its pull request merging waits, and never merges', () => {
+  // Task #1 was cancelled and closed as not planned: its issue is closed, and pull request #10 closed unmerged.
+  const approved = (sha) => pr(11, 2, { sha, branch: 't/2-top', review: { state: 'SUCCESS', at: ago(5) } });
+  const issues = [task(2, 'in-review', { deps: [1] })];
+  for (const stackPrs of [{ 10: 'CLOSED' }, undefined]) {
+    const p = plan(snap({ issues, prs: [approved('old')], runs: stackedRuns(), closed: [1], stackPrs }), stackCfg());
+    // No merge of the base branch, no merge, no review: its branch carries #10's unmerged commits.
+    assert.deepEqual(kinds(p), [], JSON.stringify(stackPrs));
+    const why = stackPrs ? 'closed without merging' : 'cannot be found as merged';
+    assert.match(p.notes.join(' '), new RegExp(`Task #2 waits\\. It is stacked on the branch of pull request #10, for task #1, which ${why}: .*never merges\\. Cancel it \\(\`crew cancel 2\\\`\\)`));
+    // Without a verdict it is not reviewed either.
+    assert.deepEqual(kinds(plan(snap({ issues, prs: [pr(11, 2)], runs: stackedRuns(), closed: [1], stackPrs }), stackCfg())), []);
+  }
+  // Even after a stack-merged rework moved its head on, before the fix: still no merge.
+  const done = [{ role: 'rework', reason: 'stack-merged', sha: 'old', at: ago(30), ref: 'w2', thread: 'th2' }];
+  assert.deepEqual(kinds(plan(snap({ issues, prs: [approved('new')], runs: stackedRuns(done), closed: [1], stackPrs: { 10: 'CLOSED' } }), stackCfg())), []);
 });
 
 test("when its dependency's branch moves on, a stacked branch merges it again; when it goes back to work or is cancelled, the board says so", () => {
@@ -1551,11 +1570,11 @@ test("when its dependency's branch moves on, a stacked branch merges it again; w
   // The dependency is back in rework: a note on the stacked task, which waits.
   const back = plan(snap({ issues: [task(1, 'in-progress'), task(2, 'in-review', { deps: [1] })], prs: [depInReview(), top], runs: { ...stackedRuns(), 1: [{ role: 'rework', sha: 'sha10', at: ago(5), ref: 'w1' }] } }), stackCfg());
   assert.match(back.notes.join(' '), /Task #2 was started on the branch of pull request #10, for task #1, which went back to work\. Once #1 is handed in again, #2's worker merges its branch again/);
-  // Cancelled: the dependency is open without a pull request. The stacked task waits and does not merge.
+  // Cancelled: the dependency is open again, and its pull request closed without merging. The stacked task waits.
   const approved = pr(11, 2, { branch: 't/2-top', review: { state: 'SUCCESS', at: ago(5) } });
-  const gone = plan(snap({ issues: [task(1, 'ready'), task(2, 'in-review', { deps: [1] })], prs: [approved], runs: stackedRuns() }), stackCfg());
+  const gone = plan(snap({ issues: [task(1, 'ready'), task(2, 'in-review', { deps: [1] })], prs: [approved], runs: stackedRuns(), stackPrs: { 10: 'CLOSED' } }), stackCfg());
   assert.ok(!kinds(gone).includes('merge:2'));
-  assert.match(gone.notes.join(' '), /#2 was started on the branch of pull request #10, for task #1, and it has no open pull request now: it was cancelled or closed\. #2 waits/);
+  assert.match(gone.notes.join(' '), /Task #2 waits\. It is stacked on the branch of pull request #10, for task #1, which closed without merging/);
 });
 
 test('what a task is stacked on comes from its newest reservation', async () => {
@@ -1564,8 +1583,10 @@ test('what a task is stacked on comes from its newest reservation', async () => 
   // Released and started again without a stack: the old one no longer counts.
   assert.equal(stackOf([...stackedRuns()[2], { role: 'worker', at: ago(5) }]), null);
   assert.equal(stackOf([]), null);
-  const open = (n) => n === 1;
-  assert.match(stackHold(stackedRuns()[2], 'sha11', open, 'main'), /still open: it merges only after #1/);
-  assert.match(stackHold(stackedRuns()[2], 'sha11', () => false, 'main'), /main was not merged into this branch since/);
-  assert.equal(stackHold([{ role: 'worker', at: ago(5) }], 'sha11', open, 'main'), null);
+  const state = (s) => (n) => (n === 10 ? s : null);
+  assert.match(stackHold(stackedRuns()[2], 'sha11', state('OPEN'), 'main'), /has not merged yet: it merges only after #10/);
+  assert.match(stackHold(stackedRuns()[2], 'sha11', state('MERGED'), 'main'), /main was not merged into this branch since/);
+  assert.match(stackHold(stackedRuns()[2], 'sha11', state('CLOSED'), 'main', 2), /closed without merging: .*never merges\. Cancel it \(`crew cancel 2`\)/);
+  assert.match(stackHold(stackedRuns()[2], 'sha11', state(null), 'main'), /cannot be found as merged/);
+  assert.equal(stackHold([{ role: 'worker', at: ago(5) }], 'sha11', state('OPEN'), 'main'), null);
 });
