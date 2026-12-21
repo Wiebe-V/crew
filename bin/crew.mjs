@@ -8,7 +8,7 @@ import { CrewError, GH_TIME_LIMIT_MS, gh, ghApi, ghJson, git, setAfterWrite, set
 import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
-import { afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, requiredChecksState, reviewHolder, roundBasis, roundState, waitsForWork } from '../lib/plan.mjs';
+import { RESTACK, afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, requiredChecksState, reviewHolder, roundBasis, roundState, stackHold, stackOf, waitsForWork } from '../lib/plan.mjs';
 import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
@@ -296,6 +296,39 @@ function findPr(snap, prNumber) {
 }
 
 /**
+ * What `crew claim <n> --stack-on <pr>` records (lib/plan.mjs, "stacking"): `{ issue, pr, branch, sha }`, the task
+ * of `deps` that pull request closes, its branch and its head now. Refuses a pull request that is not open, comes from
+ * a fork, or closes none of the tasks `n` depends on: the start action names one that does.
+ */
+function stackTarget(ctx, n, deps, prN) {
+  const p = ghJson(['pr', 'view', String(prN), ...ctx.R, '--json', 'number,state,headRefName,headRefOid,isCrossRepository,closingIssuesReferences']);
+  if (p.state !== 'OPEN') throw new CrewError(`#${n} was not claimed: pull request #${prN} is not open, so there is no branch in review to start on. Run \`crew next\` again.`);
+  if (p.isCrossRepository) throw new CrewError(`#${n} was not claimed: pull request #${prN} comes from a fork, and crew never builds on code from outside the repository.`);
+  const issue = (p.closingIssuesReferences ?? []).map((i) => i.number).find((m) => deps.includes(m));
+  if (issue == null) throw new CrewError(`#${n} was not claimed: pull request #${prN} closes none of the tasks #${n} depends on.`);
+  return { issue, pr: p.number, branch: p.headRefName, sha: p.headRefOid };
+}
+
+/**
+ * The state of pull request `n` as `stackHold` (lib/plan.mjs) takes it: `OPEN`, `MERGED`, or `CLOSED` for closed
+ * without merging.
+ */
+const prStateOf = (ctx, n) => ghJson(['pr', 'view', String(n), ...ctx.R, '--json', 'state']).state;
+
+/**
+ * Why a pull request whose lead task is `task` may not merge yet because it is stacked, or null. Its run markers are
+ * read from the task's comments, and the pull request it was started on is looked up only when there is one: only its
+ * merge lets the stacked one go, not its task's issue being closed.
+ */
+function stackHoldOf(ctx, cfg, task, sha) {
+  const runs = readMarkers(issueComments(ctx, task.number), 'run');
+  const stack = stackOf(runs);
+  if (!stack) return null;
+  const state = prStateOf(ctx, stack.pr);
+  return stackHold(runs, sha, (m) => (m === stack.pr ? state : null), cfg.baseBranch, task.number);
+}
+
+/**
  * An open job (a task labelled `job`) with where it stands: its labels, its reports, the verdicts on them, and its
  * newest report. Throws for anything else, with what to do instead.
  */
@@ -476,7 +509,7 @@ const commands = {
     const role = pos[0];
     // A brief about one task or one pull request reads only those, the playbook and the counters; the inbox and the
     // after-merge steps read the board.
-    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|checks] | rework --job <issue> | inbox | after-merge [--sha S] | round';
+    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|checks|restack|stack-merged] | rework --job <issue> | inbox | after-merge [--sha S] | round';
     if (!['worker', 'reviewer', 'rework', 'inbox', 'after-merge', 'round'].includes(role)) throw new CrewError(usage);
     const jobN = jobFlag(flags);
     const onJob = jobN != null && (role === 'reviewer' || role === 'rework');
@@ -537,8 +570,14 @@ const commands = {
       return print(workerBrief(ctx, cfg, own, task, others));
     }
     const { pr, task, others } = findPr(snap, n);
-    if (role === 'reviewer') return print(reviewerBrief(ctx, cfg, withOwnRuns(task), pr, task, others));
-    if (role === 'rework') return print(reworkBrief(ctx, cfg, snap, pr, task, typeof flags.reason === 'string' ? flags.reason : 'review', others));
+    // Its run markers say whether it was started on the branch of another pull request (lib/plan.mjs, "stacking").
+    const own = withOwnRuns(task);
+    if (role === 'reviewer') {
+      const stack = stackOf(own.runs[task.number]);
+      const stackState = stack ? prStateOf(ctx, stack.pr) : null;
+      return print(reviewerBrief(ctx, cfg, own, pr, task, others, { stackState }));
+    }
+    if (role === 'rework') return print(reworkBrief(ctx, cfg, own, pr, task, typeof flags.reason === 'string' ? flags.reason : 'review', others));
     throw new CrewError(usage);
   },
 
@@ -839,15 +878,26 @@ const commands = {
     if (attach) data.ref = flags.ref;
     if (typeof flags.thread === 'string') data.thread = flags.thread;
     if (also.length) data.also = also;
+    if (flags['stack-on'] !== undefined) {
+      if (!fresh) throw new CrewError('--stack-on goes with the first `crew claim` of a start only, the one that reserves the task.');
+      data.stackOn = stackTarget(ctx, n, parseFields(issue.body, ctx.slug).deps, number(flags['stack-on'], 'a pull request number'));
+    }
     if (flags.rework) {
       // The commit the rework was asked for. While the pull request still points at it, the worker has not pushed.
       const open = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,closingIssuesReferences']);
       const pr = open.find((p) => (p.closingIssuesReferences ?? []).some((i) => i.number === n));
       if (pr) data.sha = pr.headRefOid;
+      // A stacked branch asked to merge its dependency's branch again: the dependency's head it was asked to take, so
+      // the planner does not ask again for the same commit (lib/plan.mjs, "stacking").
+      const stack = flags.reason === RESTACK ? stackOf(readMarkers(issue.comments, 'run')) : null;
+      const dep = stack ? open.find((p) => p.number === stack.pr) : null;
+      if (dep) data.depSha = dep.headRefOid;
     }
     if (typeof flags.reason === 'string') data.reason = flags.reason;
     const words = attach ? (flags.rework ? 'A worker is reworking the pull request.' : 'A worker has started.') : 'Reserved for a worker.';
-    const withWords = also.length ? ` Together with ${also.map((m) => `#${m}`).join(', ')}.` : '';
+    const withWords =
+      (also.length ? ` Together with ${also.map((m) => `#${m}`).join(', ')}.` : '') +
+      (data.stackOn ? ` On the branch of pull request #${data.stackOn.pr} (task #${data.stackOn.issue}, in review); it merges only after #${data.stackOn.pr} has merged.` : '');
     const given = data.numbers ? ` Numbers given: ${numbersText(data.numbers)}.` : '';
     // The marker first, the label second (lib/claim.mjs): a label without a marker would hold a slot with no worker
     // behind it. A rework leaves the others in review: their pull request is open, and only its lead goes back to work.
@@ -862,7 +912,7 @@ const commands = {
     });
     // A task reserved for a new worker counts against the daily cap. Reworks and the second call (with --ref) do not.
     if (!attach && !flags.rework) recordStart(ctx.slug, data.at);
-    print({ claimed: n, ...(also.length ? { also } : {}), role, ref: data.ref ?? null, ...(data.numbers ? { numbers: data.numbers, took } : {}) });
+    print({ claimed: n, ...(also.length ? { also } : {}), role, ref: data.ref ?? null, ...(data.numbers ? { numbers: data.numbers, took } : {}), ...(data.stackOn ? { stackOn: data.stackOn } : {}) });
   },
 
   /**
@@ -1037,6 +1087,7 @@ const commands = {
       pr,
       checks: requiredChecksState(pr, cfg.requiredChecks),
       titlePattern: cfg.titlePattern,
+      stacked: () => stackHoldOf(ctx, cfg, task, pr.sha),
       setStatus: (status) => ghApi('POST', `repos/${ctx.slug}/statuses/${pr.sha}`, status),
       merge: () => gh(mergeArgs(cfg, pr.number, ctx.R, pr.sha)),
     });
@@ -1744,7 +1795,7 @@ Manager
 Engine
   brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S] | round
   brief reviewer --job <issue> | rework --job <issue>
-  claim <issue> [--also 13,14] [--ref R --thread T] [--rework --reason R]
+  claim <issue> [--also 13,14] [--stack-on <pr>] [--ref R --thread T] [--rework --reason R]
   release <issue> --reason "..." [--block] [--no-worker] [--also 13,14]
   review-start <pr> [--ref R --thread T]      reserve a review (refused if held); record its reviewer  review-clear <pr>
                                               (for a job: --job <issue> instead of <pr>)

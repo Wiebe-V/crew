@@ -55,6 +55,8 @@ If the send fails, do not run `crew steered`: the next tick tries again. The pla
 
 If step 3 fails, run `crew release <issue> --reason "could not start a worker: <error>"`.
 
+An action with `stackOn` starts the task on the branch of a pull request that is still in review (the project set `stackOnReview`). Add `--stack-on <stackOn.pr>` to step 1, and only to step 1: the claim records the branch, and the brief from step 2 names it to the worker.
+
 A job starts the same way: `crew brief worker` gives a job's worker its own brief.
 
 Step 1 comes before the agent exists on purpose. If your turn dies between the two, the task is merely reserved and a later tick frees it; the other order could leave two workers on one task. Every action that starts an agent or a thread works this way: reserve, start, record. Step 4 is what tells the crew a worker exists: until it is done, the task counts as reserved and is released after a few minutes. If step 4 fails, run it again.
@@ -74,7 +76,7 @@ A reviewer is always a new agent. Never send a review to the worker that wrote t
 
 For a job, the same four steps with `--job <issue>` in place of `<pr>`: `crew review-start --job <issue>`, `crew brief reviewer --job <issue>`, title `"review job #<issue>"`, then `crew review-start --job <issue> --ref <taskId> --thread <childThreadId>`; if the start fails, `crew review-clear --job <issue>`. Its reviewer reads the world and changes nothing.
 
-### `rework` (a pull request needs more work: `reason` is `review`, `conflict` or `checks`)
+### `rework` (a pull request needs more work: `reason` is `review`, `conflict`, `checks`, `restack` or `stack-merged`)
 
 1. `crew brief rework <pr> --reason <reason>`
 2. If the action has a `thread` and not `fresh: true`: `t3_thread_send({ threadId: <thread>, message: <that text>, mode: "auto" })`. The worker that wrote the change still has it in context, so it fixes it fastest. If there is no thread, `fresh` is true, or the send fails: `delegate_task` as under `start`, with the rework text.
