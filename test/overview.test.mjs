@@ -14,7 +14,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 const { DEFAULT_CONFIG } = await import('../lib/model.mjs');
 const { plan } = await import('../lib/plan.mjs');
-const { jobReviewWord, overviewText, prReviewWord, projectRow, unreadableRow } = await import('../lib/overview.mjs');
+const { boardView, jobReviewWord, overviewText, prReviewWord, projectRow, unreadableRow } = await import('../lib/overview.mjs');
 const { readRecords, readState, writeState } = await import('../lib/state.mjs');
 const { mainCheckout, rememberFolder } = await import('../lib/snapshot.mjs');
 
@@ -206,4 +206,24 @@ test('the board shows a job review reserved with no reviewer apart from one bein
     ['reserved, no reviewer yet · freed if none starts', 'being reviewed', 'waiting for a reviewer (a reservation got none)'],
   );
   assert.equal(jobReviewWord(4, { reports: [] }, p), 'no report');
+});
+
+// ---- `crew board`: the whole board, rendered ------------------------------------------------------------------------
+
+/** `crew board` for a made-up board, as the command renders it once it has read GitHub. */
+function renderBoard({ issues = [], prs = [] }) {
+  const deps = Object.fromEntries(issues.map((i) => [i.number, { state: 'OPEN' }]));
+  const snap = { repo: 'someone/app', now: NOW, issues, prs, deps, runs: {}, releases: {}, jobs: {}, playbook: null, afterMerge: null, machine: { limits: null, paused: null, starts: [], maxAgents: null, others: [] } };
+  const c = { ...cfg(), source: { from: 'branch', branch: 'main', sha: 'abc1234', at: NOW } };
+  return boardView({ ctx: { slug: 'someone/app', public: false }, cfg: c, snap, p: plan(snap, c), done: [], answered: [], flagged: [], engine: { thread: null }, isProtected: true });
+}
+
+test('the board shows a task labelled in review with no open pull request, says what is wrong, and does not throw', () => {
+  const { board, text } = renderBoard({ issues: [task(7, 'in-review'), task(8, 'in-review')], prs: [pr(20, 8)] });
+  assert.deepEqual(board.inReview, [
+    { number: 7, title: 'task 7', pullRequest: null, review: 'in review, but no open pull request · the engine releases it to ready' },
+    { number: 8, title: 'task 8', pullRequest: 20, review: 'waiting for a reviewer' },
+  ]);
+  assert.match(text, /^In review \(2\)\n {2}#7 task 7 · in review, but no open pull request · the engine releases it to ready\n {2}#8 task 8 · PR #20 waiting for a reviewer$/m);
+  assert.doesNotMatch(text, /PR #\?/);
 });
