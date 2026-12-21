@@ -59,9 +59,11 @@ A job starts the same way: `crew brief worker` gives a job's worker its own brie
 
 Step 1 comes before the agent exists on purpose. If your turn dies between the two, the task is merely reserved and a later tick frees it; the other order could leave two workers on one task. Every action that starts an agent or a thread works this way: reserve, start, record. Step 4 is what tells the crew a worker exists: until it is done, the task counts as reserved and is released after a few minutes. If step 4 fails, run it again.
 
+**When a reserving call fails and its retry is refused as held.** A reserving call (`crew claim <issue>`, `crew review-start`, `crew after-merge start`, `crew asked`) can fail for you after GitHub took it, a network timeout for instance. Running it again is then refused: "reserved ... by another turn", or for `crew claim` "already in progress". Treat that refusal as you would any other: skip the action, start no agent, and do not release, clear or mark it done to get it back. You cannot tell your own failed call from another turn that is starting the agent right now, and clearing that turn's reservation would put a second agent on the same work. Nothing is lost: a reservation that gets no agent recorded frees itself after `startTimeoutMinutes` (a question's after 30 minutes), and a later tick plans the action again.
+
 ### `review` (a pull request has no verdict on its head commit)
 
-1. `crew review-start <pr>` reserves the review. If it refuses, another turn has this review: skip it, do not retry.
+1. `crew review-start <pr>` reserves the review. If it refuses, another turn has this review: skip it, do not retry. If it failed and its retry is refused, see "When a reserving call fails" under `start`.
 2. `crew brief reviewer <pr>`
 3. `delegate_task({ task: <that text>, title: "review #<pr>", role: "review", isolation: "worktree", mode: "async", target })`
 4. `crew review-start <pr> --ref <taskId> --thread <childThreadId>`

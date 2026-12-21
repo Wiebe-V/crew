@@ -14,7 +14,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 const { DEFAULT_CONFIG } = await import('../lib/model.mjs');
 const { plan } = await import('../lib/plan.mjs');
-const { overviewText, projectRow, unreadableRow } = await import('../lib/overview.mjs');
+const { jobReviewWord, overviewText, prReviewWord, projectRow, unreadableRow } = await import('../lib/overview.mjs');
 const { readRecords, readState, writeState } = await import('../lib/state.mjs');
 const { mainCheckout, rememberFolder } = await import('../lib/snapshot.mjs');
 
@@ -154,4 +154,36 @@ test('a command run in a worktree saves the project\'s main checkout, and leaves
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---- `crew board`: a review reserved with no reviewer is shown apart ---------------------------------------------
+
+const pr = (number, issue, over = {}) => ({ number, issue, title: `pr ${number}`, sha: `sha${number}`, isDraft: false, mergeable: 'MERGEABLE', checks: [], review: null, reviewRuns: [], verdicts: [], ...over });
+const pending = (number, issue, run) => pr(number, issue, { review: { state: 'PENDING', at: run.at }, reviewRuns: [{ role: 'reviewer', sha: `sha${number}`, ...run }] });
+const boardPlan = ({ issues = [], prs = [], jobs = {} }) => {
+  const deps = Object.fromEntries(issues.map((i) => [i.number, { state: 'OPEN' }]));
+  return plan({ now: NOW, issues, prs, deps, runs: {}, releases: {}, jobs, playbook: null, afterMerge: null }, cfg());
+};
+
+test('the board shows a review reserved with no reviewer apart from one being reviewed, and one whose reservation lapsed as waiting', () => {
+  const prs = [pending(10, 1, { ref: null, at: ago(3) }), pending(11, 2, { ref: 'R1', thread: 'T1', at: ago(3) }), pending(12, 3, { ref: null, at: ago(30) }), pr(13, 4)];
+  const p = boardPlan({ issues: [task(1, 'in-review'), task(2, 'in-review'), task(3, 'in-review'), task(4, 'in-review')], prs });
+  assert.deepEqual(
+    prs.map((x) => prReviewWord(x, p)),
+    ['reserved, no reviewer yet · freed if none starts', 'being reviewed', 'waiting for a reviewer (a reservation got none)', 'waiting for a reviewer'],
+  );
+  assert.equal(prReviewWord(pr(14, 5, { review: { state: 'SUCCESS', at: ago(1) } }), p), 'approved');
+});
+
+test('the board shows a job review reserved with no reviewer apart from one being reviewed', () => {
+  const report = { result: 'done', at: ago(40) };
+  const record = (run) => ({ reports: [report], verdicts: [], reviewRuns: [{ role: 'reviewer', report: report.at, ...run }], reviewCleared: [] });
+  const job = (n) => ({ ...task(n, 'in-review'), job: true, labels: ['task', 'job', 'in-review'] });
+  const jobs = { 1: record({ ref: null, at: ago(3) }), 2: record({ ref: 'R1', at: ago(3) }), 3: record({ ref: null, at: ago(30) }) };
+  const p = boardPlan({ issues: [job(1), job(2), job(3)], jobs });
+  assert.deepEqual(
+    [1, 2, 3].map((n) => jobReviewWord(n, jobs[n], p)),
+    ['reserved, no reviewer yet · freed if none starts', 'being reviewed', 'waiting for a reviewer (a reservation got none)'],
+  );
+  assert.equal(jobReviewWord(4, { reports: [] }, p), 'no report');
 });
