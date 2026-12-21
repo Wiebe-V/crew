@@ -67,6 +67,28 @@ test('the review of a job\'s report is held by its newest reviewer run, as a pul
   assert.equal(jobReviewHolder({ report: REPORT, job: record({ reviewRuns: [{ role: 'reviewer', ref: 'R1', report: REPORT, at: ago(61) }] }) }, now, 60), null);
 });
 
+test('the review of a job\'s report reserved with no reviewer is free after the start time limit, and planned again', () => {
+  const now = Date.parse(NOW);
+  const lapsed = record({ reviewRuns: [{ role: 'reviewer', ref: null, report: REPORT, at: ago(12) }] });
+  assert.equal(jobReviewHolder({ report: REPORT, job: lapsed }, now, 150, 10), null);
+  const p = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: lapsed } }), cfg({ reviewTimeoutMinutes: 150 }));
+  assert.deepEqual(p.actions, [{ do: 'review', issue: 1, title: 'job 1', job: true, report: REPORT, round: 1 }]);
+  assert.equal(p.running.reviewers, 0);
+  assert.deepEqual(p.reviewReserved, [{ issue: 1, job: true, at: ago(12), lapsed: true }]);
+  assert.match(p.notes.join(' '), /The review of job #1's report was reserved 12 minutes ago, but no reviewer was recorded, so it is planned again\./);
+  // Younger than the start time limit, it holds a reviewer, as before.
+  const young = record({ reviewRuns: [{ role: 'reviewer', ref: null, report: REPORT, at: ago(3) }] });
+  assert.equal(mayReserve(jobReviewHolder({ report: REPORT, job: young }, now, 150, 10), false), false);
+  const q = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: young } }), cfg());
+  assert.deepEqual(q.actions, []);
+  assert.equal(q.running.reviewers, 1);
+  assert.deepEqual(q.reviewReserved, [{ issue: 1, job: true, at: ago(3), lapsed: false }]);
+  // A recorded reviewer holds for the review time limit.
+  const started = record({ reviewRuns: [{ role: 'reviewer', ref: 'R1', report: REPORT, at: ago(100) }] });
+  assert.notEqual(jobReviewHolder({ report: REPORT, job: started }, now, 150, 10), null);
+  assert.deepEqual(plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: started } }), cfg({ reviewTimeoutMinutes: 150 })).actions, []);
+});
+
 test('a cleared review of a job is started again', () => {
   const cleared = record({ reviewRuns: [{ role: 'reviewer', ref: 'R1', report: REPORT, at: ago(200) }], reviewCleared: [{ at: ago(1) }] });
   assert.deepEqual(kinds(plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: cleared } }), cfg())), ['review:1']);
@@ -74,8 +96,18 @@ test('a cleared review of a job is started again', () => {
 
 test('reviews of jobs share the reviewers with pull requests', () => {
   const issues = [job(1, 'in-review'), job(2, 'in-review'), task(3, 'in-review')];
-  const p = plan(snap({ issues, prs: [pr(10, 3)], jobs: { 1: record(), 2: record() } }), cfg({ maxReviewers: 2 }));
-  assert.deepEqual(kinds(p), ['review:3', 'review:1']);
+  const p = plan(snap({ issues, prs: [pr(10, 3)], jobs: { 1: record(), 2: record() } }), cfg({ maxReviewers: 3 }));
+  assert.deepEqual(kinds(p).sort(), ['review:1', 'review:2', 'review:3']);
+  assert.equal(kinds(plan(snap({ issues, prs: [pr(10, 3)], jobs: { 1: record(), 2: record() } }), cfg({ maxReviewers: 2 }))).length, 2);
+});
+
+test('waiting job reports are reviewed oldest report first, before pull requests that are not priority', () => {
+  // A pull request's number and a report's time do not compare; jobs are few, so their reports go first.
+  const issues = [job(1, 'in-review'), job(2, 'in-review'), task(3, 'in-review'), task(4, 'in-review', { priority: true })];
+  const jobs = { 1: record({ reports: [report('done', ago(10))] }), 2: record({ reports: [report('done', ago(40))] }) };
+  const prs = [pr(11, 4), pr(10, 3)];
+  assert.deepEqual(kinds(plan(snap({ issues, prs, jobs }), cfg({ maxReviewers: 4 }))), ['review:4', 'review:2', 'review:1', 'review:3']);
+  assert.deepEqual(kinds(plan(snap({ issues, prs, jobs }), cfg({ maxReviewers: 2 }))), ['review:4', 'review:2']);
 });
 
 test('an approved job whose report says done is closed, also while paused', () => {
@@ -132,7 +164,7 @@ test('a limit that holds back a fresh rework of a job names the job in its note'
 test('job reports waiting for a free reviewer are counted as job reports', () => {
   const issues = [job(1, 'in-review'), job(2, 'in-review'), task(3, 'in-review'), task(4, 'in-review')];
   const p = plan(snap({ issues, prs: [pr(10, 3), pr(11, 4)], jobs: { 1: record(), 2: record() } }), cfg({ maxReviewers: 1 }));
-  assert.match(p.notes.join(' '), /1 pull request\(s\) and 2 job report\(s\) wait for a free reviewer\./);
+  assert.match(p.notes.join(' '), /2 pull request\(s\) and 1 job report\(s\) wait for a free reviewer\./);
 });
 
 test('a verdict on an earlier report does not count for a new one', () => {

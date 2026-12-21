@@ -441,9 +441,102 @@ test('a review reservation is free after the review time limit, or once `crew re
   assert.equal(reviewHolder({ sha: 'abc', runs: recent, status: { state: 'error', at: ago(2) } }, T, 60), null);
   // An error from before the reservation does not free it.
   assert.notEqual(reviewHolder({ sha: 'abc', runs: recent, status: { state: 'error', at: ago(9) } }, T, 60), null);
-  // The planner checks a reservation that was never completed as it checks a silent reviewer: no ref, so it is cleared.
-  const p = plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { review: { state: 'PENDING', at: ago(61) }, reviewRuns: [{ role: 'reviewer', ref: null, sha: 'sha10', at: ago(61) }] })] }), cfg());
-  assert.deepEqual(p.actions.map((a) => [a.do, a.role, a.ref]), [['check', 'reviewer', null]]);
+  // A reviewer that was recorded and has gone silent past the review time limit is checked.
+  const p = plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { review: { state: 'PENDING', at: ago(61) }, reviewRuns: [{ role: 'reviewer', ref: 'R1', sha: 'sha10', at: ago(61) }] })] }), cfg());
+  assert.deepEqual(p.actions.map((a) => [a.do, a.role, a.ref]), [['check', 'reviewer', 'R1']]);
+});
+
+// ---- reservations that never got their agent ----------------------------------------------------------------------
+
+// A review reserved by `crew review-start` without --ref: a pending status and a run marker with no reviewer.
+const reviewReservedAgo = (minutes, over = {}) => pr(10, 1, { review: { state: 'PENDING', at: ago(minutes) }, reviewRuns: [{ role: 'reviewer', ref: null, sha: 'sha10', at: ago(minutes) }], ...over });
+
+test('a review reserved with no reviewer is free after the start time limit, long before the review time limit', () => {
+  const runs = [{ role: 'reviewer', ref: null, sha: 'abc', at: ago(11) }];
+  assert.equal(reviewHolder({ sha: 'abc', runs }, T, 150, 10), null);
+  assert.equal(mayReserve(reviewHolder({ sha: 'abc', runs }, T, 150, 10), false), true);
+  // Exactly at the limit it has lapsed, as a claimed task without a worker is released then.
+  assert.equal(reviewHolder({ sha: 'abc', runs: [{ ...runs[0], at: ago(10) }] }, T, 150, 10), null);
+  // Without a start limit given, the default one applies.
+  assert.equal(reviewHolder({ sha: 'abc', runs }, T, 150), null);
+});
+
+test('a review reserved with no reviewer is planned again after the start time limit, and holds no reviewer', () => {
+  const p = plan(snap({ issues: [task(1, 'in-review')], prs: [reviewReservedAgo(25)] }), cfg({ reviewTimeoutMinutes: 150, maxReviewers: 1 }));
+  assert.deepEqual(p.actions, [{ do: 'review', pr: 10, issue: 1, title: 'task 1', sha: 'sha10', round: 1 }]);
+  assert.equal(p.running.reviewers, 0);
+  assert.equal(p.running.agents, 0);
+  assert.deepEqual(p.reviewReserved, [{ issue: 1, pr: 10, at: ago(25), lapsed: true }]);
+  assert.match(p.notes.join(' '), /The review of #10 was reserved 25 minutes ago, but no reviewer was recorded, so it is planned again\./);
+  // Its slot is free for another pull request: with one reviewer allowed, the lapsed one and a new one compete for it.
+  const two = plan(snap({ issues: [task(1, 'in-review'), task(2, 'in-review')], prs: [reviewReservedAgo(25), pr(11, 2)] }), cfg({ maxReviewers: 1 }));
+  assert.deepEqual(kinds(two), ['review:1']);
+  // Its checks are still waited for, as for any review.
+  const red = plan(snap({ issues: [task(1, 'in-review')], prs: [reviewReservedAgo(25, { checks: [{ name: 'ci', state: 'pending' }] })] }), cfg({ requiredChecks: ['ci'] }));
+  assert.deepEqual(red.actions, []);
+});
+
+test('a review reserved within the start time limit, or whose reviewer was recorded, holds as before', () => {
+  const young = plan(snap({ issues: [task(1, 'in-review')], prs: [reviewReservedAgo(5)] }), cfg({ maxReviewers: 1 }));
+  assert.deepEqual(young.actions, []);
+  assert.equal(young.running.reviewers, 1);
+  assert.deepEqual(young.reviewReserved, [{ issue: 1, pr: 10, at: ago(5), lapsed: false }]);
+  const runs = [{ role: 'reviewer', ref: null, sha: 'abc', at: ago(5) }];
+  assert.equal(mayReserve(reviewHolder({ sha: 'abc', runs }, T, 150, 10), false), false);
+  // A recorded reviewer holds for the review time limit, however long ago it started.
+  const started = { role: 'reviewer', ref: 'R1', thread: 'T1', sha: 'sha10', at: ago(100) };
+  const p = plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { review: { state: 'PENDING', at: ago(101) }, reviewRuns: [{ role: 'reviewer', ref: null, sha: 'sha10', at: ago(101) }, started] })] }), cfg({ reviewTimeoutMinutes: 150 }));
+  assert.deepEqual(p.actions, []);
+  assert.equal(p.running.reviewers, 1);
+  assert.deepEqual(p.reviewReserved, []);
+  assert.equal(mayReserve(reviewHolder({ sha: 'sha10', runs: [started] }, T, 150, 10), false), false);
+  assert.equal(mayReserve(reviewHolder({ sha: 'sha10', runs: [started] }, T, 150, 10), true), false);
+});
+
+test('after-merge steps reserved and never given an agent are free after the start time limit, and planned again', () => {
+  const sha = HEAD;
+  const reservedHere = { sha, ref: null, at: ago(15) };
+  assert.equal(afterMergeHolder({ sha, status: { state: 'running', at: ago(15) }, record: reservedHere }, T, 90, 10), null);
+  const p = plan(snap({ afterMerge: am('running', { at: ago(15), reserved: true }) }), cfg({ afterMergeTimeoutMinutes: 90 }));
+  assert.deepEqual(p.actions, [{ do: 'after-merge', sha }]);
+  assert.equal(p.running.afterMerge, 0);
+  assert.match(p.notes.join(' '), /after-merge steps for aaaaaaa were reserved 15 minutes ago, but no agent was recorded, so they hold nothing and are planned again/);
+  // Steps of an earlier commit reserved and never given an agent do not hold back the head's.
+  const earlier = { sha: 'b'.repeat(40), at: ago(15), ref: null, reserved: true };
+  assert.deepEqual(plan(snap({ afterMerge: am('queued', { earlier }) }), cfg()).actions, [{ do: 'after-merge', sha }]);
+});
+
+test('after-merge steps reserved within the start time limit, given an agent, or reserved elsewhere hold as before', () => {
+  const sha = HEAD;
+  assert.notEqual(afterMergeHolder({ sha, status: { state: 'running', at: ago(5) }, record: { sha, ref: null } }, T, 90, 10), null);
+  assert.deepEqual(plan(snap({ afterMerge: am('running', { at: ago(5), reserved: true }) }), cfg()).actions, []);
+  // An agent recorded: held for the after-merge time limit.
+  assert.notEqual(afterMergeHolder({ sha, status: { state: 'running', at: ago(30) }, record: { sha, ref: 'A1' } }, T, 90, 10), null);
+  const started = plan(snap({ afterMerge: am('running', { at: ago(30), ref: 'A1' }) }), cfg({ afterMergeTimeoutMinutes: 90 }));
+  assert.deepEqual(started.actions, []);
+  assert.equal(started.running.afterMerge, 1);
+  // No record of this machine's: nobody here can say it is a mere reservation, so it holds for the time limit.
+  assert.notEqual(afterMergeHolder({ sha, status: { state: 'running', at: ago(30) }, record: null }, T, 90, 10), null);
+  assert.deepEqual(plan(snap({ afterMerge: am('running', { at: ago(30) }) }), cfg({ afterMergeTimeoutMinutes: 90 })).actions, []);
+  const earlier = { sha: 'b'.repeat(40), at: ago(5), ref: null, reserved: true };
+  assert.deepEqual(plan(snap({ afterMerge: am('queued', { earlier }) }), cfg()).actions, []);
+});
+
+// ---- the order of the review queue --------------------------------------------------------------------------------
+
+test('with more reviews waiting than reviewers, priority tasks go first, then the oldest pull request', () => {
+  // GitHub lists open pull requests newest first.
+  const issues = [task(1, 'in-review'), task(2, 'in-review'), task(3, 'in-review'), task(4, 'in-review', { priority: true }), task(5, 'in-review')];
+  const prs = [pr(25, 5), pr(24, 4), pr(23, 3), pr(22, 2), pr(21, 1)];
+  assert.deepEqual(kinds(plan(snap({ issues, prs }), cfg({ maxReviewers: 3 }))), ['review:4', 'review:1', 'review:2']);
+  assert.deepEqual(kinds(plan(snap({ issues, prs }), cfg({ maxReviewers: 1 }))), ['review:4']);
+  // A pull request is a priority one when any task it covers is.
+  const group = [task(1, 'in-review'), task(2, 'in-review'), task(6, 'in-review', { priority: true })];
+  const covering = [pr(30, 2, { issues: [2, 6] }), pr(21, 1)];
+  assert.deepEqual(kinds(plan(snap({ issues: group, prs: covering }), cfg({ maxReviewers: 1 }))), ['review:2']);
+  // A review whose reservation lapsed takes its place by its number like any other.
+  const lapsed = [pr(12, 2), reviewReservedAgo(25)];
+  assert.deepEqual(kinds(plan(snap({ issues: [task(1, 'in-review'), task(2, 'in-review')], prs: lapsed }), cfg({ maxReviewers: 1 }))), ['review:1']);
 });
 
 test('after-merge steps reserved by `crew after-merge start` refuse a second reservation, and take their own agent', () => {

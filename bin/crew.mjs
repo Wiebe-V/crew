@@ -16,7 +16,7 @@ import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, forgetSnapshot, listStates, machineDefaults, machineLoad, machinePlaybookPath, machineProject, setMachineProject, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
-import { overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
+import { jobReviewWord, overviewText, prReviewWord, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { DIRTY, branchWorkQuery, decide, leftoversFolder, parseWorktrees, readBranchWork, removeTree, samePath, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
@@ -277,7 +277,10 @@ function refuseHeld(what, holder) {
   const at = holder.at ? ` at ${holder.at}` : '';
   const ids = [holder.ref && `agent ${holder.ref}`, holder.thread && `thread ${holder.thread}`].filter(Boolean).join(', ');
   const who = holder.reserved ? `reserved${at} by another turn, which is starting its agent or thread now` : `taken${at}${ids ? ` by ${ids}` : ''}`;
-  throw new CrewError(`Someone else has ${what}: ${who}. Skip it, do not retry.`);
+  // A reserving call can reach GitHub and still fail for its caller (a network timeout): its retry lands here. The
+  // reservation frees itself if no agent is recorded on it, so skipping is right in that case too.
+  const lapse = holder.reserved ? ' If it was your own reserving call that failed, it frees itself within minutes when no agent is recorded on it, and a later tick plans it again.' : '';
+  throw new CrewError(`Someone else has ${what}: ${who}. Skip it, do not retry.${lapse}`);
 }
 
 function findPr(snap, prNumber) {
@@ -378,16 +381,6 @@ const commands = {
       })
       // What can start comes first, in the order the engine will take it: priority, then the board's order.
       .sort((a, b) => Math.sign(a.waitsFor.length) - Math.sign(b.waitsFor.length) || startOrder(snap.order)(a, b));
-    const reviewWord = (pr) => ({ SUCCESS: 'approved', FAILURE: `sent back (round ${pr.verdicts.length})`, PENDING: 'being reviewed' })[pr?.review?.state] ?? 'waiting for a reviewer';
-    // A job's newest report, as the planner judges it: a verdict on it, a reviewer on it, or neither yet.
-    const jobWord = (t) => {
-      const j = snap.jobs?.[t.number] ?? {};
-      const report = (j.reports ?? []).at(-1);
-      if (!report) return 'no report';
-      const v = (j.verdicts ?? []).filter((x) => x.report === report.at).at(-1);
-      if (v) return v.result === 'approve' ? (report.result === 'done' ? 'approved' : 'failure confirmed') : `sent back (round ${(j.verdicts ?? []).filter((x) => x.result === 'reject').length})`;
-      return (j.reviewRuns ?? []).some((r) => r.report === report.at) ? 'being reviewed' : 'waiting for a reviewer';
-    };
     const board = {
       repo: ctx.slug,
       public: ctx.public,
@@ -395,7 +388,7 @@ const commands = {
       // A task reserved for a worker that was never started holds a slot, but nobody works on it: shown apart.
       working: by('in-progress').filter((t) => !p.reserved.includes(t.number)).map((t) => ({ number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null })),
       reserved: by('in-progress').filter((t) => p.reserved.includes(t.number)).map((t) => ({ number: t.number, title: t.title })),
-      inReview: tasks.filter(reviewing).map((t) => (t.job ? { number: t.number, title: t.title, job: true, pullRequest: null, review: jobWord(t) } : { number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null, review: reviewWord(prOf(t)) })),
+      inReview: tasks.filter(reviewing).map((t) => (t.job ? { number: t.number, title: t.title, job: true, pullRequest: null, review: jobReviewWord(t.number, snap.jobs?.[t.number], p) } : { number: t.number, title: t.title, pullRequest: prOf(t)?.number ?? null, review: prReviewWord(prOf(t), p) })),
       ready,
       blocked: by('blocked').map((t) => ({ number: t.number, title: t.title })),
       drafts: by('draft').filter((t) => !reviewing(t)).map((t) => ({ number: t.number, title: t.title })),
@@ -1036,8 +1029,8 @@ const commands = {
 
   /**
    * Without --ref, reserves the review of the pull request's head commit before its reviewer is started; with --ref,
-   * records that reviewer. Refuses while a review of that commit is held: reserved or started within the review time
-   * limit, and not cleared since with `crew review-clear`.
+   * records that reviewer. Refuses while a review of that commit is held: started within the review time limit, or
+   * reserved within `startTimeoutMinutes` with no reviewer recorded, and not cleared since with `crew review-clear`.
    */
   async 'review-start'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
@@ -1048,7 +1041,7 @@ const commands = {
       const { job, report } = openJob(ctx, jobN);
       if (!report) throw new CrewError(`Job #${jobN} has no report to review yet.`);
       const ref = typeof flags.ref === 'string' ? flags.ref : null;
-      const holder = jobReviewHolder({ report: report.at, job }, Date.now(), cfg.reviewTimeoutMinutes);
+      const holder = jobReviewHolder({ report: report.at, job }, Date.now(), cfg.reviewTimeoutMinutes, cfg.startTimeoutMinutes);
       if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the review of job #${jobN}'s report of ${report.at}`, holder);
       const words = ref ? 'Review started.' : 'Review reserved: a reviewer is being started.';
       comment(ctx, 'issue', jobN, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, report: report.at, at: now() })}`);
@@ -1060,7 +1053,7 @@ const commands = {
     const fresh = ghJson(['pr', 'view', String(pr.number), ...ctx.R, '--json', 'headRefOid,comments']);
     const sha = fresh.headRefOid;
     const status = commitStatuses(ctx, sha).find((s) => s.context === REVIEW_CONTEXT);
-    const holder = reviewHolder({ sha, runs: readMarkers(fresh.comments, 'run'), status: status ? { state: status.state, at: status.created_at } : null }, Date.now(), cfg.reviewTimeoutMinutes);
+    const holder = reviewHolder({ sha, runs: readMarkers(fresh.comments, 'run'), status: status ? { state: status.state, at: status.created_at } : null }, Date.now(), cfg.reviewTimeoutMinutes, cfg.startTimeoutMinutes);
     const ref = typeof flags.ref === 'string' ? flags.ref : null;
     if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the review of #${pr.number} at ${sha.slice(0, 7)}`, holder);
     ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, { state: 'pending', context: REVIEW_CONTEXT, description: 'A crew reviewer is on it' });
@@ -1155,7 +1148,7 @@ const commands = {
       // The engine passes the action's commit: a merge between the brief and this call must not move the mark.
       const sha = afterMergeCommit(ctx, cfg, flags);
       const record = readProjectState(ctx.slug).afterMerge ?? null;
-      const holder = afterMergeHolder({ sha, status: afterMergeStatus(commitStatuses(ctx, sha)), record }, Date.now(), cfg.afterMergeTimeoutMinutes);
+      const holder = afterMergeHolder({ sha, status: afterMergeStatus(commitStatuses(ctx, sha)), record }, Date.now(), cfg.afterMergeTimeoutMinutes, cfg.startTimeoutMinutes);
       if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the after-merge steps of ${sha.slice(0, 7)}`, holder);
       setAfterMerge(ctx, sha, 'pending', AFTER_MERGE_RUNNING);
       // A T3 Code task id does not fit in a status description, and means nothing on another machine.
