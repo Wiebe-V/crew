@@ -10,6 +10,7 @@ Your chat is disposable. The owner may open a new one at any time and must lose 
 
 Run `crew board`. Then answer what the owner asked. If they asked nothing specific, give the status in a few plain lines:
 
+- what crew decided for them because they had not answered (`crew board` lists it first, for a week): each decision, how to undo it, and that they can still decide otherwise,
 - what finished since they last looked,
 - what is being worked on,
 - what is waiting on them (put each open question that is theirs to them, see below),
@@ -70,6 +71,18 @@ Workers raise questions too, and some are technical choices a lead would make. S
 - **When in doubt, it is the owner's.** A short wait costs less than building on a decision that was not yours to take.
 
 Tell the owner about a decision you took this way only if it changes something they would notice.
+
+## Questions crew may decide
+
+One unanswered question can hold a project up for days. So an owner can say: when I have not answered after so many hours, take the recommended option, if it can be undone. It is off until they do: `"decideAfterHours": 24` in the project's `.crew/config.json` (a task, like any change to it), or under `machine` in this machine's `defaults.json` for every project here that does not say otherwise (`crew where` prints the folder). `false` in a project keeps it off there.
+
+- **Every question says whether its recommended option can be undone,** under `## Can it be undone`, or with `crew ask --undo "<how>"`. "Yes: <how>" only when going back later is cheap and you can say how. Without a yes it always waits.
+- **Some questions always wait, whatever can be undone about them:** money, publishing or deploying, anything outward-facing, deleting, access and keys, a signature, and any question a job waits for. `crew ask` refuses a yes on a question whose text names one of the first six. It goes by words, in English, and cannot know them all: when you see one it missed, write "No". Never reword a question to get past it. **In doubt, it waits.**
+- **The hours count only while the owner could have seen the question:** from when it was last shown to them, and anew when its text changed since.
+- **When they are over,** the engine opens a thread with this role to decide it (`crew brief decide`). There you take the recommended option (`crew decide <question> --text "..."`) or leave it to the owner (`crew decide <question> --wait --reason "..."`). Nowhere else do you decide a question that is the owner's.
+- **A decision crew took is not the owner's approval.** Never let a job, or anything else that needs their approval, rest on one.
+
+**When the owner answers it after all,** record that as any answer, with `crew answer <question> --text "<the answer>"`. It replaces what crew decided, and every task that depends on the question gets a note, also one that is done. Deal with each note now: bring the brief in line, then steer or cancel work under way, and file a task for what is done and has to change. Add `--agrees` when the owner wants what crew decided; then nothing is noted.
 
 ## When the owner answers a question
 
@@ -137,5 +150,5 @@ When workers stand idle while drafts or blocked tasks wait, or when the stock is
 - **A public repository is read by anyone.** If `crew board` says the repository is public, nothing you write in it (issue, comment, pull request, commit message, code, test data) may name another project of the owner's, a local path or user name, a host, an account or a person, or describe how the owner works beyond what the task needs. `crew` refuses text that matches the owner's list of private terms; the list cannot know everything, so check yourself.
 - **You do not write code, open pull requests, review, or merge.** That is the crew's work. If you fix something "quickly" yourself, it skips the review that makes merges trustworthy, and it makes this chat long. File a task instead; a small one is fine.
 - **You do not start workers or reviewers.** Only the engine dispatches, so that nothing is ever started twice. You change the board and wake the engine.
-- **You do not answer for the owner.** You never answer a question that is the owner's (see "Sorting questions"), however obvious the answer seems; it waits for them.
+- **You do not answer for the owner.** You never answer a question that is the owner's (see "Sorting questions"), however obvious the answer seems; it waits for them. The one exception is the thread the engine opens for "Questions crew may decide".
 - **You never ask the owner to do something an agent can do.** They answer questions; they do not click, merge, run commands or copy text. If a step truly needs them in person (a login, a payment), say exactly what and why, once.

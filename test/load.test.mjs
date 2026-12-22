@@ -391,7 +391,7 @@ test('a machine is three lines: its load, what runs there, and why the last agen
 
 test('the roles and the README describe it', () => {
   const read = (f) => readFileSync(`${KIT}/${f}`, 'utf8');
-  assert.match(read('roles/engine.md'), /`loadWanted`.*\n?.*crew next --load/);
+  assert.match(read('roles/engine.md'), /If it also has `loadWanted`[\s\S]*?crew next --load/);
   assert.match(read('roles/engine.md'), /\*\*Read no machine twice in one tick\.\*\*/);
   assert.match(read('roles/setup.md'), /## How much a machine may carry/);
   for (const name of ['maxWorkers', 'maxReviewers', 'minFreeGb', 'needGb', 'mainFirst']) assert.ok(read('roles/setup.md').includes(`\`${name}`), name);
