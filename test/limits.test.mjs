@@ -253,6 +253,7 @@ describe('the commands, end to end', { concurrency: 3 }, () => {
     const text = (await crew('overview')).out;
     assert.match(text, /GitHub's hourly limits for this login\n {2}GraphQL: used up, resets at [\d-]+ [\d:]+ UTC\n {2}REST: 4500 of 5000 left, resets at 2030-01-01 00:00 UTC/);
     const data = JSON.parse((await crew('overview', '--json')).out);
-    assert.deepEqual(data.limits.map((l) => [l.limit, l.left, l.resetAt]), [['graphql', 0, soon], ['core', 4500, '2030-01-01T00:00:00.000Z']]);
+    assert.deepEqual(data.limits.map((l) => l.of), ['login']);
+    assert.deepEqual(data.limits[0].limits.map((l) => [l.limit, l.left, l.resetAt]), [['graphql', 0, soon], ['core', 4500, '2030-01-01T00:00:00.000Z']]);
   });
 });

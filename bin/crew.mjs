@@ -13,7 +13,7 @@ import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
-import { RESTACK, afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, hostInDate, hostIsDown, roundState, stackHold, stackOf, waitsForWork } from '../lib/plan.mjs';
+import { RESTACK, afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, hostInDate, hostIsDown, roundState, stackHold, stackOf, statusesToSet, waitsForWork } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, editLabels, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote } from '../lib/snapshot.mjs';
 import { authorsOf, markedIssue, markedLists, peopleOf } from '../lib/writers.mjs';
@@ -22,19 +22,21 @@ import { CRITERIA_ADVICE, criteriaProblems } from '../lib/criteria.mjs';
 import { outdatedHere, someFiles } from '../lib/outdated.mjs';
 import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
-import { giveVerdict, mergeIfApproved } from '../lib/verdict.mjs';
+import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
+import { examineApp } from '../lib/app.mjs';
+import { actsAsApp, signIn } from '../lib/identity.mjs';
 import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, forgetSnapshot, listStates, machineAutoUpgrade, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, setMachineProject, privateTermsPath, pruneAnswers, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
+import { HOME, forgetSnapshot, listStates, machineApp, machineAutoUpgrade, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { boardView, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { DIRTY, branchWorkQuery, decide, leftoversFolder, parseWorktrees, readBranchWork, removeTree, samePath, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
-import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
+import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, requiredReviewApp, waitUntil } from '../lib/setup.mjs';
 import { tryVersion } from '../lib/trial.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -102,7 +104,7 @@ function viewIssues(ctx, numbers, talk = () => true) {
   });
   const people = peopleOf(ctx.slug, { foreign });
   people.learnSync([...rows.flatMap(authorsOf), ...editorLogins(q, rows)]);
-  return walk(withEditors(q, ctx.slug, people.writes, rows)).map((row) => markedIssue(ctx.slug, { ...row, comments: talk(row) ? walk(commentsOn(q, ctx.slug, row.number)) : [] }, { foreign }));
+  return walk(withEditors(q, ctx.slug, people.outside, rows)).map((row) => markedIssue(ctx.slug, { ...row, comments: talk(row) ? walk(commentsOn(q, ctx.slug, row.number)) : [] }, { foreign }));
 }
 
 const viewIssue = (ctx, n) => viewIssues(ctx, [n])[0];
@@ -266,6 +268,7 @@ async function overviewRow(record) {
   const root = record.folder && existsSync(record.folder) ? record.folder : null;
   const ctx = { slug: record.repo, root, R: ['-R', record.repo] };
   try {
+    await signIn('overview', { pos: [], flags: {} }, ctx.slug);
     const cfg = loadConfig(ctx);
     const snap = await loadSnapshot(ctx, cfg);
     const p = plan(snap, cfg);
@@ -449,6 +452,29 @@ function createRoundIssue(ctx) {
   return Number(url.split('/').pop());
 }
 
+/**
+ * Sets the review statuses that verdicts handed in still wait for, as crew's own App (`statusesToSet` in lib/plan.mjs),
+ * and shows them in `snap`. Returns a note per one that failed: its verdict counts all the same, and `crew merge` sets
+ * the status before it merges.
+ */
+function setHandedInStatuses(ctx, snap) {
+  const notes = [];
+  if (!projectApp(ctx.slug)?.keyFile) return notes;
+  for (const { pr: n, sha, result } of statusesToSet(snap.prs)) {
+    const status = verdictStatus(result);
+    try {
+      ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, status);
+      const pr = snap.prs.find((p) => p.number === n);
+      pr.review = { state: status.state.toUpperCase(), at: now() };
+      delete pr.foreignStatus;
+    } catch (e) {
+      if (!(e instanceof CrewError) || e instanceof LimitError) throw e;
+      notes.push(`The ${REVIEW_CONTEXT} status of pull request #${n} could not be set: ${reasonOf(e)}`);
+    }
+  }
+  return notes;
+}
+
 /** What `crew next` prints when GitHub answers. `always`: what it prints either way. */
 async function tick(ctx, always) {
   // The machine's GitHub Project, brought in line first. It is for people: whatever goes wrong there is one note,
@@ -465,7 +491,9 @@ async function tick(ctx, always) {
   // commands that follow.
   const cfgP = loadConfigFresh(ctx);
   const [cfg, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { fresh: true })]);
-  const p = withNote(plan(snap, cfg), boardNote);
+  // Verdicts reviewers handed in become statuses first, on a project where only crew's own App sets those.
+  const statusNotes = setHandedInStatuses(ctx, snap);
+  const p = [boardNote, ...statusNotes].reduce(withNote, plan(snap, cfg));
   // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
   // Its heartbeat says how soon they may take the count for a dead engine's (`othersRunning` in lib/plan.mjs).
   const onHosts = (p.running.hosts ?? []).filter((h) => h.environmentId && h.agents + h.starting > 0);
@@ -534,7 +562,16 @@ const commands = {
     const projects = [];
     for (const record of readRecords().sort((a, b) => a.repo.localeCompare(b.repo))) projects.push(await overviewRow(record));
     // Last, so that it counts what reading the projects took.
-    const limits = limitsLeft((args) => sh('gh', args, { allowFail: true })).map(({ resetAt, ...l }) => ({ ...l, ...(resetAt ? { resetAt: new Date(resetAt).toISOString() } : {}) }));
+    const ask = (args) => sh('gh', args, { allowFail: true });
+    const iso = (list) => list.map(({ resetAt, ...l }) => ({ ...l, ...(resetAt ? { resetAt: new Date(resetAt).toISOString() } : {}) }));
+    const limits = [{ of: 'login', limits: iso(limitsLeft(ask)) }];
+    // crew's own GitHub App has limits of its own, one pair for each account it is installed on. Asked as the App, which
+    // the projects above signed in as.
+    for (const { repo } of projects) {
+      const app = projectApp(repo);
+      const of = `${app?.slug} on ${repo.split('/')[0]}`;
+      if (app?.keyFile && !limits.some((l) => l.of === of)) limits.push({ of, limits: iso(limitsLeft(ask, repo)) });
+    }
     const data = { at: new Date().toISOString(), machine, limits, projects };
     if (flags.json) return print(data);
     print(overviewText({ machine, limits, projects, now: data.at }));
@@ -1267,7 +1304,7 @@ const commands = {
       readHead: () => headOf(ctx, cfg),
       queue: (sha) => setAfterMerge(ctx, sha, 'pending', AFTER_MERGE_QUEUED),
     });
-    print({ merged: true, pr: pr.number, issue: task.number, ...(others.length ? { also: others.map((t) => t.number) } : {}), ...(gate.statusSet ? { reviewStatus: 'set from the reviewer\'s verdict, whose status call had failed' } : {}), commit, afterMerge, ...(queuedOn && queuedOn !== commit ? { afterMergeOn: queuedOn } : {}) });
+    print({ merged: true, pr: pr.number, issue: task.number, ...(others.length ? { also: others.map((t) => t.number) } : {}), ...(gate.statusSet ? { reviewStatus: pr.byApp ? 'set from the reviewer\'s verdict' : 'set from the reviewer\'s verdict, whose status call had failed' } : {}), commit, afterMerge, ...(queuedOn && queuedOn !== commit ? { afterMergeOn: queuedOn } : {}) });
   },
 
   /**
@@ -1703,16 +1740,19 @@ const commands = {
     const body = readText(flags).trim();
     const result = flags.approve ? 'approve' : 'reject';
     // The comment and the status are two calls; lib/verdict.mjs tries the status again, and a second run of this
-    // command after a failed one adds no second comment.
+    // command after a failed one adds no second comment. Where crew has an App of its own, this command, run by a
+    // reviewer, does not act as it: the comment is the verdict, and the engine sets the status.
+    const engineSets = Boolean(projectApp(ctx.slug));
     const { commented } = giveVerdict({
       pr,
       result,
       body,
       at: now(),
       comment: (text) => comment(ctx, pr.number, text),
-      setStatus: (status) => ghApi('POST', `repos/${ctx.slug}/statuses/${pr.sha}`, status),
+      setStatus: engineSets ? null : (status) => ghApi('POST', `repos/${ctx.slug}/statuses/${pr.sha}`, status),
     });
-    print({ verdict: result, pr: pr.number, sha: pr.sha, ...(commented ? {} : { comment: 'already there from an earlier run; only the status was set' }) });
+    const already = engineSets ? 'already there from an earlier run' : 'already there from an earlier run; only the status was set';
+    print({ verdict: result, pr: pr.number, sha: pr.sha, ...(commented ? {} : { comment: already }), ...(engineSets ? { status: "handed in: the engine sets it as crew's own GitHub App on its next tick" } : {}) });
   },
 
   // ---- housekeeping ----------------------------------------------------------------------------------------------
@@ -1816,9 +1856,17 @@ const commands = {
     print({ repo: ctx.slug, labels: 'ok', files, playbook: playbook.number, protected: isProtected(ctx), next: 'Run `crew role setup` and follow it from "Start the engine".' });
   },
 
+  /**
+   * The rule that nothing merges without a passing review: `crew protect [--app | --no-app]`. With --app, GitHub takes
+   * the review status from crew's own App only; --no-app takes that back. Without either it stays as it is.
+   */
   protect({ flags }) {
     const { ctx, cfg } = load(flags);
-    print({ ruleset: RULESET_NAME, ...protect(ctx, cfg), afterMergeBaseline: setupBaseline(ctx, cfg) });
+    if (flags.app && flags['no-app']) throw new CrewError('Give either --app or --no-app, not both.');
+    const app = flags.app ? projectApp(ctx.slug) : null;
+    // Without the key nothing here could set the status, and no pull request would ever merge again.
+    if (flags.app && !app?.keyFile) throw new CrewError(`This machine cannot act as a GitHub App for ${ctx.slug} (machine.app in defaults.json), so nothing could set the status that --app asks for. See \`crew role setup\`, "A GitHub identity of its own".`);
+    print({ ruleset: RULESET_NAME, ...protect(ctx, cfg, { appId: flags.app ? app.id : flags['no-app'] ? null : undefined }), afterMergeBaseline: setupBaseline(ctx, cfg) });
   },
 
   /** Creates a new private repository with crew on it: `crew new <name> [--dir <folder>] [--description "..."]`. */
@@ -1874,6 +1922,8 @@ const commands = {
 
   /** Where crew runs from and where it keeps this machine's own settings. */
   where() {
+    // Checked before the settings are printed: a private key pasted into them is refused here, not shown.
+    const app = machineApp();
     print({
       kit: KIT,
       command: CREW,
@@ -1888,6 +1938,8 @@ const commands = {
         .filter((r) => r.limits || r.paused)
         .map((r) => ({ repo: r.repo, limits: r.limits ?? null, paused: r.paused ?? null })),
       agents: agentsOnMachine(),
+      // crew's own GitHub App, by name, and the projects it is set up for.
+      app: app && { slug: app.slug, key: Boolean(app.keyFile), projects: Object.keys(app.projects) },
       documentation: HOMEPAGE || null,
     });
   },
@@ -1991,9 +2043,14 @@ const commands = {
     if (!state.thread) problems.push('No engine registered on this machine. See roles/setup.md, "Start the engine".');
     problems.push(...loadChores(ctx).problems);
     problems.push(...boardProblems());
+    // crew's own GitHub App: what its installation may do, and what is missing or too wide (lib/app.mjs).
+    const app = projectApp(ctx.slug);
+    const examined = app ? await examineApp(app, ctx.slug) : null;
+    if (examined) problems.push(...examined.problems);
+    if (app?.keyFile && requiredReviewApp(ctx) !== app.id) problems.push("GitHub takes the review status from anyone who can write, not only from crew's own GitHub App. Run `crew protect --app`.");
     // What is not wrong, but costs something the owner should know of.
     const notes = cfg.missing ? [] : [requiredChecksNote(cfg)].filter(Boolean);
-    print({ repo: ctx.slug, ok: problems.length === 0, problems, notes, snapshot, config: cfg.missing ? null : cfg, engine: state });
+    print({ repo: ctx.slug, ok: problems.length === 0, problems, notes, snapshot, ...(examined ? { app: examined.app } : {}), config: cfg.missing ? null : cfg, engine: state });
   },
 
   help() {
@@ -2076,7 +2133,8 @@ Housekeeping
 Setup
   new <name> [--dir D] [--description "..."]  a new private repository with crew on it
   init                                        put crew on the repository in this folder
-  protect                                     require a passing crew/review status to merge
+  protect [--app | --no-app]                  require a passing crew/review status to merge; --app: set by crew's own
+                                              GitHub App (setup role, "A GitHub identity of its own")
   doctor                                      check the setup, and time one read of the board
   install-skill <skills folder>               once per machine: let any chat know crew exists
   role <name>                                 print a role's instructions      template task | question | import
@@ -2106,7 +2164,12 @@ try {
   version = versionToRun(KIT, { back: name === 'upgrade' && Boolean(flags.back) });
   if (version) await import(pathToFileURL(version).href);
   else if (!commands[name]) throw new CrewError(`Unknown command "${name}". Run \`crew help\`.`);
-  else await commands[name]({ pos: pos.slice(1), flags });
+  else {
+    const given = { pos: pos.slice(1), flags };
+    // As crew's own GitHub App or as the login: lib/identity.mjs decides. `overview` signs in per project.
+    if (actsAsApp(name, given) && name !== 'overview' && machineApp()) await signIn(name, given, repoContext(flags).slug);
+    await commands[name](given);
+  }
 } catch (e) {
   if (!(e instanceof CrewError)) throw e;
   process.stderr.write(`crew: ${e.message}\n`);

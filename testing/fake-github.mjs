@@ -8,7 +8,8 @@
 // out is by the owner. Also: `config` (the settings on the default branch), `files` (other files there, by path), `sha`
 // (its head), `statuses` (of a commit of it), `rights` (login to permission), `compared`, `visibility`, `limited` (a key
 // that may not read checks) with `prStatuses`, `jobs` and `actions`, `cards` (of the GitHub Project), and
-// `refuse(args)`, which makes a call fail with what it returns.
+// `refuse(args)`, which makes a call fail with what it returns, and `elsewhere`, the boards of other repositories by
+// `owner/name`.
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -16,7 +17,8 @@ import { pathToFileURL } from 'node:url';
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 const OWNER = { __typename: 'User', login: 'acme' };
 const actor = (a) => (a === undefined ? OWNER : a);
-const user = (a) => (a ? { login: a.login, type: a.__typename ?? 'User' } : null);
+// REST calls an app `slug[bot]`, where GraphQL gives its slug.
+const user = (a) => (a ? { login: a.__typename === 'Bot' ? `${a.login}[bot]` : a.login, type: a.__typename ?? 'User' } : null);
 const idOf = (n, c, k) => c.id ?? n * 1000 + k;
 
 const asIssue = (i, pr = false) => ({
@@ -48,7 +50,8 @@ const asComment = (n) => (c, k) => ({
 function rest(b, path) {
   const url = new URL(path, 'https://api.example.test/');
   const get = (name, or = null) => url.searchParams.get(name) ?? or;
-  const [, , , ...rest] = url.pathname.slice(1).split('/');
+  const [, owner, name, ...rest] = url.pathname.slice(1).split('/');
+  b = b.elsewhere?.[`${owner}/${name}`] ?? b;
   const p = rest.join('/');
   const ok = (value) => ({ status: 200, value });
   const none = { status: 404, value: { message: 'Not Found' } };
@@ -92,7 +95,7 @@ function rest(b, path) {
     const text = file === '.crew/config.json' && b.config !== undefined ? (typeof b.config === 'string' ? b.config : JSON.stringify(b.config)) : b.files?.[file];
     return text == null ? none : ok({ content: Buffer.from(text).toString('base64') });
   }
-  if (/^commits\/[^/]+\/statuses$/.test(p)) return ok(b.statuses ?? []);
+  if ((m = /^commits\/([^/]+)\/statuses$/.exec(p))) return ok(((b.prs ?? []).some((x) => x.headRefOid === m[1]) ? b.prStatuses : b.statuses)?.map((s) => ({ ...s, creator: user(actor(s.creator)) })) ?? []);
   if (/^commits\/[^/]+\/status$/.test(p)) return ok({ state: 'pending', statuses: b.prStatuses ?? [] });
   if (/^commits\/[^/]+$/.test(p)) return ok({ sha });
   // What `--jq` leaves of a comparison (lib/outdated.mjs): not behind, unless the board says which files each side changed.
@@ -120,7 +123,7 @@ function graphql(b, args, input) {
   const node = (i) => ({ ...i, __typename: typename(i), state: i.state ?? 'OPEN', author: actor(i.author), editor: i.editor ?? null, lastEditedAt: i.lastEditedAt ?? null, body: i.body ?? '', labels: { nodes: (i.labels ?? []).map((name) => ({ name })) }, comments: { totalCount: (i.comments ?? []).length, nodes: (i.comments ?? []).map((c) => ({ author: OWNER, ...c })).slice(-100) } });
   const pull = (p) => {
     const rollup = p.statusCheckRollup ?? [
-      ...(b.prStatuses ?? []).map((s) => ({ __typename: 'StatusContext', context: s.context, state: s.state.toUpperCase(), createdAt: s.created_at })),
+      ...(b.prStatuses ?? []).map((s) => ({ __typename: 'StatusContext', context: s.context, state: s.state.toUpperCase(), createdAt: s.created_at, creator: actor(s.creator) })),
       ...(b.jobs ?? []).map((j) => ({ __typename: 'CheckRun', name: j.name, status: j.status.toUpperCase(), conclusion: (j.conclusion ?? '').toUpperCase() })),
     ];
     // GitHub gives the rest of the answer, and null for each check it refuses.
@@ -220,17 +223,21 @@ export function written({ args, input }) {
 /** The file to load before crew (`--import`), after which every `gh` it starts is this program. FAKE_BOARD names the board's file, FAKE_LOG where to log each call. */
 export const PRELOAD = new URL('./preload.mjs', import.meta.url).href;
 
-/** The calls logged in a file: `[{ args, input }]`. */
+/** The calls logged in a file: `[{ args, input, as }]`, `as` being 'app' for one made with a token of its own. */
 export const logged = (file) => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
   const input = args.includes('-') ? readFileSync(0, 'utf8') : '';
-  if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ args, input })}\n`);
+  const token = process.env.GH_TOKEN;
+  if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ args, input, as: token ? 'app' : 'login' })}\n`);
   const board = JSON.parse(readFileSync(process.env.FAKE_BOARD, 'utf8'));
   // A refusal in a file: the first of `refusals` whose `match` is in the call, until a call names its limit.
-  const hit = (board.refusals ?? []).find((r) => args.join(' ').includes(r.match) && !(r.except && args.join(' ').includes(r.except)));
-  const r = hit ? { status: 1, stdout: hit.stdout ?? '', stderr: hit.stderr } : answer(board, args, input);
+  const hit = (board.refusals ?? []).find((r) => (!r.as || r.as === (token ? 'app' : 'login')) && args.join(' ').includes(r.match) && !(r.except && args.join(' ').includes(r.except)));
+  // gh does not do this; if it, or anything it calls, ever repeats its token, crew must not pass it on (FAKE_LEAK).
+  const leak = process.env.FAKE_LEAK && args[0] === 'pr' ? { stderr: `bad credentials: ${token} ${token}` } : null;
+  const bad = leak ?? hit;
+  const r = bad ? { status: 1, stdout: bad.stdout ?? '', stderr: bad.stderr } : answer(board, args, input);
   process.stdout.write(r.stdout);
   process.stderr.write(r.stderr);
   process.exitCode = r.status;
