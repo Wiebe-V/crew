@@ -422,6 +422,8 @@ const commands = {
       models: cfg.models,
       heartbeatMinutes: cfg.heartbeatMinutes,
       engine: engineState(ctx),
+      // The version of crew that made this plan: the rest of the tick runs with it.
+      command: CREW,
       tickPrompt: TICK_PROMPT,
       // The machine's "Engine" rules come with the project's; its text stays on this machine, printed here only.
       playbook: { engine: mergeRules(sections(readMachinePlaybook()), book, ['engine']) || null },

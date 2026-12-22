@@ -110,6 +110,8 @@ test('an engine in the middle of a tick stays on its version when the machine go
   const begins = () => crewIn(checkout, home, 'role', 'engine').out;
   const tick = begins();
   assert.match(tick, /second: run crew next/);
+  // Woken by a result, it is not given the role again: that tick begins with the checkout's command too.
+  assert.ok(tick.includes(`Begin it with \`node "${checkout}/bin/crew.mjs" next\``), tick);
   const named = /run: {2}node "(.+)\/bin\/crew\.mjs"/.exec(tick)[1];
   assert.equal(named, `${VERSIONS_DIR}/v9.0.1`);
 
