@@ -12,7 +12,7 @@ import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
 import { RESTACK, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, soonTaken, stackHold, stackOf, statusesToSet, waitsForWork, withAttempts } from '../lib/plan.mjs';
@@ -29,12 +29,15 @@ import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs'
 import { carryOut, closingSteps, stepsOf, subject, tickText } from '../lib/run.mjs';
 import { t3Agents } from '../lib/agents.mjs';
 import { examineApp } from '../lib/app.mjs';
-import { actsAsApp, signIn } from '../lib/identity.mjs';
+import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
 import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, measureHere, machinePlaybookPath, machineProject, machineSandbox, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, writeState } from '../lib/state.mjs';
+import { HOME, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, measureHere, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
+import { readWorkerKey, runWithKey, useWorkerKey, withWorkerKey } from '../lib/worker-key.mjs';
+import { LOGIN, WORKERS, examineKey, loginNotes, workerFindings } from '../lib/key-rights.mjs';
 import { boardView, machineLines, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
+import { escalationKey, escalationQuestion } from '../lib/escalate.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { DIRTY, decide, leftoversFolder, parseWorktrees, samePath, taskOfBranch } from '../lib/cleanup.mjs';
 import { readWorktreeFacts } from '../lib/cleanup-reads.mjs';
@@ -46,7 +49,7 @@ import { tryVersion } from '../lib/trial.mjs';
 import { lastSign, leaveSign, signsNow, watch } from '../lib/watch.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -332,6 +335,32 @@ function boardProblems() {
   return problems;
 }
 
+/**
+ * What the keys in use may do on this project (lib/key-rights.mjs), for `crew doctor`: `{ keys, problems, notes }`. Of the
+ * workers' key only where it lies and what it may do is ever printed.
+ */
+function keysReport(ctx, cfg) {
+  const ask = (args, input) => sh('gh', args, { input, allowFail: true });
+  const examine = (role) => examineKey(ask, { slug: ctx.slug, base: cfg.baseBranch, role });
+  const login = examine(LOGIN);
+  const keys = { login };
+  const notes = loginNotes(login);
+  const problems = [];
+  try {
+    const file = workerKeyFile(ctx.slug);
+    if (file) {
+      keys.workers = { file, ...withWorkerKey(readWorkerKey(file), () => examine(WORKERS)) };
+      const found = workerFindings(keys.workers);
+      problems.push(...found.problems);
+      notes.push(...found.notes);
+    }
+  } catch (e) {
+    if (!(e instanceof CrewError) || e instanceof LimitError) throw e;
+    problems.push(e.message);
+  }
+  return { keys, problems, notes };
+}
+
 /** The project's counters issue (lib/counters.mjs), the oldest open one, or null when it has none yet. */
 function readCountersIssue(ctx) {
   return pickCounters(labelledNow(ctx, COUNTERS_LABEL).map((i) => ({ ...i, kind: 'counters' })));
@@ -555,10 +584,8 @@ async function runTick(flags) {
     const why = r.err.trim().replace(/^crew: /, '');
     throw limitSaid(why) ?? new CrewError(why || `crew ${args[0]} ended with code ${r.code}`);
   };
-  // Writing a question takes judgement. A manager reads what is flagged, and its rounds are agents.
-  const ask = (reason) => crew(['flag', 'playbook', '--note', `The owner must be asked about this, and \`crew run\` cannot write the question: ${reason}`]);
   const back = { at: null };
-  const doing = { crew, agents, ask, wait: (at) => void (back.at = at) };
+  const doing = { crew, agents, wait: (at) => void (back.at = at) };
 
   const done = [];
   const notes = new Set();
@@ -898,7 +925,7 @@ const commands = {
       : role === 'worker'
         ? fetchAround(ctx, cfg, { issues: [n, ...(flags.also === undefined ? [] : alsoOf(flags, n))] })
         : n != null
-          ? fetchAround(ctx, cfg, { pr: n })
+          ? fetchAround(ctx, cfg, { pr: n, checks: role !== 'rework' })
           : role === 'after-merge'
             ? fetchAround(ctx, cfg)
             : loadSnapshot(ctx, cfg));
@@ -1497,6 +1524,48 @@ const commands = {
   },
 
   /**
+   * Gives up a task the crew cannot get done: `crew escalate <issue> --reason "..." [--also 13,14] [--question]`. It is
+   * blocked with the planner's reason, and the marker makes a manager round due on the next tick (`escalatedSince` in
+   * lib/plan.mjs), whose agent mends the brief or writes the question for the owner. With --question, for a project
+   * without manager rounds, crew files a question from a fixed text (lib/escalate.mjs) instead. Safe to run again: what
+   * is there already is not written twice, since a second marker would make a second round due.
+   */
+  escalate({ pos, flags }) {
+    const { ctx } = load(flags);
+    const n = number(pos[0], 'an issue number');
+    const reason = typeof flags.reason === 'string' ? inertMarkers(flags.reason).replace(/\s+/g, ' ').trim() : '';
+    if (!reason) throw new CrewError('Say with --reason "..." why the crew cannot get it done: the manager or the owner goes by it.');
+    const also = alsoOf(flags, n);
+    const issues = viewIssues(ctx, [n, ...also]);
+    for (const issue of issues) {
+      if (issue.state !== 'OPEN' || !labelNames(issue).includes('task')) throw new CrewError(`#${issue.number} is not an open task.`);
+      refuseStranger(issue);
+    }
+    const standing = new Map(issues.map((i) => [i.number, readEscalation(i.comments)]).filter(([, e]) => e?.stands));
+    let question = null;
+    if (flags.question) {
+      // Filed first: until the task is blocked, the planner gives this action again, which then finds the question.
+      const key = escalationKey(n);
+      const open = listedNow(ctx).find((i) => labelNames(i).includes('needs-owner') && keyOf(i.body) === key && !viewIssue(ctx, i.number).stranger);
+      const text = escalationQuestion(issues, reason);
+      question = open?.number ?? Number(gh(['issue', 'create', ...ctx.R, '--title', text.title, '--label', 'needs-owner', '--body-file', '-'], { input: text.body }).trim().split('/').pop());
+      // The task names the question, so whoever records the answer sees what waits for it, and the next worker reads it.
+      for (const i of issues) {
+        const { deps } = parseFields(i.body, ctx.slug);
+        if (!deps.includes(question)) gh(['issue', 'edit', String(i.number), ...ctx.R, '--body-file', '-'], { input: setDependsOn(i.body ?? '', [...deps, question]) });
+      }
+    }
+    // The first task last: while it is not blocked, the planner gives the action for all of them again. The marker before
+    // the label: a label alone would block the task without a word, and no round would come for it.
+    const next = question ? `Question #${question} asks the owner what should happen with it.` : 'A manager looks at it next: the brief is changed, or the owner is asked.';
+    for (const m of [...also, n]) {
+      if (!standing.has(m)) comment(ctx, m, `${ESCALATED_HEADING} ${reason}\n\n${next} ${marker('release', { at: now(), blocked: true, escalated: true, ...(question ? { question } : {}) })}`);
+      setState(ctx, m, 'blocked');
+    }
+    print({ escalated: n, ...(also.length ? { also } : {}), state: 'blocked', ...(question ? { question } : { next: 'A manager round is due: `crew next` plans it.' }) });
+  },
+
+  /**
    * The manager stops work on a task: `crew cancel <issue> --reason "..." [--draft]`. Only the engine can reach the
    * agents, so this records the request; the next tick stops them (`stop` in `crew next`) and runs `crew stopped`.
    */
@@ -1729,7 +1798,8 @@ const commands = {
 
   /**
    * Manager rounds (lib/plan.mjs): an agent with the manager's role, started when workers stand idle while drafts or
-   * blocked tasks wait, or when little is left that can start side by side. Recorded as markers on an issue of their own, so a second engine or machine starts no second.
+   * blocked tasks wait, when little is left that can start side by side, or when the crew could not get a task done.
+   * Recorded as markers on an issue of their own, so a second engine or machine starts no second.
    *   start                         reserve a round (refused while one runs or is reserved)
    *   start --thread <id>           record the round's thread, completing the reservation made a moment ago
    *   done --note "<one line>"      the round reports what it did; it stops counting as an agent
@@ -2319,8 +2389,9 @@ const commands = {
 
   /** Where crew runs from and where it keeps this machine's own settings. */
   where() {
-    // Checked before the settings are printed: a private key pasted into them is refused here, not shown.
+    // Checked before the settings are printed: a key pasted into them is refused here, not shown.
     const app = machineApp();
+    const workerKeys = machineWorkerKeys();
     print({
       kit: KIT,
       command: CREW,
@@ -2337,6 +2408,8 @@ const commands = {
       agents: agentsOnMachine(),
       // crew's own GitHub App, by name, and the projects it is set up for.
       app: app && { slug: app.slug, key: Boolean(app.keyFile), projects: Object.keys(app.projects) },
+      // The projects whose workers have a GitHub key of their own, and the file it is in.
+      workerKeys,
       documentation: HOMEPAGE || null,
     });
   },
@@ -2447,7 +2520,15 @@ const commands = {
     if (app?.keyFile && requiredReviewApp(ctx) !== app.id) problems.push("GitHub takes the review status from anyone who can write, not only from crew's own GitHub App. Run `crew protect --app`.");
     // What is not wrong, but costs something the owner should know of.
     const notes = cfg.missing ? [] : [requiredChecksNote(cfg)].filter(Boolean);
-    print({ repo: ctx.slug, ok: problems.length === 0, problems, notes, snapshot, ...(examined ? { app: examined.app } : {}), config: cfg.missing ? null : cfg, engine: state });
+    const rights = keysReport(ctx, cfg);
+    problems.push(...rights.problems);
+    notes.push(...rights.notes);
+    print({ repo: ctx.slug, ok: problems.length === 0, problems, notes, snapshot, keys: rights.keys, ...(examined ? { app: examined.app } : {}), config: cfg.missing ? null : cfg, engine: state });
+  },
+
+  /** Only the first word counts (below): anywhere else it would leave the rest of the command to the login. */
+  'as-worker'() {
+    throw new CrewError('Usage: crew as-worker <crew command ...> | gh ... | git ...   (as-worker is the first word)');
   },
 
   help() {
@@ -2507,6 +2588,9 @@ Engine
   claim <issue> [--also 13,14] [--stack-on <pr>] [--ref R --thread T] [--rework --reason R] [--host <name>]
                                               --host (also on review-start and round start): the agent is on that machine
   release <issue> --reason "..." [--block] [--no-worker] [--also 13,14]
+  escalate <issue> --reason "..." [--also 13,14] [--question]
+                                              block a task the crew cannot get done; a manager round looks at it next, or
+                                              (--question) crew asks the owner itself
   review-start <pr> [--ref R --thread T]      reserve a review (refused if held); record its reviewer  review-clear <pr>
                                               (for a job: --job <issue> instead of <pr>)
   merge <pr>                                  queues the after-merge steps, if the playbook has any
@@ -2533,6 +2617,8 @@ Worker and reviewer
   report <job> --result done|failed --body-file F        hand a job in
   verdict --job <issue> --approve|--reject --body-file F
 
+  as-worker <crew command ...> | gh ... | git ...        run it with the workers' own GitHub key, where the project has one
+
 Manager round
   round done --note "<one line>"         the round reports what it did; it stops counting as an agent
 
@@ -2551,7 +2637,7 @@ Setup
   init                                        put crew on the repository in this folder
   protect [--app | --no-app]                  require a passing crew/review status to merge; --app: set by crew's own
                                               GitHub App (setup role, "A GitHub identity of its own")
-  doctor                                      check the setup, and time one read of the board
+  doctor                                      check the setup, what the GitHub keys in use may do, and time one read of the board
   install-skill <skills folder>               once per machine: let any chat know crew exists
   role <name>                                 print a role's instructions      template task | question | import
   template watch                              the workflow that runs "crew watch" on GitHub, filled in for this project
@@ -2568,7 +2654,31 @@ print each request it makes to GitHub and git, with how long it took, on standar
   },
 };
 
-const { pos, flags } = parseArgs(process.argv.slice(2));
+/** The project's workers' key. A project without one is an error: the login must never be used where the key was asked for. */
+function workerKeyOf(slug) {
+  const file = workerKeyFile(slug);
+  if (!file) throw new CrewError(`This machine has no GitHub key for the workers of ${slug} (machine.workerKeys in defaults.json), so its workers use the gh login: run the command without \`as-worker\`. See \`crew role setup\`, "A limited key for the workers".`);
+  return readWorkerKey(file);
+}
+
+/** `gh` or `git` as a worker runs it, with the key of the project it names (`-R`) or else that of the folder's. */
+function runAsWorker(tool, args) {
+  const named = tool === 'gh' ? repoOf(args) : null;
+  return runWithKey(tool, args, workerKeyOf(named && workerKeyFile(named) ? named : repoContext().slug));
+}
+
+/**
+ * Whether a command is a worker's by itself: the brief it reads first, whose command the engine passed on (`--start`
+ * prints that one, for the engine). Everything after it is run as the brief says, with `as-worker`.
+ */
+const isWorkersBrief = (name, { pos, flags }) => name === 'brief' && ['worker', 'rework'].includes(pos[0]) && !flags.start;
+
+const argv = process.argv.slice(2);
+// `crew as-worker <command>`: with the workers' own GitHub key (lib/worker-key.mjs). For `gh` and `git` the rest is theirs.
+const asWorker = argv[0] === 'as-worker' && argv.length > 1;
+const words = asWorker ? argv.slice(1) : argv;
+const tool = asWorker && ['gh', 'git'].includes(words[0]) ? words[0] : null;
+const { pos, flags } = tool ? { pos: [tool], flags: {} } : parseArgs(words);
 const name = flags.help || !pos.length ? 'help' : pos[0];
 // `--timing`: every request the command makes, with its duration, and the total, on standard error.
 const started = Date.now();
@@ -2580,11 +2690,14 @@ let version = null;
 try {
   version = versionToRun(KIT, { back: name === 'upgrade' && Boolean(flags.back) });
   if (version) await import(pathToFileURL(version).href);
+  else if (tool) process.exitCode = runAsWorker(tool, words.slice(1));
   else if (!commands[name]) throw new CrewError(`Unknown command "${name}". Run \`crew help\`.`);
   else {
     const given = { pos: pos.slice(1), flags };
+    const { slug } = asWorker || isWorkersBrief(name, given) ? repoContext(flags) : {};
+    if (slug && (asWorker || workerKeyFile(slug))) useWorkerKey(workerKeyOf(slug));
     // As crew's own GitHub App or as the login: lib/identity.mjs decides. `overview` signs in per project.
-    if (actsAsApp(name, given) && name !== 'overview' && machineApp()) await signIn(name, given, repoContext(flags).slug);
+    else if (actsAsApp(name, given) && name !== 'overview' && machineApp()) await signIn(name, given, repoContext(flags).slug);
     await commands[name](given);
   }
 } catch (e) {
