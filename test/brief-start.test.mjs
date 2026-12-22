@@ -54,6 +54,7 @@ if (a === 'pr' && c === 'list') ok(b.prs);
 if (a === 'pr' && c === 'view') { const p = b.prs.find((x) => String(x.number) === n); p ? ok(p) : no('no such pull request'); }
 if (a === 'issue' && c === 'view') ok({ comments: b.issues.find((i) => String(i.number) === n).comments });
 if (a === 'api' && c.includes('/statuses')) ok([]);
+if (a === 'api' && c.includes('/compare/')) ok({ ahead_by: 0, files: [] });
 if (a === 'api' && c.includes('/git/ref/heads/')) ok({ object: { sha: b.sha } });
 if (a === 'api' && c.includes('/commits/')) ok(b.sha);
 if (c !== 'graphql') no('unexpected request: ' + args.join(' '));

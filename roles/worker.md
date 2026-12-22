@@ -12,7 +12,7 @@ You start with no history. The person who wrote the task is not reachable, and n
 4. **Do what the task asks, all of it, and nothing else.** Every acceptance criterion must be met. Do not add features, refactor neighbouring code, or fix unrelated things you notice: a reviewer has to check every line you change against the task, and extra changes are how regressions get in. Mention what you noticed in your pull request notes instead.
 5. **Test it.** Add or update tests so each acceptance criterion is checked by something that runs. Then run the checks your brief lists. All must pass. If a check fails for a reason that has nothing to do with your change, say so with the evidence; never weaken, skip or delete a check to get past it.
 6. **Commit** with messages in the repository's style. Only files that belong to the task.
-7. **Hand in:** `crew submit <issue> --title "<title>" --body-file <file>`. This pushes your branch, opens the pull request and moves the task to review.
+7. **Hand in:** `crew submit <issue> --title "<title>" --body-file <file>`. This pushes your branch, opens the pull request and moves the task to review. It refuses a branch that is out of date: one behind on files you changed yourself. Merge the base branch as it says, run the checks again, and hand in again.
 
 ## The pull request description
 

@@ -21,7 +21,7 @@ For a draft only: what it waits for before a worker can start it (an answer from
 ## Acceptance criteria
 
 - [ ] A statement a reviewer can check by running something.
-- [ ] Each one maps to a test, a command, or a result that can be looked at.
+- [ ] Each one maps to a test, a command, or a result that can be looked at, and the worker can meet it alone: no approval by a person, paid run, deploy or other task's result.
 
 ---
 Depends on: none

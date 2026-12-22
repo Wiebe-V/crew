@@ -93,7 +93,7 @@ A reviewer is always a new agent. Never send a review to the worker that wrote t
 
 For a job, the same four steps with `--job <issue>` in place of `<pr>`: `crew review-start --job <issue>`, `crew brief reviewer --job <issue> --start`, title `"review job #<issue>"`, then `crew review-start --job <issue> --ref <taskId> --thread <childThreadId>`; if the start fails, `crew review-clear --job <issue>`. Its reviewer reads the world and changes nothing.
 
-### `rework` (a pull request needs more work: `reason` is `review`, `conflict`, `checks`, `restack` or `stack-merged`)
+### `rework` (a pull request needs more work: `reason` is `review`, `conflict`, `outdated`, `checks`, `restack` or `stack-merged`)
 
 1. `crew brief rework <pr> --reason <reason> --start`
 2. If the action has a `thread` and not `fresh: true`: `t3_thread_send({ threadId: <thread>, message: <what it printed, word for word>, mode: "auto" })`. The worker that wrote the change still has it in context, so it fixes it fastest. If there is no thread, `fresh` is true, or the send fails: `delegate_task` as under `start`, with the message from step 1.

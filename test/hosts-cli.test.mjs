@@ -68,6 +68,7 @@ if (a === 'api' && c.includes('/actions/runs/7/')) ok({ jobs: [{ name: 'ci / tes
 if (a === 'api' && c.includes('/actions/runs/8/')) ok({ jobs: b.jobs });
 if (a === 'api' && c.includes('/status?')) ok({ state: 'pending', statuses: b.statuses });
 if (a === 'api' && c.includes('/statuses')) ok([]);
+if (a === 'api' && c.includes('/compare/')) ok({ ahead_by: 0, files: [] });
 if (a === 'api' && c.includes('/git/ref/heads/')) ok({ object: { sha: b.sha } });
 if (a === 'api' && c.includes('/rulesets')) ok([]);
 if (a === 'api' && c.includes('/commits/')) ok(b.sha);

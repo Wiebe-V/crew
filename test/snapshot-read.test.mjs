@@ -106,6 +106,9 @@ function fakeGitHub(b, { delay = 5, failFirst = () => false } = {}) {
     if (args[0] === 'pr' && args[1] === 'view') return ok(b.prs.find((p) => String(p.number) === args[2]) ?? null);
     if (args[0] === 'issue' && args[1] === 'list') return ok([]);
     if (joined.includes('/statuses')) return ok(b.statuses);
+    // What `--jq` leaves of a comparison (lib/outdated.mjs): not behind, unless the board says which files each side changed.
+    const compared = /\/compare\/(.+?)\.\.\.(.+?)\?/.exec(joined);
+    if (compared) return ok(b.compared?.[`${compared[1]}...${compared[2]}`] ?? { ahead_by: 0, files: [] });
     if (args[1] !== 'graphql') throw new Error(`unexpected request: ${joined}`);
     const query = args.find((a) => a.startsWith('query=')).slice(6);
     const op = /^query (\w+)/.exec(query)?.[1];
@@ -292,6 +295,27 @@ test('the owner\'s newest answers are read in the same request as the board', as
   assert.equal(fake.calls.filter((c) => c.op === 'Board').length, 1);
   // A repository with none answered yet.
   assert.deepEqual((await fetchSnapshot(ctx, cfg, io(fakeGitHub(board())))).answers, []);
+});
+
+test('the files both sides changed are read for a pull request that waits for a review, and only as far as needed', async () => {
+  const head = 'f'.repeat(40);
+  const read = async (compared, over = {}) => {
+    const b = { ...board(), compared };
+    Object.assign(b.prs[0], over);
+    const fake = fakeGitHub(b);
+    const snap = await fetchSnapshot(ctx, cfg, io(fake));
+    const asked = fake.calls.flatMap((c) => c.args.filter((a) => a.includes('/compare/'))).length;
+    return { outdated: snap.prs[0].outdated, asked, did: planOf(snap).actions.filter((a) => a.pr === 40).map((a) => a.reason ?? a.do) };
+  };
+  const ours = { ahead_by: 1, files: ['src/a.js', 'src/old.js'] };
+  // Not behind at all: one request.
+  assert.deepEqual(await read({}), { outdated: [], asked: 1, did: ['review'] });
+  // Behind, on other files only, and behind on its own.
+  assert.deepEqual(await read({ [`${head}...main`]: { ahead_by: 2, files: ['src/b.js'] }, [`main...${head}`]: ours }), { outdated: [], asked: 2, did: ['review'] });
+  assert.deepEqual(await read({ [`${head}...main`]: { ahead_by: 2, files: ['src/old.js', 'src/b.js'] }, [`main...${head}`]: ours }), { outdated: ['src/old.js'], asked: 2, did: ['outdated'] });
+  // It conflicts, or is approved: nothing to look up.
+  assert.deepEqual(await read({}, { mergeable: 'CONFLICTING' }), { outdated: undefined, asked: 0, did: ['conflict'] });
+  assert.equal((await read({}, { statusCheckRollup: [{ __typename: 'StatusContext', context: 'crew/review', state: 'SUCCESS' }] })).asked, 0);
 });
 
 // ---- not reading twice -------------------------------------------------------------------------------------------

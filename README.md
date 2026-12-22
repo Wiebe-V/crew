@@ -181,7 +181,7 @@ Some work ends in a result, not in a change to the code: running something long 
 | Key | Default | Meaning |
 |---|---|---|
 | `checks` | from `package.json` | Commands a worker runs before handing in, and the reviewer runs again unless `review` is `"read"` |
-| `requiredChecks` | `[]` | Names of CI checks on GitHub that must be green before review and merge |
+| `requiredChecks` | `[]` | Names of CI checks on GitHub that must be green before review and merge. Without any, a change that fails its build or tests is found only by a reviewer; `crew doctor` says so |
 | `maxWorkers` / `maxReviewers` | 3 / 2 | How many run at once |
 | `maxAgents` | none | How many agents run at once in total: workers, reviewers, the after-merge agent and a manager round together. When it is reached, a free slot goes to a rework that needs a new agent first, then a review, then after-merge steps, then a new task, then a manager round. Merges never wait for it |
 | `maxStartsPerDay` | none | How many tasks may start in any 24 hours. When it is reached no new task starts until the oldest of those starts is a day old; reviews and reworks of work already started go on |
