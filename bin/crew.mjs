@@ -7,13 +7,15 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CrewError, GH_TIME_LIMIT_MS, gh, ghApi, ghJson, git, setAfterWrite, setOutgoingGuard, setTiming, sh } from '../lib/sh.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { RESTACK, afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, requiredChecksState, reviewHolder, roundBasis, hostInDate, hostIsDown, roundState, stackHold, stackOf, waitsForWork } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { AUTHOR_FIELDS, NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, rememberFolder, repoContext, setState, slugOfRemote } from '../lib/snapshot.mjs';
 import { markedIssue, markedLists } from '../lib/writers.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
+import { CRITERIA_ADVICE, criteriaProblems } from '../lib/criteria.mjs';
+import { outdatedHere, someFiles } from '../lib/outdated.mjs';
 import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { giveVerdict, mergeIfApproved } from '../lib/verdict.mjs';
@@ -338,6 +340,31 @@ function refuseHeld(what, holder) {
   throw new CrewError(`Someone else has ${what}: ${who}. Skip it, do not retry.${lapse}`);
 }
 
+/** Refuses a brief with acceptance criteria no worker can meet alone (lib/criteria.mjs), naming each. `what` starts the message. */
+function refuseCriteria(what, body, opts) {
+  const problems = criteriaProblems(body, opts);
+  if (problems.length) throw new CrewError(`${what}:\n- ${problems.join('\n- ')}\n${CRITERIA_ADVICE}`);
+}
+
+/**
+ * Refuses a hand-in whose branch is behind the base branch on files it changes itself (lib/outdated.mjs), as the planner
+ * would send it back before a review. The base branch must have been fetched. For task `n` started on the branch of a
+ * pull request that is still open, the files that one changes are not its own.
+ */
+function refuseOutdated(ctx, cfg, n) {
+  const base = `origin/${cfg.baseBranch}`;
+  let files = outdatedHere(ctx.root, base);
+  const stack = files.length ? stackOf(readMarkers(issueComments(ctx, n), 'run')) : null;
+  if (stack?.branch && prStateOf(ctx, stack.pr) === 'OPEN') {
+    git(['fetch', '-q', 'origin', stack.branch], { cwd: ctx.root });
+    files = outdatedHere(ctx.root, base, `origin/${stack.branch}`);
+  }
+  if (!files.length) return;
+  throw new CrewError(
+    `Not handed in, and nothing was pushed: your branch is out of date. Since it last took in ${cfg.baseBranch}, files you changed were changed there too: ${someFiles(files)}.\nRun \`git merge ${base}\`, resolve any conflicts, run the project's checks again and commit. Then run the same \`crew submit\` again. Do not rebase or force-push a branch that was handed in before.`,
+  );
+}
+
 function findPr(snap, prNumber) {
   const pr = snap.prs.find((p) => p.number === prNumber);
   if (!pr) throw new CrewError(`Pull request #${prNumber} is not open.`);
@@ -588,7 +615,7 @@ const commands = {
     const role = pos[0];
     // A brief about one task or one pull request reads only those, the playbook and the counters; the inbox and the
     // after-merge steps read the board.
-    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|checks|restack|stack-merged] | rework --job <issue> | inbox | after-merge [--sha S] | round; with --start, the short message that starts the agent instead of its brief';
+    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|outdated|checks|restack|stack-merged] | rework --job <issue> | inbox | after-merge [--sha S] | round; with --start, the short message that starts the agent instead of its brief';
     if (!['worker', 'reviewer', 'rework', 'inbox', 'after-merge', 'round'].includes(role)) throw new CrewError(usage);
     const jobN = jobFlag(flags);
     const onJob = jobN != null && (role === 'reviewer' || role === 'rework');
@@ -713,6 +740,7 @@ const commands = {
     // A draft may be a stub; it is checked when it becomes ready.
     const problems = flags.ready ? briefProblems(body) : [];
     if (problems.length && !flags.force) throw new CrewError(`This brief is not ready for a worker:\n- ${problems.join('\n- ')}\nFix it, file it without --ready as a draft, or pass --force.`);
+    if (flags.ready && !flags.force) refuseCriteria('This brief is not ready for a worker. Fix it, or file it without --ready as a draft', body, { repo: ctx.slug, job });
     // A project set up before jobs existed has no `job` label yet.
     if (job) {
       const [name, color, description] = LABELS.find(([l]) => l === 'job');
@@ -805,8 +833,10 @@ const commands = {
       const problems = [...briefProblems(issue.body), ...numberProblemsOf(ctx, issue)];
       if (problems.length && !flags.force) throw new CrewError(`#${n} is not ready for a worker:\n- ${problems.join('\n- ')}`);
       // Not skipped by --force: see `crew task --job`.
-      const limits = labelNames(issue).includes('job') ? jobBriefProblems(issue.body) : [];
+      const job = labelNames(issue).includes('job');
+      const limits = job ? jobBriefProblems(issue.body) : [];
       if (limits.length) throw new CrewError(`Job #${n} is not ready for a worker:\n- ${limits.join('\n- ')}`);
+      if (!flags.force) refuseCriteria(`#${n} is not ready for a worker`, issue.body, { repo: ctx.slug, job });
       setState(ctx, n, 'ready');
       done.push(n);
     }
@@ -1565,9 +1595,10 @@ const commands = {
     if (git(['status', '--porcelain'], { cwd: ctx.root })) throw new CrewError('You have uncommitted changes. Commit what belongs to the task (and remove what does not) before handing in.');
     const title = typeof flags.title === 'string' ? flags.title : null;
     if (title && cfg.titlePattern && !new RegExp(cfg.titlePattern).test(title)) throw new CrewError(`The title must match ${cfg.titlePattern}`);
+    git(['fetch', '-q', 'origin', cfg.baseBranch], { cwd: ctx.root });
+    refuseOutdated(ctx, cfg, n);
     if (ctx.public) {
       // The pull request, its commits and its diff are about to be readable by anyone.
-      git(['fetch', '-q', 'origin', cfg.baseBranch], { cwd: ctx.root });
       const range = `origin/${cfg.baseBranch}..HEAD`;
       const added = git(['diff', `origin/${cfg.baseBranch}...HEAD`], { cwd: ctx.root }).split('\n').filter((l) => l.startsWith('+')).join('\n');
       const hits = findPrivate(`${git(['log', '--format=%s%n%b', range], { cwd: ctx.root })}\n${added}\n${branch}`, privateTerms());
@@ -1951,7 +1982,9 @@ const commands = {
     if (!state.thread) problems.push('No engine registered on this machine. See roles/setup.md, "Start the engine".');
     problems.push(...loadChores(ctx).problems);
     problems.push(...boardProblems());
-    print({ repo: ctx.slug, ok: problems.length === 0, problems, snapshot, config: cfg.missing ? null : cfg, engine: state });
+    // What is not wrong, but costs something the owner should know of.
+    const notes = cfg.missing ? [] : [requiredChecksNote(cfg)].filter(Boolean);
+    print({ repo: ctx.slug, ok: problems.length === 0, problems, notes, snapshot, config: cfg.missing ? null : cfg, engine: state });
   },
 
   help() {
@@ -1969,7 +2002,7 @@ Manager
   task --title T --body-file F [--ready] [--priority] [--depends 1,2] [--job]
                                          --job: work that ends in a reviewed report, not a pull request
   import <file.json> [--update] [--dry-run]   many tasks at once, referring to each other by key
-  ready <issue...>                       a draft becomes startable
+  ready <issue...> [--force]             a draft becomes startable; refused while a criterion needs more than a worker
   ask --title T --body-file F [--blocks <task>] [--after <issue,...>] [--here]
                                          --here: you put it to the owner yourself; no second thread asks it
                                          --after: it is put to the owner once those issues are closed

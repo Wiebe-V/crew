@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG, attemptsOf, fixMainKey } from '../lib/model.mjs';
 import { withKey } from '../lib/import.mjs';
-import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, limitsInForce, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes } from '../lib/plan.mjs';
+import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, limitsInForce, mayGetReview, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes } from '../lib/plan.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
@@ -199,6 +199,80 @@ test('an approved pull request that conflicts goes back to its worker', () => {
   const p = plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { review: { state: 'SUCCESS', at: ago(1) }, mergeable: 'CONFLICTING' })], runs: { 1: [{ role: 'worker', thread: 'T1', at: ago(60) }] } }), cfg());
   assert.equal(p.actions[0].do, 'rework');
   assert.equal(p.actions[0].reason, 'conflict');
+});
+
+// ---- out of date with the base branch: back to the worker before a review, not after one -----------------------------
+
+const written = { 1: [{ role: 'worker', ref: 'a1', thread: 'T1', at: ago(60) }] };
+
+test('a pull request that conflicts goes back to its worker before any review, whatever its checks say', () => {
+  const issues = [task(1, 'in-review')];
+  for (const over of [{}, { review: { state: 'ERROR', at: ago(1) } }, { checks: [{ name: 'ci', state: 'pending' }] }]) {
+    const p = plan(snap({ issues, prs: [pr(10, 1, { mergeable: 'CONFLICTING', ...over })], runs: written }), cfg({ requiredChecks: over.checks ? ['ci'] : [] }));
+    assert.deepEqual(p.actions, [{ do: 'rework', pr: 10, issue: 1, title: 'task 1', reason: 'conflict', thread: 'T1' }]);
+  }
+});
+
+test('a pull request behind on files it changes itself goes back before any review, and the action names them', () => {
+  // Also while GitHub has not said yet whether it merges cleanly.
+  for (const mergeable of ['MERGEABLE', 'UNKNOWN']) {
+    const p = plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { mergeable, outdated: ['src/a.js', 'src/b.js'] })], runs: written }), cfg());
+    assert.deepEqual(p.actions, [{ do: 'rework', pr: 10, issue: 1, title: 'task 1', reason: 'outdated', thread: 'T1', detail: 'main has since changed files it changes too: src/a.js, src/b.js.' }]);
+  }
+});
+
+test('a pull request behind on other files only is reviewed', () => {
+  // lib/outdated.mjs found no file changed on both sides.
+  for (const mergeable of ['MERGEABLE', 'UNKNOWN']) {
+    const p = plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { mergeable, outdated: [] })], runs: written }), cfg());
+    assert.deepEqual(kinds(p), ['review:1']);
+  }
+});
+
+test('a rejected commit handed in again, and a review whose reservation lapsed, are not reviewed while out of date', () => {
+  const again = { review: { state: 'FAILURE', at: ago(20) }, verdicts: [{ result: 'reject', sha: 'sha10', at: ago(20) }], handIns: [{ sha: 'sha10', at: ago(5) }] };
+  const lapsed = { review: { state: 'PENDING', at: ago(30) }, reviewRuns: [{ role: 'reviewer', sha: 'sha10', at: ago(30) }] };
+  for (const over of [again, lapsed]) {
+    const at = (outdated) => plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { ...over, outdated })], runs: written }), cfg()).actions;
+    assert.deepEqual(at(['a.js']).map((a) => [a.do, a.reason]), [['rework', 'outdated']]);
+    assert.deepEqual(at([]).map((a) => a.do), ['review']);
+    assert.equal(mayGetReview(pr(10, 1, over)), true);
+  }
+});
+
+test('an outdated pull request whose worker has not handed in yet is left to it, until that worker is silent too long', () => {
+  // The rework was asked for on an earlier commit: the worker has pushed since and is still at it.
+  const at = (minutes) => plan(snap({ issues: [task(1, 'in-progress')], prs: [pr(10, 1, { outdated: ['a.js'] })], runs: { 1: [{ role: 'rework', reason: 'review', ref: 'a1', thread: 'T1', sha: 'older', at: ago(minutes) }] } }), cfg());
+  assert.deepEqual(kinds(at(10)), []);
+  assert.deepEqual(at(500).actions.map((a) => [a.do, a.reason]), [['rework', 'outdated']]);
+});
+
+test('two attempts to bring a pull request up to date that pushed nothing go to the owner', () => {
+  const tried = (sha) => ({ role: 'rework', reason: 'outdated', ref: 'a1', thread: 'T1', sha, at: ago(20) });
+  const at = (runs) => plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { outdated: ['a.js'] })], runs: { 1: runs } }), cfg()).actions.map((a) => a.do);
+  assert.deepEqual(at([tried('older'), tried('older'), tried('sha10')]), ['rework']);
+  assert.deepEqual(at([tried('sha10'), tried('sha10')]), ['escalate']);
+});
+
+test('a stacked pull request waits while the one it stands on is out of date, and goes back for its own files after that', () => {
+  const issues = [task(1, 'in-review'), task(2, 'in-review', { deps: [1] })];
+  const runs = { ...written, 2: [{ role: 'worker', at: ago(50), stackOn: { issue: 1, pr: 10, branch: 't/1-x', sha: 'sha10' } }, { role: 'worker', ref: 'a2', thread: 'T2', at: ago(49) }] };
+  const at = (below, above) => plan(snap({ issues, prs: [pr(10, 1, below), pr(11, 2, above)], runs }), cfg({ stackOnReview: true })).actions.map((a) => `${a.do}:${a.issue}:${a.reason ?? ''}`);
+  assert.deepEqual(at({ mergeable: 'CONFLICTING' }, { mergeable: 'CONFLICTING' }), ['rework:1:conflict']);
+  assert.deepEqual(at({ outdated: [] }, { outdated: ['b.js'] }), ['rework:2:outdated', 'review:1:']);
+});
+
+test('no task starts on the branch of a pull request that is out of date', () => {
+  const issues = [task(1, 'in-review'), task(2, 'ready', { deps: [1] })];
+  const starts = (over) => plan(snap({ issues, prs: [pr(10, 1, over)], runs: written }), cfg({ stackOnReview: true })).actions.filter((a) => a.do === 'start').length;
+  assert.equal(starts({ outdated: [] }), 1);
+  assert.equal(starts({ outdated: ['a.js'] }), 0);
+});
+
+test('only a pull request that may get a review is looked up', () => {
+  assert.equal(mayGetReview(pr(10, 1)), true);
+  const run = { role: 'reviewer', sha: 'sha10', at: ago(5), ref: 'r1' };
+  for (const over of [{ isDraft: true }, { fork: true }, { issue: null }, { review: { state: 'SUCCESS' } }, { review: { state: 'FAILURE' }, verdicts: [{ result: 'reject', sha: 'sha10', at: ago(1) }] }, { review: { state: 'PENDING', at: ago(5) }, reviewRuns: [run] }]) assert.equal(mayGetReview(pr(10, 1, over)), false, JSON.stringify(over));
 });
 
 test('approved but GitHub has not computed mergeability: wait', () => {
