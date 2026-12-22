@@ -11,11 +11,12 @@ import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
-import { RESTACK, afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, hostInDate, hostIsDown, roundState, stackHold, stackOf, statusesToSet, waitsForWork } from '../lib/plan.mjs';
+import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
+import { RESTACK, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, hostInDate, hostIsDown, roundState, stackHold, stackOf, statusesToSet, waitsForWork } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
-import { NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, editLabels, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote } from '../lib/snapshot.mjs';
+import { NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, editLabels, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
 import { authorsOf, markedIssue, markedLists, peopleOf } from '../lib/writers.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { CRITERIA_ADVICE, criteriaProblems } from '../lib/criteria.mjs';
@@ -25,9 +26,9 @@ import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
 import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
-import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
+import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, forgetSnapshot, listStates, machineApp, machineAutoUpgrade, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
+import { HOME, forgetSnapshot, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
 import { readWorkerKey, runWithKey, useWorkerKey, withWorkerKey } from '../lib/worker-key.mjs';
 import { LOGIN, WORKERS, examineKey, loginNotes, workerFindings } from '../lib/key-rights.mjs';
 import { boardView, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
@@ -39,7 +40,7 @@ import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePl
 import { tryVersion } from '../lib/trial.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -368,6 +369,9 @@ function refuseHeld(what, holder) {
   throw new CrewError(`Someone else has ${what}: ${who}. Skip it, do not retry.${lapse}`);
 }
 
+/** Makes the label that puts an issue under "Needs a look" on the board, if it is not there. */
+const attentionLabel = (ctx) => gh(['label', 'create', 'attention', ...ctx.R, '--color', 'fef2c0', '--description', 'The crew wants the manager to look at this', '--force']);
+
 /** Refuses a brief with acceptance criteria no worker can meet alone (lib/criteria.mjs), naming each. `what` starts the message. */
 function refuseCriteria(what, body, opts) {
   const problems = criteriaProblems(body, opts);
@@ -565,17 +569,20 @@ const commands = {
     const snap = await loadSnapshot(ctx, cfg);
     const p = plan(snap, cfg);
     const since = new Date(Date.now() - 24 * 3600_000).toISOString().slice(0, 19) + 'Z';
-    const lists = await boardLists(ctx, since);
+    // What crew decided by itself stays in the owner's sight for a week: they may not look for days.
+    const lists = await boardLists(ctx, since, { decidedSince: new Date(Date.now() - 7 * 24 * 3600_000).toISOString() });
     const titled = (i) => ({ number: i.number, title: i.stranger ? NO_TITLE : i.title });
     // A stranger's issue was never a task, so it was not done either. An answer is the owner's, whoever asked.
     const done = lists.done.filter((i) => !i.stranger).map(titled);
     const answered = lists.answered.map(titled);
+    const wordsOf = (c) => stripMarkers(c.body).replace(/\*\*/g, '').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('The owner had not answered.'));
+    const decided = lists.decided.map((i) => ({ ...titled(i), words: i.comments.filter(trusted).filter((c) => c.body.includes('crew:decided')).slice(-1).flatMap(wordsOf) }));
     // Flags outlive the issue being open: a note on a task that has since merged still wants reading.
     const flagged = lists.attention.map((i) => ({
       ...titled(i),
       notes: i.comments.filter(trusted).filter((c) => c.body.includes('crew:flag')).map((c) => stripMarkers(c.body).replace(/^\*\*Needs a look:\*\*\s*/, '')),
     }));
-    const { board, text } = boardView({ ctx, cfg, snap, p, done, answered, flagged, engine: engineState(ctx), isProtected: isProtected(ctx) });
+    const { board, text } = boardView({ ctx, cfg, snap, p, done, answered, decided, flagged, engine: engineState(ctx), isProtected: isProtected(ctx) });
     if (flags.json) return print(board);
     print(text);
   },
@@ -650,10 +657,12 @@ const commands = {
         out.push(`${isOutside(d) ? d : `#${dep.number}`} ${dep.stranger ? NO_TITLE : dep.title} · ${dep.state.toLowerCase()}`);
         const isDecision = labelNames(dep).includes('decision');
         if (isDecision) {
-          // An answered question is a decision this task must follow, so show the answer itself.
-          const answer = dep.comments.filter(trusted).map((c) => c.body).filter((b) => b.includes('crew:answer')).pop();
+          // An answered question is a decision this task must follow, so show the answer itself: the newest, since the
+          // owner's own replaces what crew decided while they did not answer.
+          const isAnswer = (b) => /crew:(answer|decided)\b/.test(b);
+          const answer = dep.comments.filter(trusted).map((c) => c.body).filter(isAnswer).pop();
           if (answer) out.push(stripMarkers(answer).replace(/^/gm, '    '));
-          else if (dep.comments.some((c) => c.body.includes('crew:answer'))) out.push('    (Its answer is not shown: whoever wrote it is not known to have write access.)');
+          else if (dep.comments.some((c) => isAnswer(c.body))) out.push('    (Its answer is not shown: whoever wrote it is not known to have write access.)');
         }
       }
       out.push('');
@@ -692,8 +701,8 @@ const commands = {
     const role = pos[0];
     // A brief about one task or one pull request reads only those, the playbook and the counters; that of the
     // after-merge steps the last two; the inbox and a manager round read the board.
-    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|outdated|checks|waited|restack|stack-merged] | rework --job <issue> | inbox | after-merge [--sha S] | round; with --start, the short message that starts the agent instead of its brief';
-    if (!['worker', 'reviewer', 'rework', 'inbox', 'after-merge', 'round'].includes(role)) throw new CrewError(usage);
+    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|outdated|checks|waited|restack|stack-merged] | rework --job <issue> | inbox | decide <question...> | after-merge [--sha S] | round; with --start, the short message that starts the agent instead of its brief';
+    if (!['worker', 'reviewer', 'rework', 'inbox', 'decide', 'after-merge', 'round'].includes(role)) throw new CrewError(usage);
     const jobN = jobFlag(flags);
     const onJob = jobN != null && (role === 'reviewer' || role === 'rework');
     const n = ['worker', 'reviewer', 'rework'].includes(role) && !onJob ? number(pos[1], 'an issue or pull request number') : null;
@@ -729,6 +738,18 @@ const commands = {
       const open = snap.issues.filter((i) => i.labels.includes('needs-owner') && !waitsForWork(i, snap));
       if (!open.length) throw new CrewError('No questions are waiting on the owner.');
       return give(starts.inbox(ctx, open), inboxBrief(ctx, open));
+    }
+    if (role === 'decide') {
+      const numbers = [...new Set(pos.slice(1).map((m) => number(m, 'a question number')))];
+      if (!numbers.length) throw new CrewError(usage);
+      const list = numbers.map((m) => {
+        const q = snap.issues.find((i) => i.number === m && i.labels.includes('needs-owner'));
+        if (!q) throw new CrewError(`#${m} is not an open question.`);
+        const shown = (snap.asks?.[m] ?? []).filter((a) => !a.reserved).at(-1);
+        return { ...q, shown: shown?.at ?? null, thread: shown?.thread ?? null };
+      });
+      const text = decideBrief(ctx, list);
+      return print(flags.start ? startMessage(starts.decide(ctx, list), briefCommand(`decide ${numbers.join(' ')}`, given)) : text);
     }
     // A job is reviewed and reworked on its issue: there is no pull request to name.
     if (onJob) {
@@ -927,12 +948,21 @@ const commands = {
    * With --after, the question waits for the named issues instead: it is put to the owner once they are closed, for a
    * question that only makes sense once some work is done. With --here, a manager puts it to the owner in its own
    * chat: it is filed already marked as shown, as `crew asked` marks it, so the engine never opens a second thread to
-   * ask it again.
+   * ask it again. With --undo "<how>", or a text that says so itself, its recommended option can be undone, and crew may
+   * take it when the owner does not answer in time (`decideAfterHours`); refused when it names what is never decided so
+   * (lib/decide.mjs). Without, it always waits.
    */
   ask({ flags }) {
     const { ctx } = load(flags);
     if (typeof flags.title !== 'string') throw new CrewError('Give the question a --title that is the question itself.');
     let body = readText(flags);
+    if (flags.undo !== undefined) {
+      if (typeof flags.undo !== 'string' || !flags.undo.trim()) throw new CrewError('--undo says how to go back from the recommended option later: --undo "<how>".');
+      body = withUndo(body, flags.undo);
+    }
+    const undo = undoOf({ title: flags.title, body });
+    const problem = undoProblem(undo);
+    if (problem) throw new CrewError(`Not filed. ${problem} ${undo.named.length ? `Leave off --undo, or write "No." under "## ${UNDO_HEADING}", and it waits for the owner. Do not reword it to get past this.` : 'Or write "No." there, and it waits for the owner.'}`);
     if (flags.after !== undefined) {
       if (flags.here) {
         throw new CrewError('--after and --here do not go together: --here says the owner is being shown the question now, --after that they are shown it once the work is done. Leave off --here and the engine asks it then.');
@@ -951,7 +981,7 @@ const commands = {
     const labels = flags.here ? 'needs-owner,asked' : 'needs-owner';
     const url = gh(['issue', 'create', ...ctx.R, '--title', flags.title, '--label', labels, '--body-file', '-'], { input: body }).trim();
     const question = Number(url.split('/').pop());
-    const out = { question, url };
+    const out = { question, url, undoable: undo.yes };
     if (flags.here) {
       comment(ctx, question, `Shown to the owner in the manager's chat. ${marker('asked', { here: true, at: now() })}`);
       out.asked = true;
@@ -974,15 +1004,85 @@ const commands = {
     print(out);
   },
 
-  /** Records the owner's answer. The closed question is the decision record; tasks waiting on it can start. */
-  answer({ pos, flags }) {
+  /**
+   * Records the owner's answer. The closed question is the decision record; tasks waiting on it can start. On a question
+   * crew decided by itself meanwhile (`crew decide`) it replaces that decision, and every task that depends on it gets a
+   * note for the manager, also one that is done; not with --agrees, when the owner wants what crew decided.
+   */
+  async answer({ pos, flags }) {
     const { ctx } = load(flags);
     const n = number(pos[0], 'the question number');
     const text = readText(flags).trim();
-    comment(ctx, n, `**Answer from the owner (${now().slice(0, 10)}):**\n\n${text}\n\n${marker('answer', { at: now() })}`);
-    editLabels(ctx, n, { add: ['decision'], remove: ['needs-owner', 'asked'] });
+    const issue = viewIssue(ctx, n);
+    const byCrew = labelNames(issue).includes(DECIDED_LABEL) ? readMarkers(issue.comments, 'decided').at(-1) : null;
+    if (!byCrew && flags.agrees) throw new CrewError(`crew did not decide #${n} by itself, so there is nothing to agree with. Leave off --agrees.`);
+    const replaces = !byCrew ? '' : flags.agrees ? '\n\nThis agrees with what crew decided meanwhile.' : '\n\nThis replaces what crew decided meanwhile.';
+    // Read before anything is written, so that a failure leaves nothing half done.
+    const tasks = byCrew && !flags.agrees ? await tasksOn(ctx, n, byCrew.at) : [];
+    comment(ctx, n, `**Answer from the owner (${now().slice(0, 10)}):**\n\n${text}${replaces}\n\n${marker('answer', { at: now() })}`);
+    if (tasks.length) attentionLabel(ctx);
+    for (const task of tasks) {
+      comment(ctx, task.number, replacedNote(n, task, now()));
+      editLabels(ctx, task.number, { add: ['attention'] });
+    }
+    // The label last: while it is there, running the command again still tells the tasks.
+    editLabels(ctx, n, { add: ['decision'], remove: ['needs-owner', 'asked', DECIDED_LABEL] });
+    if (issue.state === 'OPEN') gh(['issue', 'close', String(n), ...ctx.R, '--reason', 'completed']);
+    print({
+      answered: n,
+      ...(byCrew ? { replacesCrewDecision: !flags.agrees, builtOnIt: tasks.map((t) => ({ issue: t.number, state: t.state })) } : {}),
+      ...(tasks.length ? { next: 'Each of these tasks was made for what crew decided. Deal with the note on each, then wake the engine.' } : {}),
+    });
+  },
+
+  /**
+   * A question the owner did not answer in time (`decideAfterHours`, `decisionOf` in lib/plan.mjs):
+   *   crew decide start <question...> [--thread T]    the engine reserves them, then records the thread that decides
+   *   crew decide <question> --text "..."             that manager takes the recommended option
+   *   crew decide <question> --wait --reason "..."    or leaves it to the owner, for good
+   * Taking it checks everything again: the question may have been answered, handed back or edited meanwhile.
+   */
+  async decide({ pos, flags }) {
+    const starting = pos[0] === 'start';
+    const numbers = (starting ? pos.slice(1) : pos).map((p) => number(p, 'a question number'));
+    if (!numbers.length || (!starting && numbers.length > 1)) throw new CrewError('Usage: crew decide start <question...> [--thread T] | <question> --text "<the option taken>" | <question> --wait --reason "<why it is the owner\'s>"');
+    const { ctx, cfg } = load(flags, { fresh: true });
+    const views = viewIssues(ctx, numbers);
+    for (const q of views) {
+      if (q.stranger) throw new CrewError(`#${q.number} is not the project's own question: ${outsideText(q.stranger)}. ${outsideWayOut(q.number, true)}`);
+      if (q.state !== 'OPEN' || !labelNames(q).includes('needs-owner')) throw new CrewError(`#${q.number} is not an open question. If the owner has answered it, their answer holds.`);
+    }
+    if (flags.wait) {
+      const reason = typeof flags.reason === 'string' ? inertMarkers(flags.reason).trim() : '';
+      if (starting || !reason) throw new CrewError('Say why it is the owner\'s to decide: crew decide <question> --wait --reason "..."');
+      comment(ctx, numbers[0], `Left to the owner: ${reason} ${marker('decide-left', { at: now() })}`);
+      return print({ left: numbers[0] });
+    }
+    const jobs = (await openTasks(ctx)).filter((t) => t.job);
+    const at = Date.now();
+    const stands = views.map((q) => {
+      const d = decisionOf({ ...q, labels: labelNames(q), editedAt: q.lastEditedAt }, { hours: decideAfter(cfg, machineDecideAfter()), record: decisionRecord(q.comments), jobs: jobs.filter((t) => t.deps.includes(q.number)).map((t) => t.number) }, at, { startLimit: cfg.startTimeoutMinutes, limit: cfg.managerRoundTimeoutMinutes });
+      if (d.state !== 'over') throw new CrewError(`#${q.number} is not crew's to decide: ${d.why.replace(/\.$/, '')}.`);
+      return { n: q.number, ...d };
+    });
+    if (starting) {
+      const thread = typeof flags.thread === 'string' ? flags.thread : null;
+      // All or none, as `crew asked`.
+      for (const { n, holder } of stands) if (!mayReserve(holder, Boolean(thread))) refuseHeld(`the decision on question #${n}`, holder);
+      const text = thread ? 'The owner has not answered in time: a manager looks whether to take the recommended option.' : 'Reserved: a thread to decide this without the owner is being opened.';
+      for (const { n } of stands) comment(ctx, n, `${text} ${marker('deciding', thread ? { thread, at: now() } : { reserved: true, at: now() })}`);
+      return print({ deciding: numbers, reserved: !thread, ...(thread ? { thread } : {}) });
+    }
+    const [{ n, after, how }] = stands;
+    const text = readText(flags).trim();
+    if (!text) throw new CrewError('Say which option you took, and why it was recommended.');
+    const named = neverNamed(text);
+    if (named.length) throw new CrewError(`Not decided. What you took names ${namedText(named)}, which crew never decides by itself. Leave it to the owner: crew decide ${n} --wait --reason "..."`);
+    gh(['label', 'create', DECIDED_LABEL, ...ctx.R, '--color', DECIDED_COLOR, '--description', DECIDED_DESCRIPTION, '--force']);
+    comment(ctx, n, decidedComment({ hours: after, text, how, at: now() }));
+    editLabels(ctx, n, { add: ['decision', DECIDED_LABEL], remove: ['needs-owner', 'asked'] });
     gh(['issue', 'close', String(n), ...ctx.R, '--reason', 'completed']);
-    print({ answered: n });
+    print({ decided: n, afterHours: after, toUndo: how, next: 'Wake the engine: what waited for this can start.' });
   },
 
   /**
@@ -995,7 +1095,7 @@ const commands = {
     if (typeof flags.note !== 'string') throw new CrewError('Say what needs a look: --note "..."');
     const n = pos[0] === 'playbook' ? ensurePlaybook(ctx).number : number(pos[0], 'an issue number, or "playbook"');
     comment(ctx, n, `**Needs a look:** ${flags.note} ${marker('flag', { at: now() })}`);
-    gh(['label', 'create', 'attention', ...ctx.R, '--color', 'fef2c0', '--description', 'The crew wants the manager to look at this', '--force']);
+    attentionLabel(ctx);
     editLabels(ctx, n, { add: ['attention'] });
     print({ flagged: n });
   },
@@ -2163,9 +2263,11 @@ Manager
                                          --job: work that ends in a reviewed report, not a pull request
   import <file.json> [--update] [--dry-run]   many tasks at once, referring to each other by key
   ready <issue...> [--force]             a draft becomes startable; refused while a criterion needs more than a worker
-  ask --title T --body-file F [--blocks <task>] [--after <issue,...>] [--here]
+  ask --title T --body-file F [--blocks <task>] [--after <issue,...>] [--here] [--undo "<how>"]
                                          --here: you put it to the owner yourself; no second thread asks it
                                          --after: it is put to the owner once those issues are closed
+                                         --undo: the recommended option can be undone, and how; crew may take it when the
+                                         owner has not answered in time (decideAfterHours). Without it, it always waits
   asked --clear <question...>            hand questions back to the engine, which opens a thread for them
   after-merge queue                      run the playbook's after-merge steps again, for the head of the base branch
   after-merge baseline                   the head counts as done; run it when the playbook first gets after-merge steps
@@ -2177,14 +2279,17 @@ Manager
   project create --title T [--default]   a new private one, linked to this repository
   project move <issue> --top | --before <issue> | --after <issue>
                                          move a task's card; ready tasks start in the board's order
-  answer <question> --body-file F | --text "..."
+  answer <question> --body-file F | --text "..." [--agrees]
+                                         also on one crew decided by itself: it replaces that, and tells the tasks that
+                                         built on it (--agrees: the owner wants what crew decided)
+  decide <question> --text "..." | --wait --reason "..."   take the recommended option the owner left unanswered, or leave it
   counter [set <name> <number>]          the numbers handed out to tasks that carry Takes:
   block <issue> --reason "..." [--also 13,14]
   cancel <issue> --reason "..." [--draft]  stop the work on a task; it goes back to ready (or a draft) and starts afresh
   steer <issue> --body-file F | --text "..."   new directions for the worker on a task
 
 Engine
-  brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S] | round
+  brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S] | round | decide <question...>
   brief reviewer --job <issue> | rework --job <issue>
   brief ... --start                           any of these: the short message to start the agent with; it names the command
                                               that prints the brief
@@ -2201,6 +2306,7 @@ Engine
   round start [--thread T]                    reserve a manager round (refused if one runs); record its thread
   flag <issue|playbook> --note "..."          leave a note for the manager      unflag <issue...>
   asked <question...> [--thread T]            reserve questions to show the owner (refused if held); record the thread
+  decide start <question...> [--thread T]     reserve questions the owner left unanswered too long; record the thread
   stopped <issue> [--also 13,14]              the agents of a cancelled task are stopped: put it back, close its pull request
   steered <issue>                             the new directions were sent (the manager: drop them)
   engine [--thread T --schedule S --project P]

@@ -14,7 +14,7 @@ Jobs are where mistakes are expensive. They act on real servers, accounts and bu
 
 ## Three rules that are never bent
 
-- **Anything irreversible, outward-facing or costing money is done only if the brief names the owner's decision that approved it:** the number of an answered question (a closed issue labelled `decision`, shown by `crew show` under "Depends on"). Read that answer and stay inside it: an approval for one server, one amount or one date is not an approval for another. No number, or an answer that does not cover what is in front of you: do not do it. Ask (`crew ask`, see below) and stop.
+- **Anything irreversible, outward-facing or costing money is done only if the brief names the owner's decision that approved it:** the number of an answered question (a closed issue labelled `decision`, shown by `crew show` under "Depends on"). Read that answer and stay inside it: an approval for one server, one amount or one date is not an approval for another. An answer headed "Decided by crew" is not the owner's: crew took it because they had not answered, and it approves nothing. No number, or an answer that does not cover what is in front of you: do not do it. Ask (`crew ask`, see below) and stop.
 - **When something is not as the brief expects, stop and report.** A command that fails, output you did not expect, a server in another state, a cost higher than written: never improvise a way round it. Record what you saw and hand in with `--result failed`. A stopped job costs a round; an improvised one can cost what cannot be got back.
 - **Never print a secret.** Not in your record, a command line, a log or a comment. Read secrets the way the playbook says, pass them by file or environment, and write `<secret>` in the record where one was used.
 
