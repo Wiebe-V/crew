@@ -56,10 +56,10 @@ test('a free worker slot, nothing startable and a draft on the board plan a roun
 });
 
 test('enough startable tasks to fill the free worker slots plan no round', () => {
-  const p = plan(snap({ issues: [task(1, 'draft'), task(4, 'ready'), task(5, 'ready')] }), cfg({ maxWorkers: 2 }));
+  const p = plan(snap({ issues: [task(1, 'draft'), task(4, 'ready'), task(5, 'ready')] }), cfg({ maxWorkers: 2, minStock: 2 }));
   assert.deepEqual(kinds(p), ['start:4', 'start:5']);
   // Workers already busy in every slot: none is free.
-  const busy = plan(snap({ issues: [task(1, 'draft'), task(4, 'in-progress')], runs: worker(4) }), cfg({ maxWorkers: 1 }));
+  const busy = plan(snap({ issues: [task(1, 'draft'), task(4, 'in-progress')], runs: worker(4) }), cfg({ maxWorkers: 1, minStock: 0 }));
   assert.equal(planned(busy), false);
   // Nothing waits: no round.
   assert.equal(planned(plan(snap({ issues: [task(4, 'in-progress')], runs: worker(4) }), cfg())), false);
@@ -323,7 +323,8 @@ test('crew board and crew overview show a running round and the last one\'s line
 });
 
 test('the round\'s brief says everything a round does', () => {
-  const text = roundBrief({ slug: 'someone/app' }, snap({ issues: [task(1, 'draft'), task(2, 'blocked')], notes: [{ number: 5, at: ago(5) }] }));
+  const board = snap({ issues: [task(1, 'draft'), task(2, 'blocked')], notes: [{ number: 5, at: ago(5) }] });
+  const text = roundBrief({ slug: 'someone/app' }, board, plan(board, cfg()).stock);
   for (const needle of [
     /Nobody reads along/,
     /from the board alone/,

@@ -106,7 +106,7 @@ const readyTask = (number, takes) => ({ number, title: `task ${number}`, kind: '
 const snapWith = (issues, { counters = null, runs = {} } = {}) => ({ now: NOW, issues, prs: [], deps: {}, runs, releases: {}, playbook: null, counters, afterMerge: null });
 
 test('the planner holds a task whose numbers cannot be handed out, and says why', () => {
-  const p = plan(snapWith([readyTask(1, 'demo'), readyTask(2, 'none'), readyTask(3, 'demo x2')], { counters: { other: 4 } }), DEFAULT_CONFIG);
+  const p = plan(snapWith([readyTask(1, 'demo'), readyTask(2, 'none'), readyTask(3, 'demo x2')], { counters: { other: 4 } }), { ...DEFAULT_CONFIG, minStock: 0 });
   assert.deepEqual(p.actions.map((a) => `${a.do}:${a.issue}`), ['start:2']);
   assert.ok(p.notes.some((n) => /Task #1 waits: its numbers cannot be handed out\..*"demo", which has no counter/.test(n)));
   assert.ok(p.notes.some((n) => /Task #3 waits/.test(n)));
