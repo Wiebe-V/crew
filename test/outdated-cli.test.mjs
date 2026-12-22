@@ -3,15 +3,15 @@
 // answers just what these commands ask and logs every call. Pushes go to a bare repository next to the checkout.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { after, describe, test } from 'node:test';
 
 const dir = mkdtempSync(join(tmpdir(), 'crew-outdated-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.CREW_HOME = join(dir, 'home');
+const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
 const { KIT, reworkBrief } = await import('../lib/briefs.mjs');
 const { DEFAULT_CONFIG, marker } = await import('../lib/model.mjs');
 
@@ -19,35 +19,6 @@ const put = (name, text) => {
   writeFileSync(join(dir, name), text);
   return join(dir, name);
 };
-const fake = put('gh.mjs', `
-import { appendFileSync, readFileSync } from 'node:fs';
-const args = process.argv.slice(2);
-const b = JSON.parse(readFileSync(process.env.FAKE_BOARD, 'utf8'));
-const input = args.includes('-') ? readFileSync(0, 'utf8') : '';
-appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, input }) + '\\n');
-const ok = (v) => { process.stdout.write(typeof v === 'string' ? v : JSON.stringify(v)); process.exit(0); };
-const [a, c] = args;
-if (a === 'repo') ok('PRIVATE');
-if (a === 'pr' && c === 'list') ok([]);
-if (a === 'pr' && c === 'view') ok({ state: 'OPEN' });
-if (a === 'pr' && c === 'create') ok('https://example.test/pr/50');
-if (a === 'issue' && c === 'view') ok({ comments: b.comments ?? [] });
-if (a === 'issue' && c === 'create') ok('https://example.test/issues/8');
-if (a === 'issue') ok('');
-if (c === 'graphql' && args.join(' ').includes('query IssueView')) ok({ data: { repository: { issueOrPullRequest: { number: 7, title: 'x', state: 'OPEN', url: 'u', author: { __typename: 'User', login: 'acme' }, labels: { nodes: [{ name: 'task' }] }, body: b.body ?? '', comments: { nodes: b.comments ?? [] } } } } });
-if (c === 'graphql') ok({ data: { repository: { defaultBranchRef: { name: 'main', target: { oid: 'd'.repeat(40), file: { object: { text: '{}' } } } } } } });
-process.stderr.write('unexpected request: ' + args.join(' '));
-process.exit(1);
-`);
-const hook = put('preload.mjs', `
-import cp from 'node:child_process';
-import { syncBuiltinESMExports } from 'node:module';
-for (const name of ['spawn', 'spawnSync']) {
-  const real = cp[name];
-  cp[name] = (cmd, args, opts) => (cmd === 'gh' ? real(process.execPath, [process.env.FAKE_GH, ...args], opts) : real(cmd, args, opts));
-}
-syncBuiltinESMExports();
-`);
 const bodyFile = put('body.md', '## What changed\n\nSomething.\n');
 
 let made = 0;
@@ -79,14 +50,17 @@ function checkout(board = {}) {
   };
   const log = join(home, 'gh.log');
   const boardFile = join(home, 'board.json');
-  writeFileSync(boardFile, JSON.stringify(board));
+  const task = { number: 7, title: 'x', labels: ['task'], body: board.body ?? '', comments: board.comments ?? [], updatedAt: '2026-06-01T12:00:00Z' };
+  const below = { number: 40, title: 'Below', url: 'https://example.test/pr/40', headRefName: 't/6-below', headRefOid: 'e'.repeat(40), updatedAt: '2026-06-01T12:00:00Z' };
+  writeFileSync(boardFile, JSON.stringify({ config: {}, issues: [task], prs: [below] }));
   // The origin is a folder, so the repository's name is given.
   const crew = (...args) =>
     new Promise((resolve) => {
-      const env = { ...process.env, CREW_HOME: join(home, 'crew'), FAKE_GH: fake, FAKE_BOARD: boardFile, FAKE_LOG: log };
-      execFile(process.execPath, ['--import', pathToFileURL(hook).href, `${KIT}/bin/crew.mjs`, ...args, '--repo', 'acme/tools'], { cwd, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err }));
+      const env = { ...process.env, CREW_HOME: join(home, 'crew'), FAKE_BOARD: boardFile, FAKE_LOG: log };
+      execFile(process.execPath, ['--import', PRELOAD, `${KIT}/bin/crew.mjs`, ...args, '--repo', 'acme/tools'], { cwd, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err }));
     });
-  const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l).args.slice(0, 2).join(' ')) : []);
+  const words = ({ args }) => (args[1] === '-X' ? args.slice(2, 4).join(' ') : args.slice(0, 2).join(' '));
+  const calls = () => logged(log).map(words);
   return { git, commit, land, crew, calls, pushed: (b) => git('ls-remote', 'origin', `refs/heads/${b}`) !== '' };
 }
 const submit = (c) => c.crew('submit', '7', '--title', 'Change a', '--body-file', bodyFile);
@@ -102,13 +76,13 @@ describe('the commands, end to end', { concurrency: 4 }, () => {
     assert.equal(no.code, 1);
     assert.match(no.err, /Not handed in.*out of date.*: a\.txt\.\nRun `git merge origin\/main`/);
     assert.equal(c.pushed('t/7-change-a'), false);
-    assert.ok(!c.calls().includes('pr create'));
+    assert.ok(!c.calls().includes('POST repos/acme/tools/pulls'));
     // Exactly what it said.
     c.git('merge', '-q', '--no-edit', 'origin/main');
     const yes = await submit(c);
     assert.equal(yes.code, 0, yes.err);
     assert.equal(c.pushed('t/7-change-a'), true);
-    assert.ok(c.calls().includes('pr create'));
+    assert.ok(c.calls().includes('POST repos/acme/tools/pulls'));
   });
 
   test('crew submit takes a branch that is behind on other files only', async () => {
@@ -144,7 +118,7 @@ describe('the commands, end to end', { concurrency: 4 }, () => {
     const body = brief('The owner has approved the text.');
     const c = checkout({ body });
     const file = put('task.md', body);
-    for (const [args, change] of [[['ready', '7'], 'issue edit'], [['task', '--title', 'T', '--body-file', file, '--ready'], 'issue create']]) {
+    for (const [args, change] of [[['ready', '7'], 'POST repos/acme/tools/issues/7/labels'], [['task', '--title', 'T', '--body-file', file, '--ready'], 'issue create']]) {
       const no = await c.crew(...args);
       assert.equal(no.code, 1, args[0]);
       assert.match(no.err, /needs approval or a signature by a person: "The owner has approved the text\."/);

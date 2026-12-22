@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { LimitError } from '../lib/limits.mjs';
 import { DEFAULT_CONFIG } from '../lib/model.mjs';
 import { plan } from '../lib/plan.mjs';
 import { CrewError } from '../lib/sh.mjs';
@@ -175,6 +176,15 @@ test('a failing sync inside `crew next` leaves the planned actions exactly as th
     assert.doesNotMatch(p.notes.at(-1), /\n/);
     assert.equal(saved[0].ok, false);
   }
+});
+
+test("a sync that GitHub refused for a limit ends the tick instead, and the order saved last is kept", () => {
+  const saved = [];
+  const refused = () => {
+    throw new LimitError({ limit: 'graphql', until: NOW + 60_000 }, NOW);
+  };
+  assert.throws(() => syncBeforePlan({ project: () => PROJECT, record: () => ({}), now: NOW, sync: refused, save: (s) => saved.push(s) }), LimitError);
+  assert.deepEqual(saved, []);
 });
 
 test('a broken machine setting or record is one note too, never an exception', () => {

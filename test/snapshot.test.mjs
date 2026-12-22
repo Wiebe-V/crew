@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { lastAfterMergeStart, lineState, missedOnHead, normalisePr, pickPlaybook, sinceGood, sinceLastRun } from '../lib/snapshot.mjs';
+import { CrewError } from '../lib/sh.mjs';
+import { editLabels, lastAfterMergeStart, lineState, missedOnHead, normalisePr, pickPlaybook, sinceGood, setState, sinceLastRun } from '../lib/snapshot.mjs';
 
 const issue = (number, kind) => ({ number, kind });
 
@@ -148,4 +149,42 @@ test('a hand-in on a pull request is read only from someone with write access', 
   assert.deepEqual(stranger.handIns, []);
   const owner = normalisePr(rawPr({ comments: [handIn('OWNER')] }), prCfg, new Set([12]));
   assert.deepEqual(owner.handIns, [{ sha: 'abc', at: '2026-01-01T11:00:00.000Z' }]);
+});
+
+/** Labels on issue 12 as GitHub keeps them, and the calls that change them. `meanwhile` is taken off by someone else. */
+function labelled(names, meanwhile = null) {
+  let now = names;
+  const calls = [];
+  const run = (method, path, body) => {
+    calls.push(`${method} ${path.replace('repos/o/r/issues/12/', '')}${body ? ` ${body.labels}` : ''}`);
+    if (method === 'POST') now = [...new Set([...now, ...body.labels])];
+    if (method === 'DELETE') {
+      const gone = decodeURIComponent(path.split('/').pop());
+      if (gone === meanwhile) throw new CrewError('gh api\ngh: Label does not exist (HTTP 404)');
+      now = now.filter((n) => n !== gone);
+    }
+    return now.map((name) => ({ name }));
+  };
+  return { run, calls, now: () => now };
+}
+
+test('a task gets its new state before it loses the old one, and labels that are no state stay', () => {
+  const l = labelled(['task', 'ready', 'priority']);
+  setState({ slug: 'o/r' }, 12, 'in-progress', l.run);
+  assert.deepEqual(l.calls, ['POST labels in-progress', 'DELETE labels/ready']);
+  assert.deepEqual(l.now(), ['task', 'priority', 'in-progress']);
+  // A draft has no state label: what is there is read first.
+  setState({ slug: 'o/r' }, 12, 'draft', l.run);
+  assert.deepEqual(l.now(), ['task', 'priority']);
+});
+
+test('a label someone else took off meanwhile is no failure, and any other error is', () => {
+  const l = labelled(['task', 'ready'], 'ready');
+  assert.doesNotThrow(() => editLabels({ slug: 'o/r' }, 12, { remove: ['ready', 'blocked'] }, l.run));
+  assert.deepEqual(l.calls, ['GET labels?per_page=100', 'DELETE labels/ready']);
+  const down = (method) => {
+    if (method === 'DELETE') throw new CrewError('gh api\ngh: Server Error (HTTP 502)');
+    return [{ name: 'ready' }];
+  };
+  assert.throws(() => editLabels({ slug: 'o/r' }, 12, { remove: ['ready'] }, down), /502/);
 });

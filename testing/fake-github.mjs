@@ -1,0 +1,237 @@
+// GitHub as the tests see it: answers the calls of `gh` crew makes from a made-up board, the way GitHub answered them
+// when they were tried. Not a test itself, so it is not in test/. Used in two ways: `answer(board, args, input)` within
+// a test, and as a program in place of `gh` for tests that run the real command (`standIn`).
+//
+// A board: `{ issues, prs, ... }`. An issue: `{ number, title, labels: ['task'], body, comments, state?, author?, editor?,
+// lastEditedAt?, createdAt, updatedAt, closedAt? }`; a comment: `{ body, createdAt, updatedAt?, id?, authorAssociation,
+// author? }`. A pull request as GraphQL gives it, with `comments` and `statusCheckRollup` as plain lists. What was left
+// out is by the owner. Also: `config` (the settings on the default branch), `files` (other files there, by path), `sha`
+// (its head), `statuses` (of a commit of it), `rights` (login to permission), `compared`, `visibility`, `limited` (a key
+// that may not read checks) with `prStatuses`, `jobs` and `actions`, `cards` (of the GitHub Project), and
+// `refuse(args)`, which makes a call fail with what it returns.
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+const hash = (text) => createHash('sha256').update(text).digest('hex');
+const OWNER = { __typename: 'User', login: 'acme' };
+const actor = (a) => (a === undefined ? OWNER : a);
+const user = (a) => (a ? { login: a.login, type: a.__typename ?? 'User' } : null);
+const idOf = (n, c, k) => c.id ?? n * 1000 + k;
+
+const asIssue = (i, pr = false) => ({
+  number: i.number,
+  node_id: i.id ?? `I_${i.number}`,
+  title: i.title,
+  html_url: i.url ?? `https://example.test/${i.number}`,
+  state: (i.state ?? 'OPEN') === 'OPEN' ? 'open' : 'closed',
+  labels: (i.labels ?? []).map((name) => ({ name })),
+  body: i.body ?? null,
+  user: user(actor(i.author)),
+  created_at: i.createdAt ?? i.updatedAt,
+  updated_at: i.updatedAt,
+  closed_at: i.closedAt ?? null,
+  comments: (i.comments ?? []).length,
+  ...(pr ? { pull_request: { merged_at: i.state === 'MERGED' ? i.updatedAt : null } } : {}),
+});
+const asComment = (n) => (c, k) => ({
+  id: idOf(n, c, k),
+  issue_url: `https://api.example.test/repos/acme/tools/issues/${n}`,
+  body: c.body,
+  created_at: c.createdAt,
+  updated_at: c.updatedAt ?? c.createdAt,
+  author_association: c.authorAssociation,
+  user: user(actor(c.author)),
+});
+
+/** What the REST API gives for `path`: `{ status, value }`. */
+function rest(b, path) {
+  const url = new URL(path, 'https://api.example.test/');
+  const get = (name, or = null) => url.searchParams.get(name) ?? or;
+  const [, , , ...rest] = url.pathname.slice(1).split('/');
+  const p = rest.join('/');
+  const ok = (value) => ({ status: 200, value });
+  const none = { status: 404, value: { message: 'Not Found' } };
+  const paged = (list) => {
+    const per = Number(get('per_page', 30));
+    const from = (Number(get('page', 1)) - 1) * per;
+    return ok(list.slice(from, from + per));
+  };
+  const sha = b.sha ?? 'd'.repeat(40);
+  const rows = [...b.issues.map((i) => asIssue(i)), ...(b.prs ?? []).map((i) => asIssue(i, true))].sort((x, y) => y.number - x.number);
+  if (url.pathname === '/user') return ok({ login: 'acme' });
+  if (p === '') return ok({ default_branch: b.base ?? 'main', visibility: b.visibility ?? 'private' });
+  if (p === 'issues') {
+    const labels = get('labels')?.split(',') ?? [];
+    const list = rows.filter((r) => ['all', r.state].includes(get('state', 'open')) && labels.every((l) => r.labels.some((x) => x.name === l)));
+    if (get('sort') === 'updated') list.sort((x, y) => Date.parse(y.updated_at) - Date.parse(x.updated_at));
+    return paged(list);
+  }
+  if (p === 'issues/comments') {
+    const all = [...b.issues, ...(b.prs ?? [])].flatMap((i) => (i.comments ?? []).map(asComment(i.number)));
+    return paged(all.sort((x, y) => Date.parse(y.updated_at) - Date.parse(x.updated_at)));
+  }
+  let m = /^issues\/(\d+)(\/comments|\/labels)?$/.exec(p);
+  if (m) {
+    const row = rows.find((r) => r.number === Number(m[1]));
+    if (!row) return none;
+    if (!m[2]) return ok(row);
+    if (m[2] === '/labels') return ok(row.labels);
+    const item = [...b.issues, ...(b.prs ?? [])].find((i) => i.number === row.number);
+    return paged((item.comments ?? []).map(asComment(row.number)));
+  }
+  const asPull = (x) => ({ number: x.number, html_url: x.url, state: (x.state ?? 'OPEN') === 'OPEN' ? 'open' : 'closed', merged_at: x.state === 'MERGED' ? x.updatedAt : null, head: { sha: x.headRefOid, ref: x.headRefName } });
+  if (p === 'pulls') return ok((b.prs ?? []).filter((x) => (x.state ?? 'OPEN') === 'OPEN' && (!get('head') || get('head').endsWith(`:${x.headRefName}`))).map(asPull));
+  if ((m = /^pulls\/(\d+)$/.exec(p))) {
+    const pr = (b.prs ?? []).find((x) => x.number === Number(m[1]));
+    return pr ? ok(asPull(pr)) : none;
+  }
+  if (p.startsWith('git/ref/heads/')) return ok({ object: { sha } });
+  if (p.startsWith('contents/')) {
+    const file = p.slice('contents/'.length);
+    const text = file === '.crew/config.json' && b.config !== undefined ? (typeof b.config === 'string' ? b.config : JSON.stringify(b.config)) : b.files?.[file];
+    return text == null ? none : ok({ content: Buffer.from(text).toString('base64') });
+  }
+  if (/^commits\/[^/]+\/statuses$/.test(p)) return ok(b.statuses ?? []);
+  if (/^commits\/[^/]+\/status$/.test(p)) return ok({ state: 'pending', statuses: b.prStatuses ?? [] });
+  if (/^commits\/[^/]+$/.test(p)) return ok({ sha });
+  // What `--jq` leaves of a comparison (lib/outdated.mjs): not behind, unless the board says which files each side changed.
+  if ((m = /^compare\/(.+)$/.exec(p))) return ok(b.compared?.[m[1]] ?? { ahead_by: 0, files: [] });
+  if (p === 'rulesets') return ok([]);
+  if (p === 'actions/runs') {
+    // The older run of the same workflow failed, and does not count.
+    return b.actions === false ? { status: 403, value: { message: 'Resource not accessible by personal access token' } } : ok({ workflow_runs: [8, 7].map((id) => ({ id, workflow_id: 1, event: 'pull_request', run_number: id })) });
+  }
+  if (p === 'actions/runs/7/jobs') return ok({ jobs: [{ name: 'ci / test', status: 'completed', conclusion: 'failure' }] });
+  if (p === 'actions/runs/8/jobs') return ok({ jobs: b.jobs ?? [] });
+  if ((m = /^collaborators\/(.+)\/permission$/.exec(p))) return b.rights?.[m[1]] ? ok({ permission: b.rights[m[1]] }) : none;
+  return null;
+}
+
+/** What GraphQL gives: `{ data, errors }`. Queries are known by their name, and fields by what crew asks for. */
+function graphql(b, args, input) {
+  const sent = args.includes('--input') ? JSON.parse(input) : { query: args.find((a) => a.startsWith('query=')).slice(6), variables: {} };
+  const { query } = sent;
+  const op = /^\s*(?:query|mutation) (\w+)/.exec(query)?.[1];
+  const errors = [];
+  const sha = b.sha ?? 'd'.repeat(40);
+  const all = [...b.issues, ...(b.prs ?? [])];
+  const typename = (i) => ((b.prs ?? []).includes(i) ? 'PullRequest' : 'Issue');
+  const node = (i) => ({ ...i, __typename: typename(i), state: i.state ?? 'OPEN', author: actor(i.author), editor: i.editor ?? null, lastEditedAt: i.lastEditedAt ?? null, body: i.body ?? '', labels: { nodes: (i.labels ?? []).map((name) => ({ name })) }, comments: { totalCount: (i.comments ?? []).length, nodes: (i.comments ?? []).map((c) => ({ author: OWNER, ...c })).slice(-100) } });
+  const pull = (p) => {
+    const rollup = p.statusCheckRollup ?? [
+      ...(b.prStatuses ?? []).map((s) => ({ __typename: 'StatusContext', context: s.context, state: s.state.toUpperCase(), createdAt: s.created_at })),
+      ...(b.jobs ?? []).map((j) => ({ __typename: 'CheckRun', name: j.name, status: j.status.toUpperCase(), conclusion: (j.conclusion ?? '').toUpperCase() })),
+    ];
+    // GitHub gives the rest of the answer, and null for each check it refuses.
+    if (b.limited) errors.push({ type: 'FORBIDDEN', path: ['repository', 'pullRequests', 'nodes', 0, 'statusCheckRollup', 'contexts', 'nodes', 0], message: 'Resource not accessible by personal access token' });
+    return { ...p, state: p.state ?? 'OPEN', closingIssuesReferences: { nodes: p.closingIssuesReferences ?? [] }, comments: { totalCount: (p.comments ?? []).length }, statusCheckRollup: { contexts: { nodes: b.limited ? [null] : rollup } } };
+  };
+  const page = (list, after, size = 100) => {
+    const from = Number(after ?? 0);
+    const more = from + size < list.length;
+    return { totalCount: list.length, pageInfo: { hasNextPage: more, endCursor: more ? String(from + size) : null }, nodes: list.slice(from, from + size) };
+  };
+  const after = args.find((a) => a.startsWith('after='))?.slice(6) ?? null;
+  const repository = {};
+  if (op === 'RateLimit') return { data: { rateLimit: b.rateLimit ?? { limit: 5000, remaining: 4000, resetAt: '2030-01-01T00:00:00Z' } } };
+  if (op === 'OpenPullRequests') repository.pullRequests = page((b.prs ?? []).filter((p) => (p.state ?? 'OPEN') === 'OPEN').map(pull), after, 50);
+  else if (op === 'PullRequest') {
+    const p = (b.prs ?? []).find((x) => x.number === Number(/pullRequest\(number: (\d+)\)/.exec(query)[1]));
+    repository.pullRequest = p ? pull(p) : null;
+    if (!p) errors.push({ type: 'NOT_FOUND', path: ['repository', 'pullRequest'], message: 'Could not resolve to a PullRequest.' });
+  } else if (['TextEditors', 'ClosedIssues', 'IssuesByNumber'].includes(op)) {
+    for (const [, n] of query.matchAll(/\bi(\d+): issue/g)) {
+      const i = all.find((x) => x.number === Number(n));
+      repository[`i${n}`] = i ? node(i) : null;
+      if (!i) errors.push({ type: 'NOT_FOUND', path: ['repository', `i${n}`], message: 'Could not resolve to an issue.' });
+    }
+  } else if (op === 'AfterMergeHistory') repository.ref = { target: { history: { nodes: b.history ?? [{ oid: sha, messageHeadline: 'x', status: null }] } } };
+  else if (op === 'RoundIssues') repository.issues = { nodes: b.issues.filter((i) => (i.state ?? 'OPEN') === 'OPEN' && i.labels.includes('manager-rounds')).map(node) };
+  else if (op === 'BoardLists') {
+    const closed = (label) => ({ nodes: b.issues.filter((i) => i.state === 'CLOSED' && i.labels.includes(label)).map(node) });
+    Object.assign(repository, { done: closed('task'), answered: closed('decision'), attention: { nodes: b.issues.filter((i) => i.labels.includes('attention')).map(node) } });
+  } else if (/projectV2\(number/.test(query)) {
+    return { data: { repositoryOwner: { projectV2: { id: 'PVT_1', number: 1, title: 'Board', url: 'https://example.test/project', public: false, field: { id: 'F_1', options: ['Draft', 'Ready', 'In progress', 'In review', 'Blocked', 'Waiting on you', 'Done'].map((name, k) => ({ id: `o${k}`, name })) }, repositories: { nodes: [] } } } } };
+  } else if (/ProjectV2 \{ items\(/.test(query)) {
+    const open = String(sent.variables.filter ?? '').includes('-status:Done');
+    const repo = /repo:(\S+)/.exec(sent.variables.filter ?? '')?.[1];
+    const cards = (b.cards ?? []).filter((c) => (!open || c.status !== 'Done') && (!repo || c.repo === repo));
+    return { data: { node: { items: page(cards.map((c) => ({ id: c.id, type: 'ISSUE', content: { number: c.number, state: c.state, repository: { nameWithOwner: c.repo } }, fieldValueByName: { name: c.status } })), sent.variables.after) } } };
+  } else return null;
+  return { data: { repository }, ...(errors.length ? { errors } : {}) };
+}
+
+/** What `gh <args>` gives on this board: `{ status, stdout, stderr }`. Writes are taken and change nothing. */
+export function answer(b, args, input = '') {
+  const out = (value, stderr = '', status = 0) => ({ status, stdout: typeof value === 'string' ? value : JSON.stringify(value), stderr });
+  const refused = b.refuse?.(args);
+  if (refused) return refused;
+  const [a, c, n] = args;
+  if (a === 'api' && args.includes('graphql')) {
+    const value = graphql(b, args, input);
+    if (!value) return out('', `unexpected query: ${args.join(' ')} ${input}`, 1);
+    const head = args.includes('-i') ? 'HTTP/2.0 200 OK\r\nX-Ratelimit-Resource: graphql\r\n\r\n' : '';
+    return out(head + JSON.stringify(value), value.errors ? `gh: ${value.errors[0].message}` : '', value.errors ? 1 : 0);
+  }
+  if (a === 'api') {
+    const method = args.includes('-X') ? args[args.indexOf('-X') + 1] : 'GET';
+    const path = args.find((x) => /^(repos\/|user$)/.test(x));
+    if (method !== 'GET') {
+      if (method === 'POST' && /\/labels$/.test(path)) return out([...(rest(b, path)?.value ?? []), ...JSON.parse(input).labels.map((name) => ({ name }))]);
+      if (method === 'POST' && /\/pulls$/.test(path)) return out({ number: 50, html_url: 'https://example.test/pr/50' });
+      return out({});
+    }
+    const found = path && rest(b, path);
+    if (!found) return out('', `unexpected request: ${args.join(' ')}`, 1);
+    const jq = args.includes('--jq') ? args[args.indexOf('--jq') + 1] : null;
+    const text = jq === '.sha' ? found.value.sha : JSON.stringify(found.value);
+    const tag = `W/"${hash(text)}"`;
+    const asked = args.find((x) => x.startsWith('If-None-Match: '))?.slice('If-None-Match: '.length);
+    const status = found.status === 200 && asked === tag ? 304 : found.status;
+    const head = args.includes('-i') ? `HTTP/2.0 ${status} X\r\nEtag: ${tag}\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4500\r\nX-Ratelimit-Reset: 1893456000\r\nX-Ratelimit-Resource: core\r\n\r\n` : '';
+    if (status === 304) return out(head, 'gh: HTTP 304', 1);
+    return out(head + text, status === 200 ? '' : `gh: ${found.value.message} (HTTP ${status})`, status === 200 ? 0 : 1);
+  }
+  // gh's own commands, as far as crew still uses them.
+  const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
+  if (a === 'pr' && c === 'list') return out((b.prs ?? []).filter((p) => (p.state ?? 'OPEN') === 'OPEN' && (!flag('--base') || p.baseRefName === flag('--base'))));
+  if (a === 'pr' && c === 'view') return out((b.prs ?? []).find((p) => String(p.number) === n) ?? null);
+  if (a === 'issue' && c === 'list') return out(b.issues.filter((i) => ['all', (i.state ?? 'OPEN').toLowerCase()].includes(flag('--state')) && (!flag('--label') || i.labels.includes(flag('--label')))).map((i) => ({ ...i, state: i.state ?? 'OPEN', labels: i.labels.map((name) => ({ name })) })));
+  if (a === 'issue' && c === 'create') return out(`https://example.test/${b.nextIssue ?? 99}`);
+  if (['issue', 'pr', 'label'].includes(a)) return out('');
+  return out('', `unexpected request: ${args.join(' ')}`, 1);
+}
+
+/** What a call wrote, or null: `{ to, comment }`, `{ to, add }`, `{ to, remove }`, else its method and path or its words. */
+export function written({ args, input }) {
+  const at = args.indexOf('-X');
+  if (at < 0) return /^(issue|pr|label) (create|edit|comment|close|merge)/.test(args.join(' ')) ? { did: args.slice(0, 2).join(' ') } : null;
+  const [method, path] = args.slice(at + 1, at + 3);
+  if (method === 'GET') return null;
+  const to = Number(/\/issues\/(\d+)\//.exec(path)?.[1]);
+  if (method === 'POST' && path.endsWith('/comments')) return { to, comment: JSON.parse(input).body };
+  if (method === 'POST' && path.endsWith('/labels')) return { to, add: JSON.parse(input).labels };
+  const gone = /\/labels\/(.+)$/.exec(path);
+  if (method === 'DELETE' && gone) return { to, remove: decodeURIComponent(gone[1]) };
+  return { did: `${method} ${path}` };
+}
+
+/** The file to load before crew (`--import`), after which every `gh` it starts is this program. FAKE_BOARD names the board's file, FAKE_LOG where to log each call. */
+export const PRELOAD = new URL('./preload.mjs', import.meta.url).href;
+
+/** The calls logged in a file: `[{ args, input }]`. */
+export const logged = (file) => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2);
+  const input = args.includes('-') ? readFileSync(0, 'utf8') : '';
+  if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ args, input })}\n`);
+  const board = JSON.parse(readFileSync(process.env.FAKE_BOARD, 'utf8'));
+  // A refusal in a file: the first of `refusals` whose `match` is in the call, until a call names its limit.
+  const hit = (board.refusals ?? []).find((r) => args.join(' ').includes(r.match) && !(r.except && args.join(' ').includes(r.except)));
+  const r = hit ? { status: 1, stdout: hit.stdout ?? '', stderr: hit.stderr } : answer(board, args, input);
+  process.stdout.write(r.stdout);
+  process.stderr.write(r.stderr);
+  process.exitCode = r.status;
+}

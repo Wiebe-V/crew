@@ -109,9 +109,12 @@ test('the engine passes --stack-on to the first claim of a stacked start, and th
 test('the board reads whether each pull request a task in flight was stacked on merged or closed without merging', async () => {
   const { lookupStackPrs } = await import('../lib/snapshot.mjs');
   const asked = [];
-  // GitHub as `reader` sees it: one GraphQL query naming the pull requests that are no longer open.
-  const r = {
-    partial: async (args) => {
+  // GitHub as `askerAsync` gives it: one GraphQL query naming the pull requests that are no longer open.
+  const book = {};
+  const q = {
+    book: (name) => book[name] ?? null,
+    keep: (name, value) => (book[name] = value),
+    graphql: async (args) => {
       asked.push(args.find((a) => a.startsWith('query=')));
       return { repository: { i30: { __typename: 'PullRequest', state: 'MERGED', title: 'a' }, i40: { __typename: 'PullRequest', state: 'CLOSED', title: 'b' } } };
     },
@@ -124,12 +127,16 @@ test('the board reads whether each pull request a task in flight was stacked on 
     17: [{ role: 'worker', at }],
   };
   // #50 is still open: it is among the open pull requests, and is not looked up.
-  const out = await lookupStackPrs(r, { slug: 'o/r' }, runs, [{ number: 50 }]);
+  const out = await lookupStackPrs(q, { slug: 'o/r' }, runs, [{ number: 50 }]);
   assert.deepEqual(out, { 30: 'MERGED', 40: 'CLOSED' });
   assert.equal(asked.length, 1);
   assert.match(asked[0], /i30: issueOrPullRequest\(number: 30\).*i40: issueOrPullRequest\(number: 40\)/);
   assert.doesNotMatch(asked[0], /number: 50/);
+  // One that merged stays merged; one closed without merging can be opened again and merge, so it is asked about again.
+  await lookupStackPrs(q, { slug: 'o/r' }, runs, [{ number: 50 }]);
+  assert.doesNotMatch(asked[1], /number: 30/);
+  assert.match(asked[1], /number: 40/);
   // Nothing stacked: no request at all.
-  assert.deepEqual(await lookupStackPrs(r, { slug: 'o/r' }, { 17: runs[17] }, []), {});
-  assert.equal(asked.length, 1);
+  assert.deepEqual(await lookupStackPrs(q, { slug: 'o/r' }, { 17: runs[17] }, []), {});
+  assert.equal(asked.length, 2);
 });
