@@ -12,7 +12,7 @@ import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
 import { RESTACK, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, soonTaken, stackHold, stackOf, statusesToSet, waitsForWork } from '../lib/plan.mjs';
@@ -34,6 +34,7 @@ import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/g
 import { HOME, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { boardView, machineLines, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
+import { escalationKey, escalationQuestion } from '../lib/escalate.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { DIRTY, decide, leftoversFolder, parseWorktrees, samePath, taskOfBranch } from '../lib/cleanup.mjs';
 import { readWorktreeFacts } from '../lib/cleanup-reads.mjs';
@@ -45,7 +46,7 @@ import { tryVersion } from '../lib/trial.mjs';
 import { lastSign, leaveSign, signsNow, watch } from '../lib/watch.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -1424,6 +1425,48 @@ const commands = {
   },
 
   /**
+   * Gives up a task the crew cannot get done: `crew escalate <issue> --reason "..." [--also 13,14] [--question]`. It is
+   * blocked with the planner's reason, and the marker makes a manager round due on the next tick (`escalatedSince` in
+   * lib/plan.mjs), whose agent mends the brief or writes the question for the owner. With --question, for a project
+   * without manager rounds, crew files a question from a fixed text (lib/escalate.mjs) instead. Safe to run again: what
+   * is there already is not written twice, since a second marker would make a second round due.
+   */
+  escalate({ pos, flags }) {
+    const { ctx } = load(flags);
+    const n = number(pos[0], 'an issue number');
+    const reason = typeof flags.reason === 'string' ? inertMarkers(flags.reason).replace(/\s+/g, ' ').trim() : '';
+    if (!reason) throw new CrewError('Say with --reason "..." why the crew cannot get it done: the manager or the owner goes by it.');
+    const also = alsoOf(flags, n);
+    const issues = viewIssues(ctx, [n, ...also]);
+    for (const issue of issues) {
+      if (issue.state !== 'OPEN' || !labelNames(issue).includes('task')) throw new CrewError(`#${issue.number} is not an open task.`);
+      refuseStranger(issue);
+    }
+    const standing = new Map(issues.map((i) => [i.number, readEscalation(i.comments)]).filter(([, e]) => e?.stands));
+    let question = null;
+    if (flags.question) {
+      // Filed first: until the task is blocked, the planner gives this action again, which then finds the question.
+      const key = escalationKey(n);
+      const open = listedNow(ctx).find((i) => labelNames(i).includes('needs-owner') && keyOf(i.body) === key && !viewIssue(ctx, i.number).stranger);
+      const text = escalationQuestion(issues, reason);
+      question = open?.number ?? Number(gh(['issue', 'create', ...ctx.R, '--title', text.title, '--label', 'needs-owner', '--body-file', '-'], { input: text.body }).trim().split('/').pop());
+      // The task names the question, so whoever records the answer sees what waits for it, and the next worker reads it.
+      for (const i of issues) {
+        const { deps } = parseFields(i.body, ctx.slug);
+        if (!deps.includes(question)) gh(['issue', 'edit', String(i.number), ...ctx.R, '--body-file', '-'], { input: setDependsOn(i.body ?? '', [...deps, question]) });
+      }
+    }
+    // The first task last: while it is not blocked, the planner gives the action for all of them again. The marker before
+    // the label: a label alone would block the task without a word, and no round would come for it.
+    const next = question ? `Question #${question} asks the owner what should happen with it.` : 'A manager looks at it next: the brief is changed, or the owner is asked.';
+    for (const m of [...also, n]) {
+      if (!standing.has(m)) comment(ctx, m, `${ESCALATED_HEADING} ${reason}\n\n${next} ${marker('release', { at: now(), blocked: true, escalated: true, ...(question ? { question } : {}) })}`);
+      setState(ctx, m, 'blocked');
+    }
+    print({ escalated: n, ...(also.length ? { also } : {}), state: 'blocked', ...(question ? { question } : { next: 'A manager round is due: `crew next` plans it.' }) });
+  },
+
+  /**
    * The manager stops work on a task: `crew cancel <issue> --reason "..." [--draft]`. Only the engine can reach the
    * agents, so this records the request; the next tick stops them (`stop` in `crew next`) and runs `crew stopped`.
    */
@@ -1656,7 +1699,8 @@ const commands = {
 
   /**
    * Manager rounds (lib/plan.mjs): an agent with the manager's role, started when workers stand idle while drafts or
-   * blocked tasks wait, or when little is left that can start side by side. Recorded as markers on an issue of their own, so a second engine or machine starts no second.
+   * blocked tasks wait, when little is left that can start side by side, or when the crew could not get a task done.
+   * Recorded as markers on an issue of their own, so a second engine or machine starts no second.
    *   start                         reserve a round (refused while one runs or is reserved)
    *   start --thread <id>           record the round's thread, completing the reservation made a moment ago
    *   done --note "<one line>"      the round reports what it did; it stops counting as an agent
@@ -2432,6 +2476,9 @@ Engine
   claim <issue> [--also 13,14] [--stack-on <pr>] [--ref R --thread T] [--rework --reason R] [--host <name>]
                                               --host (also on review-start and round start): the agent is on that machine
   release <issue> --reason "..." [--block] [--no-worker] [--also 13,14]
+  escalate <issue> --reason "..." [--also 13,14] [--question]
+                                              block a task the crew cannot get done; a manager round looks at it next, or
+                                              (--question) crew asks the owner itself
   review-start <pr> [--ref R --thread T]      reserve a review (refused if held); record its reviewer  review-clear <pr>
                                               (for a job: --job <issue> instead of <pr>)
   merge <pr>                                  queues the after-merge steps, if the playbook has any
