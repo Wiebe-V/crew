@@ -31,7 +31,8 @@ import { HOME, forgetSnapshot, listStates, machineApp, machineAutoUpgrade, machi
 import { boardView, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
-import { DIRTY, branchWorkQuery, decide, leftoversFolder, parseWorktrees, readBranchWork, removeTree, samePath, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
+import { DIRTY, branchWorkQuery, decide, leftoversFolder, parseWorktrees, readBranchWork, samePath, taskOfBranch } from '../lib/cleanup.mjs';
+import { dropSaved, moveToTrash, saveInOwnFolder, startEmptying } from '../lib/trash.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, requiredReviewApp, waitUntil } from '../lib/setup.mjs';
 import { tryVersion } from '../lib/trial.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
@@ -1799,7 +1800,8 @@ const commands = {
 
   /**
    * Removes the worktrees of finished work: `crew cleanup [--dry-run] [--min-age-minutes N]`. What may go is decided
-   * in lib/cleanup.mjs; this gathers the facts and does the removing. Never `git worktree remove`: see AGENTS.md rule 7.
+   * in lib/cleanup.mjs; this gathers the facts and moves each tree to a trash folder, which a process of its own empties
+   * after this command has returned (lib/trash.mjs). Never `git worktree remove`: see AGENTS.md rule 7.
    * A tree with changes left in it has them saved on this machine first (`leftoversFolder`), and the output says where.
    */
   cleanup({ flags }) {
@@ -1858,29 +1860,41 @@ const commands = {
 
     const go = decisions.filter((d) => d.remove);
     const kept = decisions.filter((d) => !d.remove).map((d) => ({ path: d.path, branch: d.branch, why: d.reason }));
-    // Where each tree's leftover changes go. Worked out before anything is written, so a dry run shows the same.
-    const saveTo = new Map(go.filter((d) => d.save).map((d) => [d.path, leftoversFolder({ home: HOME, slug: ctx.slug, branch: d.branch })]));
-    const savedAs = (d) => (saveTo.has(d.path) ? { patch: saveTo.get(d.path).patch, untrackedList: saveTo.get(d.path).untracked } : {});
-    if (flags['dry-run']) return print({ dryRun: true, minAgeMinutes, wouldRemove: go.map((d) => ({ path: d.path, branch: d.branch, reason: d.reason, ...savedAs(d) })), kept });
+    // Where a tree's leftover changes go. A dry run shows the folder that is free now.
+    const leftovers = (d) => ({ home: HOME, slug: ctx.slug, branch: d.branch });
+    const savedAs = (saved) => (saved ? { patch: saved.patch, untrackedList: saved.untracked } : {});
+    if (flags['dry-run']) return print({ dryRun: true, minAgeMinutes, wouldRemove: go.map((d) => ({ path: d.path, branch: d.branch, reason: d.reason, ...savedAs(d.save ? leftoversFolder(leftovers(d)) : null) })), kept });
 
     const removed = [];
-    for (const d of go) {
-      try {
-        // Saved first, and a tree whose changes could not be saved stays.
-        if (saveTo.has(d.path)) saveLeftovers(d.path, saveTo.get(d.path));
-        removeTree(d.path);
-      } catch (e) {
-        // A locked file, say. What is left stays registered; the next run tries again.
-        kept.push({ path: d.path, branch: d.branch, why: `Removing it failed: ${e.message}` });
-        continue;
+    let inTrash = 0;
+    try {
+      for (const d of go) {
+        let saved = null;
+        try {
+          // Saved first, and a tree whose changes could not be saved stays.
+          if (d.save) saved = saveInOwnFolder(d.path, leftovers(d));
+          moveToTrash(d.path);
+        } catch (e) {
+          // In use, say: it is whole and stays registered, and the next run tries again. When its folder is gone instead,
+          // what was just saved may be the only copy, so it stays and the output names it.
+          if (saved && existsSync(d.path)) {
+            dropSaved(saved);
+            saved = null;
+          }
+          kept.push({ path: d.path, branch: d.branch, why: `Removing it failed: ${e.message}`, ...savedAs(saved) });
+          continue;
+        }
+        git(['worktree', 'prune'], { cwd: ctx.root });
+        // The branch goes too, unless another worktree has it checked out or it is the base branch itself.
+        const inUse = parseWorktrees(git(['worktree', 'list', '--porcelain'], { cwd: ctx.root })).some((t) => t.branch === d.branch);
+        const branchDeleted = Boolean(d.branch) && d.branch !== base && !inUse && run(['branch', '-D', d.branch]).code === 0;
+        removed.push({ path: d.path, branch: d.branch, reason: d.reason, ...savedAs(saved), branchDeleted });
       }
-      git(['worktree', 'prune'], { cwd: ctx.root });
-      // The branch goes too, unless another worktree has it checked out or it is the base branch itself.
-      const inUse = parseWorktrees(git(['worktree', 'list', '--porcelain'], { cwd: ctx.root })).some((t) => t.branch === d.branch);
-      const branchDeleted = Boolean(d.branch) && d.branch !== base && !inUse && run(['branch', '-D', d.branch]).code === 0;
-      removed.push({ path: d.path, branch: d.branch, reason: d.reason, ...savedAs(d), branchDeleted });
+    } finally {
+      // Also when nothing was moved now: an earlier run's trash may not have been emptied to the end.
+      inTrash = startEmptying();
     }
-    print({ removed, kept });
+    print({ removed, kept, ...(inTrash ? { deletingInBackground: inTrash } : {}) });
   },
 
   // ---- setting up ------------------------------------------------------------------------------------------------
