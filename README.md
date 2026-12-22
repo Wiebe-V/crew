@@ -43,6 +43,7 @@ crew removes the conversation as a place where anything is kept. Every agent sta
 | The work | A pull request that closes the issue |
 | Whether the work passed review | A commit status, `crew/review`, on the exact commit that was reviewed, set beside the reviewer's verdict comment. If setting the status fails, the comment counts: `crew merge` sets the status from it. With [a GitHub identity of its own](#a-github-identity-of-its-own), only crew's App sets it |
 | When a manager round ran, and what it did | Comments on one issue labelled `manager-rounds` |
+| When the engine last looked, and whether it holds work back on purpose | The text of one issue labelled `sign-of-life`, overwritten each time |
 | A question for you | An issue labelled `needs-owner` |
 | A decision | That issue, closed, with your answer |
 | Standing rules for the project | One issue, the playbook |
@@ -310,6 +311,14 @@ Work that comes back on a schedule, such as looking at last night's build or bri
 ```
 
 `every` is a whole number with `m`, `h` or `d`. `body` is a task brief and must be complete, as for any ready task. A chore is due when no open task carries its key and the last one was filed at least `every` ago, or never. `crew next` then says so, and the engine runs `crew chore <key>`, which files it as a ready task with the key hidden in it. From there it is an ordinary task. Nothing records when a chore last ran except those tasks, so the board stays the only state. A project with chores keeps its heartbeat running, because nothing else wakes the engine when one falls due. A key must not also be used in a `crew import` file: both mark their tasks the same way. A broken entry is reported in the engine's notes and by `crew doctor`; the others still run.
+
+### When it stands still
+
+An engine that has stopped cannot say so. So something outside its machine can look: a scheduled workflow on GitHub that runs `crew watch`. It is **off unless you ask for it**, since on a private repository every run costs a minute of Actions. [`roles/setup.md`](roles/setup.md), "Hear it when the crew stands still", has how to add it and what it costs.
+
+- **Every `crew next` leaves a sign of life** on the board while something is ready or running: when it looked, whether the engine comes back by itself, and whether a pause, a limit or the daily cap holds work back. Nothing about the machine or other projects. It is one issue, labelled `sign-of-life`, that is overwritten.
+- **The crew stands still** when a task that could start has waited an hour, nothing was started, handed in, reviewed or merged in that hour, no agent is at work within its time limit, and the engine's last sign is too old or from before the task became ready. An engine whose heartbeat is slower than every half hour gets two heartbeats. A pause is never standing still, nor is a reached daily cap until the next task may start. Another limit excuses the engine only while it keeps coming back to look.
+- **You are told once**, in an issue that names you, labelled `standing-still`: what waits, and since when. There is no second one until something has moved, and then it closes by itself.
 
 ## Public repositories
 
