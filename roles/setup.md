@@ -183,6 +183,25 @@ What changes then: the engine's commands and the reading of the board (`crew nex
 
 If the key may have leaked, the owner deletes it on the App's page and makes a new one. Everything signed with the old one stops working within the hour.
 
+## Hear it when the crew stands still
+
+When the engine's machine is off, or its schedule has died, nothing on that machine can say so. A scheduled workflow on GitHub can: it runs `crew watch` every half hour, and when tasks could start while nothing has moved for an hour, it opens an issue that names the owner, so GitHub notifies them. Once; the issue closes by itself when something moves again. It restarts nothing.
+
+**Add it only when the owner wants it. Tell them first what it uses:**
+
+- On a **public** repository it is free. But GitHub switches a schedule off after sixty days without activity in the repository; it is switched on again on the repository's *Actions* page.
+- On a **private** repository each run is billed as one whole minute, so about 1,460 minutes a month. It runs on GitHub's smallest runner: at $0.002 a minute (December 2026) that is about 3 dollars a month, taken first from what the account's plan includes. Once an hour (`cron: '17 * * * *'`) halves that, and the owner hears it up to half an hour later.
+
+**To add it:**
+
+1. In the project folder on the engine's machine, run `crew template watch`. It prints the workflow, filled in for this project: the exact commit of crew it runs, and crew's own GitHub App if the project has one. It uses GitHub's own token for the workflow and no other secret. That token may read the repository and write issues, nothing else.
+2. Land it as `.github/workflows/crew-watch.yml` on the default branch, through a task like any other change. With an App of crew's own, that needs the App's *Workflows* permission.
+3. Start it once by hand (`gh workflow run crew-watch.yml`) and read its log: it says whether the crew stands still and why, and lists the requests it made.
+
+If the repository belongs to an organisation, there is no one person to notify: write who must hear it in the workflow, `watch --tell <login>` (several with commas). A run that fails is mailed by GitHub to whoever last changed the schedule. The workflow keeps running the commit of crew it names: after an upgrade that changes `crew watch`, print it again. A task that depends on an issue in another private repository is not seen as able to start, since the workflow's token cannot read that repository.
+
+To stop it, delete the file, or run `gh workflow disable crew-watch.yml`.
+
 ## Versions of crew
 
 A machine runs one version of crew for all its projects. `crew version` prints it: `inUse` is the version, or null while the machine still runs the folder crew was cloned into as it is.
