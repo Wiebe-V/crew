@@ -439,3 +439,10 @@ test('a worker\'s wait and the check a brief fixes are read from the board', asy
   assert.deepEqual(snap.waits[10], [{ at: at(3), on: [14], pr: 40 }]);
   assert.equal(snap.issues.find((i) => i.number === 10).fixesCheck, 'audit');
 });
+
+test('a draft that names the check it fixes is found while a pull request fails that check', async () => {
+  const b = failing();
+  b.issues.find((i) => i.number === 22).body = brief('Fixes check: audit');
+  const p = plan({ ...(await fetchSnapshot(ctx, checked, io(fakeGitHub(b)))), now: NOW }, checked);
+  assert.match(p.notes.join('\n'), /audit fails on main itself.*#22 fixes it and goes before everything else, but #22 is still a draft/);
+});
