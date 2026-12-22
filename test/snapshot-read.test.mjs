@@ -274,6 +274,20 @@ test('a brief about one pull request reads it, the tasks it closes, the playbook
   assert.equal(snap.playbook.number, 1);
 });
 
+test('the review a task asks for is read with the board and for a brief, and never on a job', async () => {
+  const asking = () => {
+    const b = board();
+    const add = (n, line) => Object.assign(b.issues.find((i) => i.number === n), { body: brief(line) });
+    add(10, 'Review: read');
+    add(21, 'Review: run');
+    b.issues.push(issue(60, ['task', 'job', 'ready'], brief('Review: run')));
+    return b;
+  };
+  const reviews = (snap) => Object.fromEntries(snap.issues.filter((i) => 'review' in i).map((i) => [i.number, i.review]));
+  assert.deepEqual(reviews(await fetchSnapshot(ctx, cfg, io(fakeGitHub(asking())))), { 10: 'read', 21: 'run' });
+  assert.deepEqual(reviews(await fetchAround(ctx, cfg, { pr: 40, ...io(fakeGitHub(asking())) })), { 21: 'run' });
+});
+
 test('the record of manager rounds and the notes for the manager are read with the board, and plan the same either way', async () => {
   const snap = await fetchSnapshot(ctx, cfg, io(fakeGitHub(board({ rounds: true }))));
   assert.deepEqual(snap.rounds.runs.map((r) => Boolean(r.reserved)), [true, false]);

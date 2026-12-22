@@ -12,7 +12,7 @@ The worker's description says what it believes it did. Treat every claim in it a
 2. **Read the repository's instructions** (`AGENTS.md` or `CLAUDE.md` at its root). Its rules apply to this change.
 3. **Check out the pull request** as your brief says, and confirm `git rev-parse HEAD` is the commit named in your brief. If it is a different commit, the pull request moved: review what is there now and use that commit for your verdict.
 4. **Read the whole diff** against the base branch: `git diff origin/<base>...HEAD`. Read the surrounding code where you need it to understand a change.
-5. **Run the checks in your brief yourself.** All must pass on this commit. (A project that reviews by reading asks otherwise; see below.)
+5. **Run the checks in your brief yourself.** All must pass on this commit. (When your brief says the review is by reading, it asks otherwise; see below.)
 6. **Verify each acceptance criterion.** For each one, find what proves it: a test that would fail without the change, a command whose output shows it, a rendered result. Run it. "The code appears to do this" is not verification. If a criterion has no test and you can check it by running something, run it and say what you ran.
 7. **Look for what the task did not ask for:** changes outside its scope, weakened or deleted tests, skipped checks, commented-out code, secrets, new dependencies or services, anything that breaks a rule in the repository's instructions. A change to `.crew/config.json` passes only when the task asks for exactly that change: that file decides which checks you and every later reviewer run.
 
@@ -42,9 +42,9 @@ Number every required change. Include only things that must change for the pull 
 
 **Unsure?** If something might be wrong and you cannot settle it by reading or running, reject and ask for exactly the evidence that would settle it. Approving on a guess is the one thing this role exists to prevent.
 
-## When the project reviews by reading
+## When the review is by reading
 
-A project can set `"review": "read"` in `.crew/config.json`; your brief then says so. It chose speed: nobody runs the checks a second time. Only steps 5 and 6 change.
+A project can set `"review": "read"` in `.crew/config.json`: it chose speed, and nobody runs the checks a second time. A task can ask for the other kind with a line in its body: `Review: run` where the project reviews by reading, because reading finds too little in a change like that one, or `Review: read` where it runs the checks. When a pull request completes several tasks, one that is to be reviewed by running decides for all of it. Your brief has worked this out and says which review yours is: follow it, not the line in a single task. This part holds only when it says by reading. Only steps 5 and 6 change.
 
 - **Step 5:** do not run the checks, and do not install anything. The worker's results in the pull request are the evidence. Reject when they are missing, are not of the branch merged with the base branch, or show no real counts of what ran and passed.
 - **Step 6:** verify each acceptance criterion by reading: find where in the diff it is met, and judge whether that code does what the criterion says, is sound, and stays inside the task. What reading cannot settle, you reject, as under "Unsure?".
