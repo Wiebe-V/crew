@@ -21,7 +21,7 @@ const SHA = 'd'.repeat(40);
 const HEAD = 'f'.repeat(40);
 const AT = new Date(Date.now() - 5 * 60_000).toISOString();
 const said = (body) => ({ body, createdAt: AT, authorAssociation: 'OWNER' });
-const issue = (number, title, labels, comments = [], body = '## Goal\n\nSomething small.\n') => ({ number, title, url: `https://example.test/${number}`, createdAt: AT, updatedAt: AT, state: 'OPEN', labels, body, comments });
+const issue = (number, title, labels, comments = [], body = '## Goal\n\nSomething small.\n') => ({ number, title, url: `https://example.test/${number}`, createdAt: AT, updatedAt: AT, author: { __typename: 'User', login: 'acme' }, state: 'OPEN', labels, body, comments });
 
 /** `statuses` and `jobs` are what GitHub holds on the pull request's commit, as its REST API gives them. */
 const board = ({ limited = false, statuses = [], jobs = [], actions = true, prComments = [], issues = [] } = {}) => ({
@@ -60,7 +60,7 @@ if (a === 'pr' && (c === 'list' || c === 'view')) {
 }
 if (a === 'repo') ok('PRIVATE');
 if (a === 'issue' && c === 'list') ok([]);
-if (a === 'issue' && c === 'view') { const i = b.issues.find((x) => String(x.number) === n); ok({ ...i, labels: i.labels.map((name) => ({ name })) }); }
+if (a === 'issue' && c === 'view') ok({ comments: b.issues.find((x) => String(x.number) === n).comments });
 if (a === 'issue' || a === 'pr' || a === 'label') ok('');
 if (args.includes('POST')) ok({});
 if (a === 'api' && c.includes('/actions/runs?')) b.actions ? ok({ workflow_runs: [{ id: 8, workflow_id: 1, event: 'pull_request', run_number: 8 }, { id: 7, workflow_id: 1, event: 'pull_request', run_number: 7 }] }) : no('gh: Resource not accessible by personal access token (HTTP 403)');
@@ -79,10 +79,11 @@ const repository = {};
 if (op === 'DefaultBranchFile') repository.defaultBranchRef = { name: 'main', target: { oid: b.sha, file: { object: { text: JSON.stringify(b.config) } } } };
 else if (op === 'AfterMergeHistory') repository.ref = { target: { history: { nodes: [{ oid: b.sha, messageHeadline: 'x', status: null }] } } };
 else if (op === 'IssuesByNumber') for (const m of query.matchAll(/i(\\d+): issue\\(/g)) { const i = b.issues.find((x) => x.number === Number(m[1])); if (i) repository['i' + m[1]] = node(i); }
+else if (op === 'IssueView') repository.issueOrPullRequest = node(b.issues.find((x) => args.includes('number=' + x.number)));
 else if (op === 'RoundIssues') repository.issues = { nodes: b.issues.filter((i) => i.labels.includes('manager-rounds')).map(node) };
-else for (const m of query.matchAll(/(\\w+): issues\\(states: (\\w+)[^{]*(?:\\{[^}]*\\}[^{)]*(?:labels: (\\[[^\\]]*\\]))?)?\\)/g)) {
+else for (const m of query.matchAll(/(\\w+): issues\\(states: (\\w+|\\[OPEN, CLOSED\\])[^{]*(?:\\{[^}]*\\}[^{)]*(?:labels: (\\[[^\\]]*\\]))?)?\\)/g)) {
   const labels = m[3] ? JSON.parse(m[3]) : null;
-  repository[m[1]] = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: b.issues.filter((i) => i.state === m[2] && (!labels || i.labels.some((l) => labels.includes(l)))).map(node) };
+  repository[m[1]] = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: b.issues.filter((i) => m[2].includes(i.state) && (!labels || i.labels.some((l) => labels.includes(l)))).map(node) };
 }
 ok({ data: { repository } });
 `;

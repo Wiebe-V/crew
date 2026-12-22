@@ -31,9 +31,10 @@ if (a === 'repo') ok('PRIVATE');
 if (a === 'pr' && c === 'list') ok([]);
 if (a === 'pr' && c === 'view') ok({ state: 'OPEN' });
 if (a === 'pr' && c === 'create') ok('https://example.test/pr/50');
-if (a === 'issue' && c === 'view') ok({ number: 7, title: 'x', state: 'OPEN', url: 'u', labels: [{ name: 'task' }], body: b.body ?? '', comments: b.comments ?? [] });
+if (a === 'issue' && c === 'view') ok({ comments: b.comments ?? [] });
 if (a === 'issue' && c === 'create') ok('https://example.test/issues/8');
 if (a === 'issue') ok('');
+if (c === 'graphql' && args.join(' ').includes('query IssueView')) ok({ data: { repository: { issueOrPullRequest: { number: 7, title: 'x', state: 'OPEN', url: 'u', author: { __typename: 'User', login: 'acme' }, labels: { nodes: [{ name: 'task' }] }, body: b.body ?? '', comments: { nodes: b.comments ?? [] } } } } });
 if (c === 'graphql') ok({ data: { repository: { defaultBranchRef: { name: 'main', target: { oid: 'd'.repeat(40), file: { object: { text: '{}' } } } } } } });
 process.stderr.write('unexpected request: ' + args.join(' '));
 process.exit(1);
@@ -122,7 +123,7 @@ describe('the commands, end to end', { concurrency: 4 }, () => {
   test('crew submit leaves the files of the pull request a branch is stacked on out of it', async () => {
     const at = new Date().toISOString();
     const stackOn = { issue: 6, pr: 40, branch: 't/6-below', sha: 'e'.repeat(40) };
-    const c = checkout({ comments: [{ body: marker('run', { role: 'worker', at, stackOn }), createdAt: at, authorAssociation: 'OWNER' }] });
+    const c = checkout({ comments: [{ body: marker('run', { role: 'worker', at, stackOn }), createdAt: at, authorAssociation: 'OWNER', author: { __typename: 'User', login: 'acme' } }] });
     c.git('switch', '-q', '-c', 't/6-below');
     c.commit('b.txt', 'below\n');
     c.git('push', '-q', 'origin', 'HEAD');

@@ -72,13 +72,16 @@ test('markers round-trip through comments and are hidden from readers', () => {
   const body = `A worker has started. ${marker('run', { role: 'worker', ref: 'abc' })}`;
   const comments = [
     { body: `later ${marker('run', { role: 'rework', sha: 'f00' })}`, createdAt: '2026-01-02T00:00:00Z', authorAssociation: 'OWNER' },
-    { body, createdAt: '2026-01-01T00:00:00Z', authorAssociation: 'COLLABORATOR' },
+    { body, createdAt: '2026-01-01T00:00:00Z', authorAssociation: 'COLLABORATOR', canWrite: true },
     { body: 'a person wrote this', createdAt: '2026-01-03T00:00:00Z', authorAssociation: 'MEMBER' },
     { body: '<!-- crew:run {broken -->', createdAt: '2026-01-04T00:00:00Z', authorAssociation: 'OWNER' },
     // Anyone can comment on a public issue. A marker from outside the project is not believed.
     { body: marker('run', { role: 'worker', ref: 'forged' }), createdAt: '2026-01-05T00:00:00Z', authorAssociation: 'NONE' },
     { body: marker('run', { role: 'worker', ref: 'forged' }), createdAt: '2026-01-06T00:00:00Z', authorAssociation: 'CONTRIBUTOR' },
     { body: marker('run', { role: 'worker', ref: 'forged' }), createdAt: '2026-01-07T00:00:00Z' },
+    // Members and collaborators can be people who may only read: they count once GitHub said they may write.
+    { body: marker('run', { role: 'worker', ref: 'reader' }), createdAt: '2026-01-08T00:00:00Z', authorAssociation: 'MEMBER' },
+    { body: marker('run', { role: 'worker', ref: 'reader' }), createdAt: '2026-01-09T00:00:00Z', authorAssociation: 'COLLABORATOR', canWrite: false },
   ];
   const runs = readMarkers(comments, 'run');
   assert.deepEqual(runs.map((r) => r.role), ['worker', 'rework']);
