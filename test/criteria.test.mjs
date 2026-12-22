@@ -1,5 +1,6 @@
 // Acceptance criteria a worker cannot meet alone (lib/criteria.mjs).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { beyondWorker, criteriaOf, criteriaProblems } from '../lib/criteria.mjs';
 import { requiredChecksNote } from '../lib/model.mjs';
@@ -46,10 +47,19 @@ test('more criteria that are a worker\'s to meet, though they speak of approving
     'A signed request is accepted, an unsigned one gets a 401.',
     'The client signs each request with its key.',
     'Closes the gap that #12 left in the export.',
+    'It needs no approval by a person, paid run, deploy or other help.',
   ]) assert.equal(beyondWorker(text), null, text);
 });
 
+test('the template a manager writes a brief from raises nothing when its lines are left in', () => {
+  const template = readFileSync(new URL('../templates/task.md', import.meta.url), 'utf8');
+  assert.ok(criteriaOf(template).length > 0);
+  assert.deepEqual(criteriaProblems(template), []);
+});
+
 test('more criteria that are not', () => {
+  // Denied in the sentence before, not in this one.
+  assert.equal(beyondWorker('Nothing else changes. The new version is deployed to production.'), 'a deploy');
   for (const [text, what] of [
     ['Written approval from the security team is in the pull request.', 'approval'],
     ['Approved by a designer.', 'approval'],
