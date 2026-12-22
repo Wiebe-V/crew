@@ -8,8 +8,8 @@
 // out is by the owner. Also: `config` (the settings on the default branch), `files` (other files there, by path), `sha`
 // (its head), `base` (that commit with its checks, as GraphQL gives it), `statuses` (of a commit of it), `rights` (login to permission), `compared`, `visibility`, `limited` (a key
 // that may not read checks) with `prStatuses`, `jobs` and `actions` of the pull requests' commits and `baseJobs` of the
-// default branch's, `cards` (of the GitHub Project), and
-// `keys` (what GitHub tells of each key, by who calls: `{ login, worker }`, see `rightsOf`),
+// default branch's, `steps` (the after-merge status by commit), `cards` (of the GitHub Project),
+// `keys` (what GitHub tells of each key, by who calls: `{ login, worker }`, see `rightsOf`), and
 // `refuse(args)`, which makes a call fail with what it returns, and `elsewhere`, the boards of other repositories by
 // `owner/name`.
 import { createHash } from 'node:crypto';
@@ -153,6 +153,23 @@ function graphql(b, args, input) {
       const i = all.find((x) => x.number === Number(n));
       repository[`i${n}`] = i ? node(i) : null;
       if (!i) errors.push({ type: 'NOT_FOUND', path: ['repository', `i${n}`], message: 'Could not resolve to an issue.' });
+    }
+  } else if (op === 'Worktrees') {
+    // The parts lib/cleanup-reads.mjs asks for, each under its own name.
+    const missing = (key) => errors.push({ type: 'NOT_FOUND', path: ['repository', key], message: 'Could not resolve to an issue.' });
+    for (const [, key, n] of query.matchAll(/\b([it]\d+): issue(?:OrPullRequest)?\(number: (\d+)\)/g)) {
+      const i = all.find((x) => x.number === Number(n));
+      repository[key] = i ? node(i) : null;
+      if (!i) missing(key);
+    }
+    for (const [, key, oid] of query.matchAll(/\b(s\d+): object\(oid: "(\w+)"\)/g)) repository[key] = { status: b.steps?.[oid] ? { context: b.steps[oid] } : null };
+    for (const [, key, oid] of query.matchAll(/\b(c\d+): object\(oid: "(\w+)"\)/g)) {
+      const prs = (b.prs ?? []).filter((p) => p.headRefOid === oid);
+      repository[key] = prs.length ? { associatedPullRequests: { nodes: prs.map((p) => ({ number: p.number, state: p.state ?? 'OPEN', isCrossRepository: Boolean(p.isCrossRepository) })) } } : null;
+    }
+    for (const [, key, ref] of query.matchAll(/\b(b\d+): pullRequests\(headRefName: "([^"]+)"/g)) {
+      const closing = (p) => (p.closingIssuesReferences ?? []).map((i) => ({ number: i.number, state: all.find((x) => x.number === i.number)?.state ?? 'OPEN', repository: { nameWithOwner: 'acme/tools' } }));
+      repository[key] = { nodes: (b.prs ?? []).filter((p) => p.headRefName === ref).map((p) => ({ number: p.number, state: p.state ?? 'OPEN', isCrossRepository: false, closingIssuesReferences: { nodes: closing(p) } })) };
     }
   } else if (op === 'BaseChecks') {
     repository.ref = b.base && !b.limited ? { target: b.base } : null;

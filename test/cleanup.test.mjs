@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import { test } from 'node:test';
-import { DIRTY, branchWorkQuery, decide, isT3Worktree, leftoversFolder, parseWorktrees, readBranchWork, removeTree, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
+import { DIRTY, decide, isT3Worktree, leftoversFolder, parseWorktrees, readBranchWork, removeTree, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
 import { git } from '../lib/sh.mjs';
 
 // ---- deciding --------------------------------------------------------------------------------------------------
@@ -185,8 +185,6 @@ test('the task of a branch is read from its name', () => {
 });
 
 test("GitHub's answer about a branch is read without forks or other repositories", () => {
-  assert.match(branchWorkQuery(62), /task: issue\(number: 62\)/);
-  assert.doesNotMatch(branchWorkQuery(null), /task:/);
   const repository = {
     pullRequests: { nodes: [
       { number: 9, state: 'MERGED', isCrossRepository: false, closingIssuesReferences: { nodes: [
