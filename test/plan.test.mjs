@@ -6,7 +6,8 @@ import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, limitsInForce, may
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
-const cfg = (over = {}) => ({ ...DEFAULT_CONFIG, ...over });
+// No manager round for a low stock (test/stock.test.mjs): these small boards would all plan one next to what is tested.
+const cfg = (over = {}) => ({ ...DEFAULT_CONFIG, minStock: 0, ...over });
 
 function task(number, state, over = {}) {
   return {

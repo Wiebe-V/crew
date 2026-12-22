@@ -164,9 +164,9 @@ These are questions nobody has put to the owner yet (a worker's, your own, or on
 
 If step 3 fails, run `crew asked --clear <question numbers...>`, so the next tick asks them.
 
-### `round` (workers stand idle while drafts or blocked tasks wait)
+### `round` (workers stand idle while work waits, or soon will)
 
-Only a manager turns a draft into a ready task or unblocks a blocked one, and the owner may not open a chat for days. So when a worker slot would stay empty this tick and drafts or blocked tasks wait, `crew next` plans one manager round: an agent with the manager's role that moves what it can and asks the owner the rest. It counts as one agent until it reports done or its time limit passes. You start it as you start the questions thread:
+Only a manager turns a draft into a ready task or unblocks a blocked one, and the owner may not open a chat for days. So when a worker slot would stay empty this tick and drafts or blocked tasks wait, `crew next` plans one manager round: an agent with the manager's role that moves what it can and asks the owner the rest. It plans one too while every worker is busy, when little is left that could start side by side after them (`stock` in its output); the action's `why` says so. It counts as one agent until it reports done or its time limit passes. You start it as you start the questions thread:
 
 1. `crew round start` reserves the round. If it refuses, another turn or another machine has one: skip this action, do not retry. If it failed and its retry is refused, see "When a reserving call fails" under `start`.
 2. `crew brief round --start`

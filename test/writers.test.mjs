@@ -169,7 +169,7 @@ if (c !== 'graphql') no('unexpected request: ' + args.join(' '));
 const query = args.find((x) => x.startsWith('query=')).slice(6);
 const op = /^query (\\w+)/.exec(query)[1];
 const repository = {};
-if (op === 'DefaultBranchFile') repository.defaultBranchRef = { name: 'main', target: { oid: 'd'.repeat(40), file: { object: { text: '{"maxWorkers":9}' } } } };
+if (op === 'DefaultBranchFile') repository.defaultBranchRef = { name: 'main', target: { oid: 'd'.repeat(40), file: { object: { text: '{"maxWorkers":9,"managerRounds":false}' } } } };
 else if (op === 'IssueView') repository.issueOrPullRequest = node(b.issues.find((i) => args.includes('number=' + i.number)));
 else if (op === 'IssuesByNumber') for (const m of query.matchAll(/i(\\d+): issue\\(/g)) { const i = b.issues.find((x) => x.number === Number(m[1])); if (i) repository['i' + m[1]] = node(i); }
 else for (const m of query.matchAll(/(\\w+): issues\\(states: (\\w+|\\[OPEN, CLOSED\\])[^{]*(?:\\{[^}]*\\}[^{)]*?(?:labels: (\\[[^\\]]*\\]))?)?\\)/g)) {

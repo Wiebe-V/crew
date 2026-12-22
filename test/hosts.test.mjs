@@ -344,7 +344,7 @@ test('crew host lists the hosts, and marks one down and up again', () => {
 
 test('machine.cleanupOnStart makes every brief printed here ask for crew cleanup first', () => {
   const s = snap({ issues: [task(1, 'ready'), task(3, 'in-review')], prs: [pr(30, 3)], hosts: null });
-  const briefs = () => [workerBrief(ctx, cfg(), s, s.issues[0]), reviewerBrief(ctx, cfg(), s, s.prs[0], s.issues[1]), roundBrief(ctx, s)];
+  const briefs = () => [workerBrief(ctx, cfg(), s, s.issues[0]), reviewerBrief(ctx, cfg(), s, s.prs[0], s.issues[1]), roundBrief(ctx, s, plan(s, cfg()).stock)];
   const before = briefs();
   for (const b of before) assert.doesNotMatch(b, /crew cleanup/);
   defaults({ cleanupOnStart: true });
