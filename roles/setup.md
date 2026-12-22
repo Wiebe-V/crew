@@ -6,7 +6,7 @@ For the agent asked to put crew on a project. The owner does none of these steps
 
 ## Once per machine
 
-1. **The command.** In the folder crew was cloned into, run `npm link`. From then on `crew` works in every shell. `crew where` prints where it runs from and where it keeps this machine's settings (`~/.crew` unless `CREW_HOME` says otherwise).
+1. **The command.** In the folder crew was cloned into, run `npm link`. From then on `crew` works in every shell. `crew where` prints where it runs from and where it keeps this machine's settings (`~/.crew` unless `CREW_HOME` says otherwise). Keep that folder where it is: everything on the machine calls crew through it, whatever version is in use.
 2. **The skill**, so that a chat outside any project knows crew exists: `crew install-skill <skills folder>`, where the folder is the agent's personal skills folder (for Claude Code, `skills` inside its config folder).
 3. **This machine's defaults**, `~/.crew/defaults.json`. Write it when the owner states a preference that should hold for every project:
 
@@ -27,6 +27,7 @@ For the agent asked to put crew on a project. The owner does none of these steps
 5. **Rules for every project on this machine**, `~/.crew/playbook.md`, when projects here share something they could step on each other over: a container runtime, a memory limit, a server several of them use. It has the same `## ` sections as a project's playbook (`Everyone`, `Workers`, `Reviewers`, `Engine`); every brief shows them first, under their own heading, and `crew next` gives the engine its section. Write it with `crew playbook --machine --set-file <file>`, read it with `crew playbook --machine`. It describes a private setup, so crew never sends it to GitHub; do not copy it into a repository or a project's playbook either.
 6. **The board**, when the owner wants every task of every project on one GitHub Project. Give the `gh` login the `project` scope (`gh auth refresh -s project`; the owner approves it in the browser), then run `crew project create --title "<a name>"` in one project folder and `crew project link` in each of the others.
    The first project made on a machine becomes its board (`machine.project` in `defaults.json`, never in a repository). `crew next` keeps it true from then on; `crew project off` keeps one project out of it, and `crew doctor` reports what is missing.
+7. **A sandbox, for new versions of crew.** All projects here run the same version of crew, and a new one is tried on a sandbox project before they get it. Without a sandbox, `crew upgrade` refuses and the machine stays on what it has. See "Versions of crew" below.
 
 ## A project that does not exist yet
 
@@ -131,6 +132,31 @@ These settings never go into a repository. A wrong one is refused by name on the
 **Try it with one reviewer**, as in the example, before adding other roles. `crew host` shows the machine; at the next review `crew next` gives it that `host`. Watch it end in a verdict on the pull request. Then set the roles and limits the owner wants.
 
 To stop using a machine, set `until` to today, wait until `crew host` shows no agents on it, and then take it out of the list. Taken out sooner, its agents can no longer be reached.
+
+## Versions of crew
+
+A machine runs one version of crew for all its projects. `crew version` prints it: `inUse` is the version, or null while the machine still runs the folder crew was cloned into as it is.
+
+**Set it up once per machine:**
+
+1. Make the sandbox: `crew new crew-sandbox --description "Where new versions of crew are tried"`. Do not do "Start the engine" for it. An engine there would start agents on the trial's tasks. Do not use a real project: a trial files tasks, opens a pull request and approves it there, and closes them again.
+2. Name it in `~/.crew/defaults.json`, beside what is already under `machine`:
+
+   ```json
+   { "machine": { "sandbox": "<owner>/crew-sandbox" } }
+   ```
+
+3. Run `crew upgrade`.
+
+**Moving to a newer version:** `crew upgrade`. It fetches the newest version, tries it on the sandbox and, if everything there worked, moves all projects on this machine to it. It takes a few minutes, so give the command ten. If it fails, nothing has moved, and its message says at which step and why. When the reason is GitHub not answering, run it again; when it is the version, leave the machine where it is and tell the owner.
+
+**Going back:** `crew upgrade --back`, when a version turns out bad after all. It returns to the version before it at once, without a trial, and works also when the version in use does not start. Nothing has to be stopped first: agents at work and an engine in the middle of a tick finish with the version they started with, and the next tick runs the other. The next `crew upgrade` tries the newest version again, so wait with it until a fixed one is out.
+
+**Do not run `git pull` in the folder crew was cloned into.** Upgrading does not need it, and that folder is what hands every command to the version in use: a mistake pulled into it would reach every project untried.
+
+**Only for whoever maintains the repository crew was cloned from:** `crew release --sha <commit>` makes a merged commit the next version, and `crew upgrade --try` tries the newest version and does not move to it. Both belong in that repository's after-merge steps. Setting `"autoUpgrade": true` beside `"sandbox"` makes `--try` move this machine too when the trial passes; set it only when the owner asks for that.
+
+**A second machine** (above) has a version of its own. To use `crew upgrade` there, its key must also reach the sandbox's repository. When it does not, move it by hand to the version this machine runs: `git fetch --tags`, then `git switch --detach <version>`, in the folder crew was cloned into there.
 
 ## Changing things later
 

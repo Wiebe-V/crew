@@ -4,27 +4,30 @@
 // machine for a few seconds and forgotten when a command changes the board (`loadSnapshot` in lib/snapshot.mjs).
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { CrewError, GH_TIME_LIMIT_MS, gh, ghApi, ghJson, git, setAfterWrite, setOutgoingGuard, setTiming, sh } from '../lib/sh.mjs';
 import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, parseFields, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { RESTACK, afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, requiredChecksState, reviewHolder, roundBasis, hostInDate, hostIsDown, roundState, stackHold, stackOf, waitsForWork } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
-import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
+import { afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, pickPlaybook, rememberFolder, repoContext, setState, slugOfRemote } from '../lib/snapshot.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { giveVerdict, mergeIfApproved } from '../lib/verdict.mjs';
-import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
+import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, forgetSnapshot, listStates, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, setMachineProject, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
+import { HOME, forgetSnapshot, listStates, machineAutoUpgrade, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, setMachineProject, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { boardView, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { DIRTY, branchWorkQuery, decide, leftoversFolder, parseWorktrees, readBranchWork, removeTree, samePath, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
+import { tryVersion } from '../lib/trial.mjs';
+import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -1305,7 +1308,7 @@ const commands = {
       // The first message for a new engine thread. It carries the command's full form, so it works in a shell that
       // does not have `crew` on its path.
       threadTitle: engineThreadTitle(ctx.slug),
-      bootPrompt: `You are the crew engine for this repository. Run \`${CREW} role engine\`, read all of it, then do "First run".`,
+      bootPrompt: `You are the crew engine for this repository. Run \`${STABLE_CREW} role engine\`, read all of it, then do "First run".`,
     });
   },
 
@@ -1723,6 +1726,7 @@ const commands = {
     const file = join(KIT, 'roles', `${pos[0]}.md`);
     if (!pos[0] || !/^[a-z-]+$/.test(pos[0]) || !existsSync(file)) throw new CrewError('Usage: crew role engine | manager | worker | job | reviewer | after-merge | setup');
     const text = readFileSync(file, 'utf8').trimEnd();
+    if (pos[0] === 'engine') return print(`${TICK_VERSION}\n\n${text}`);
     // The other roles get the playbooks' rules through their briefs; a manager's chat has no brief.
     if (pos[0] !== 'manager') return print(text);
     const caught = (fn) => {
@@ -1757,6 +1761,8 @@ const commands = {
     print({
       kit: KIT,
       command: CREW,
+      // The folder crew was cloned into, whose command runs the version in use (`crew version`).
+      checkout: STABLE_KIT,
       home: HOME,
       defaults: machineDefaults(),
       privateTerms: privateTerms().length,
@@ -1770,13 +1776,77 @@ const commands = {
     });
   },
 
-  /** Copies the crew skill into an agent's personal skills folder, with this kit's path filled in. */
+  /** Copies the crew skill into an agent's personal skills folder, with the path filled in that outlives a version. */
   'install-skill'({ pos }) {
     if (!pos[0]) throw new CrewError('Usage: crew install-skill <skills folder>, for example the "skills" folder inside the agent\'s config folder.');
     const dir = join(pos[0], 'crew');
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'SKILL.md'), readFileSync(join(KIT, 'skill', 'SKILL.md'), 'utf8').replaceAll('__KIT__', KIT));
+    writeFileSync(join(dir, 'SKILL.md'), readFileSync(join(KIT, 'skill', 'SKILL.md'), 'utf8').replaceAll('__KIT__', STABLE_KIT));
     print({ installed: join(dir, 'SKILL.md').replace(/\\/g, '/') });
+  },
+
+  // ---- versions of crew itself (lib/versions.mjs, lib/trial.mjs) ---------------------------------------------------
+
+  /** Which version of crew this machine runs, from where, and which ones `crew upgrade --back` returns to. */
+  version() {
+    print(versionReport(KIT));
+  },
+
+  /**
+   * Moves this machine to the newest version of crew, for every project at once, after trying it on the sandbox
+   * project (`machine.sandbox`). A version that fails there is not moved to.
+   *   crew upgrade          try the newest version, then run it
+   *   crew upgrade --try    try it only, unless `machine.autoUpgrade` says to move too: for the after-merge steps
+   *   crew upgrade --back   run the version used before this one, at once and without a trial
+   */
+  async upgrade({ flags }) {
+    if (flags.back) {
+      const from = readPointer()?.current ?? null;
+      const { current, before } = moveBack();
+      return print({ moved: true, from, to: current ?? 'the checkout itself', before });
+    }
+    const checkout = checkoutFor(KIT);
+    const inUse = readPointer()?.current ?? null;
+    const newest = newestTag(remoteTags(checkout).map((r) => r.tag));
+    if (!newest) throw new CrewError('There is no version of crew to move to: the repository it was cloned from has no tag like v1.2.3.');
+    if (inUse && compareTags(newest, inUse) <= 0) return print({ moved: false, version: inUse, why: 'This machine already runs the newest version.' });
+    const repo = machineSandbox();
+    if (!repo) {
+      throw new CrewError('This machine names no sandbox project, and a version is not run on real projects before it was tried on one. Make one (`crew new crew-sandbox`, and start no engine on it), then set "machine": { "sandbox": "<owner>/crew-sandbox" } in this machine\'s defaults.json (`crew where` prints the folder, as `home`).');
+    }
+    const trial = await tryVersion({ tag: newest, folder: installVersion(checkout, newest), repo });
+    const stays = `This machine still runs ${inUse ?? 'the checkout itself'}.`;
+    if (!trial.ok) {
+      throw new CrewError(`Version ${newest} failed its trial on the sandbox project, at "${trial.failed.step}". ${stays}\n${trial.failed.why}${trial.tidied === true ? '' : `\nAlso: ${trial.tidied}`}`);
+    }
+    const tried = { version: newest, steps: trial.steps, tidied: trial.tidied };
+    if (flags.try && !machineAutoUpgrade()) return print({ moved: false, version: inUse, tried, next: `${newest} passed. ${stays} \`crew upgrade\` moves it.` });
+    const { before } = moveTo(checkout, newest);
+    print({ moved: true, from: inUse, to: newest, tried, before });
+  },
+
+  /**
+   * Makes a version of crew: `crew release --sha <commit>` tags that commit of crew's own default branch with the next
+   * version. Always on the repository crew was cloned from, wherever it is run. A commit that has a version keeps it.
+   */
+  release({ flags }) {
+    const checkout = checkoutFor(KIT);
+    const slug = slugOfRemote(git(['remote', 'get-url', 'origin'], { cwd: checkout }));
+    if (!slug) throw new CrewError('The checkout crew runs from has no GitHub repository as its origin, so there is nowhere to make a version.');
+    if (typeof flags.sha !== 'string' || !/^[0-9a-f]{7,40}$/i.test(flags.sha)) throw new CrewError('Pass --sha <the commit to make a version of>.');
+    context({ repo: slug });
+    const commit = gh(['api', `repos/${slug}/commits/${flags.sha}`, '--jq', '.sha']).trim();
+    // Only what was reviewed and merged becomes a version: machines run what is tagged.
+    const base = ghJson(['repo', 'view', slug, '--json', 'defaultBranchRef']).defaultBranchRef.name;
+    const { status } = ghJson(['api', `repos/${slug}/compare/${base}...${commit}?per_page=1`]);
+    if (status !== 'identical' && status !== 'behind') throw new CrewError(`${commit.slice(0, 7)} is not on ${base}, so it does not become a version: only what was reviewed and merged does.`);
+    const tags = remoteTags(checkout);
+    const has = newestTag(tags.filter((r) => r.sha === commit).map((r) => r.tag));
+    if (has) return print({ version: has, commit, made: false, why: 'This commit already has a version.' });
+    const pkg = JSON.parse(gh(['api', `repos/${slug}/contents/package.json?ref=${commit}`, '-H', 'Accept: application/vnd.github.raw']));
+    const version = nextTag(tags.map((r) => r.tag), pkg.version);
+    ghApi('POST', `repos/${slug}/git/refs`, { ref: `refs/tags/${version}`, sha: commit });
+    print({ version, commit, made: true });
   },
 
   /** Checks that a project is set up completely. */
@@ -1893,6 +1963,12 @@ Setup
   role <name>                                 print a role's instructions      template task | question | import
   where                                       where crew runs from and keeps this machine's settings
 
+Versions of crew
+  version                                     the version this machine runs, and the ones before it
+  upgrade [--try]                             try the newest version on the sandbox project, then run it (--try: only try)
+  upgrade --back                              run the version before this one again, at once
+  release --sha S                             tag commit S of crew's own default branch as the next version
+
 Every command takes --repo owner/name to act on a repository other than the one in the current folder, and --timing to
 print each request it makes to GitHub and git, with how long it took, on standard error.`);
   },
@@ -1904,13 +1980,17 @@ const name = flags.help || !pos.length ? 'help' : pos[0];
 const started = Date.now();
 const requests = [];
 if (flags.timing) setTiming((entry) => requests.push(entry));
+// The checkout crew was cloned into hands the command to the version this machine runs (lib/versions.mjs).
+let version = null;
 try {
-  if (!commands[name]) throw new CrewError(`Unknown command "${name}". Run \`crew help\`.`);
-  await commands[name]({ pos: pos.slice(1), flags });
+  version = versionToRun(KIT, { back: name === 'upgrade' && Boolean(flags.back) });
+  if (version) await import(pathToFileURL(version).href);
+  else if (!commands[name]) throw new CrewError(`Unknown command "${name}". Run \`crew help\`.`);
+  else await commands[name]({ pos: pos.slice(1), flags });
 } catch (e) {
   if (!(e instanceof CrewError)) throw e;
   process.stderr.write(`crew: ${e.message}\n`);
   process.exitCode = 1;
 } finally {
-  if (flags.timing) process.stderr.write(`${timingReport(requests, started, Date.now())}\n`);
+  if (flags.timing && !version) process.stderr.write(`${timingReport(requests, started, Date.now())}\n`);
 }
