@@ -54,6 +54,8 @@ function project() {
   const read = async () => {
     calls.length = 0;
     const { now, ...snap } = await fetchSnapshot({ slug, root: null, R: ['-R', slug] }, DEFAULT_CONFIG, { run: async (cmd, args, { input } = {}) => go(args, input), sleep: async () => {} });
+    // Measured anew by every read, like the time of it: nothing GitHub said.
+    delete snap.machine.load;
     return snap;
   };
   const forget = () => rmSync(join(home, 'answers', slug.replace('/', '__')), { recursive: true, force: true });

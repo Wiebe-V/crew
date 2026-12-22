@@ -124,14 +124,31 @@ On this machine, add it to `machine.hosts` in `~/.crew/defaults.json`:
 ```
 
 - `maxAgents` holds there over all projects together; a project's entry may set its own `maxAgents`, `maxWorkers` and `maxReviewers` for that machine. They come on top of the project's own limits, which count only the agents here.
-- `minFreeGb`, `until` and `models` may be left out. Below `minFreeGb` of free memory no agent starts there. From `until` (midnight UTC) nothing new starts there and what runs finishes. `models` are for the roles whose provider has another name there; a role without one uses the model it has here.
+- `minFreeGb`, `until` and `models` may be left out. `minFreeGb` is the memory that must stay free there, in GB (see "How much a machine may carry"). From `until` (midnight UTC) nothing new starts there and what runs finishes. `models` are for the roles whose provider has another name there; a role without one uses the model it has here.
 - `roles` is any of `worker`, `reviewer` and `round`.
 
 These settings never go into a repository. A wrong one is refused by name on the next `crew next`. `~/.crew/host-tags.key` appears beside them: it makes the tags that stand for a host on the board, so keep it when you move `~/.crew`.
 
-**Try it with one reviewer**, as in the example, before adding other roles. `crew host` shows the machine; at the next review `crew next` gives it that `host`. Watch it end in a verdict on the pull request. Then set the roles and limits the owner wants.
+**Try it with one reviewer**, as in the example, before adding other roles. `crew host` shows the machine, its load once the engine has read it, and why the last agents went there; at the next review `crew next` gives it that `host`. Watch it end in a verdict on the pull request. Then set the roles and limits the owner wants.
 
 To stop using a machine, set `until` to today, wait until `crew host` shows no agents on it, and then take it out of the list. Taken out sooner, its agents can no longer be reached.
+
+## How much a machine may carry
+
+Useful with one machine too. The owner says what each may carry at most, and crew spreads the work by what the machines have left at that moment. For this machine that is under `machine` in `~/.crew/defaults.json`, every key optional; for another one it is in its entry under `machine.hosts`:
+
+```json
+{ "machine": { "maxAgents": 8, "maxWorkers": 4, "maxReviewers": 4, "minFreeGb": 6 } }
+```
+
+- `maxAgents`, `maxWorkers` and `maxReviewers` hold here over all projects together. With fewer workers than agents, reviews still start while the workers' places are taken. A rework counts as a worker.
+- `minFreeGb` is the memory that must stay free, in GB: below it nothing starts. Left out, it is 15% of the machine's memory here (6 GB at most), since the owner works on it, and 8% on another machine (4 GB at most). Little free disk (under 10 GB) or work that stalls (`severe` pressure in T3 Code) counts as full too. `0` turns all of that off for the machine.
+- `needGb` is what an agent is expected to take, in GB, while it has just started and does not show in the free memory yet: `{ "worker": 2, "reviewer": 1.5, "round": 0.8 }` unless you set it. Raise it for a project whose checks are heavy.
+- `mainFirst: true` prefers this machine when others have as much room. Without it this machine comes last.
+
+An agent goes to the machine with the most memory to spare above its reserve. crew measures this machine itself; the engine reads the others with `t3_environment_read` when there is something to start, at most once each per tick. A reading holds for five minutes, for every project here. Without one, the numbers alone decide: the hosts in the order they are listed, then this machine.
+
+`crew host` shows each machine in three lines: its load, what runs there, and why the last agents went there. Ask the owner which numbers they want; when unsure, start low and look at `crew host` when it is busy.
 
 ## A GitHub identity of its own
 
