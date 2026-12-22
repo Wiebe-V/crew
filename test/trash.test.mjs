@@ -44,7 +44,8 @@ process.exit(1);
 `);
 // Loaded into crew and, through NODE_OPTIONS, into the process that empties the trash. With HOLD set, that process
 // deletes two files, writes its process id to the file HOLD names, and then stands still. With DONE set, it writes
-// the file DONE names when it ends.
+// the file DONE names when it ends. With STEPS set, crew stops before it makes the folder for a tree's changes and
+// before it moves a tree: it writes a file (`mkdir`, `rename`) in the folder STEPS names, and goes on once `<file>.go` is there.
 const hook = put('preload.mjs', `
 import cp from 'node:child_process';
 import fs from 'node:fs';
@@ -52,6 +53,23 @@ import { syncBuiltinESMExports } from 'node:module';
 const spawnSync = cp.spawnSync;
 cp.spawnSync = (cmd, args, opts) => (cmd === 'gh' ? spawnSync(process.execPath, [process.env.FAKE_GH, ...args], opts) : spawnSync(cmd, args, opts));
 if (process.env.DONE && /trash\\.mjs$/.test(process.argv[1] ?? '')) process.on('exit', () => fs.writeFileSync(process.env.DONE, ''));
+if (process.env.STEPS && /crew\\.mjs$/.test(process.argv[1] ?? '')) {
+  const { mkdirSync, renameSync, writeFileSync, existsSync } = fs;
+  const step = (name) => {
+    const file = process.env.STEPS + '/' + name;
+    if (existsSync(file)) return; // only the first time
+    writeFileSync(file, '');
+    for (const end = Date.now() + 60_000; !existsSync(file + '.go') && Date.now() < end; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  };
+  fs.mkdirSync = (p, o) => {
+    if (/leftovers.*t__/.test(p)) step('mkdir');
+    return mkdirSync(p, o);
+  };
+  fs.renameSync = (from, to) => {
+    if (/crew-trash/.test(to)) step('rename');
+    return renameSync(from, to);
+  };
+}
 if (process.env.HOLD && /trash\\.mjs$/.test(process.argv[1] ?? '')) {
   const unlinkSync = fs.unlinkSync;
   let left = 2;
@@ -231,6 +249,41 @@ describe('crew cleanup', { concurrency: 4 }, () => {
     assert.equal(p.saved().length, 1);
     assert.match(readFileSync(out.removed[0].patch, 'utf8'), /\+one changed/);
     assert.equal(readFileSync(out.removed[0].untrackedList, 'utf8'), 'new.txt\n');
+    await p.emptied();
+  });
+
+  test('two runs at once never take back each other\'s saved copy: the patch a run names is there', async () => {
+    const p = project();
+    const path = p.tree('t/9-twice');
+    writeFileSync(join(path, 'a.txt'), 'one changed\n');
+    // Both have chosen where to save before either has saved anything.
+    const start = async (name) => {
+      const steps = join(p.home, name);
+      mkdirSync(steps);
+      const ended = p.cleanup({ STEPS: steps });
+      await until(`run ${name} to be about to save`, () => existsSync(join(steps, 'mkdir')));
+      return { ended, go: (step) => writeFileSync(join(steps, `${step}.go`), ''), at: (step) => until(`run ${name} to be at ${step}`, () => existsSync(join(steps, step))) };
+    };
+    const [first, second] = await Promise.all([start('first'), start('second')]);
+    // The second saves, the first saves and moves the tree, and only then does the second try to move it.
+    second.go('mkdir');
+    await second.at('rename');
+    first.go('mkdir');
+    first.go('rename');
+    const won = await first.ended;
+    second.go('rename');
+    const lost = await second.ended;
+
+    assert.equal(won.removed.length, 1);
+    assert.match(readFileSync(won.removed[0].patch, 'utf8'), /\+one changed/);
+    assert.equal(existsSync(won.removed[0].untrackedList), true);
+    assert.deepEqual(lost.removed, []);
+    // The tree was gone when the second came to it, so it left its own copy too, and says where.
+    const kept = lost.kept.find((k) => k.branch === 't/9-twice');
+    assert.match(kept.why, /no longer there/);
+    assert.match(readFileSync(kept.patch, 'utf8'), /\+one changed/);
+    assert.notEqual(kept.patch, won.removed[0].patch);
+    assert.equal(p.saved().length, 2);
     await p.emptied();
   });
 
