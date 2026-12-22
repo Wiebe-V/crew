@@ -86,7 +86,7 @@ test('a sign-in that fails says why, without the key or the signed request', asy
     jwt = opts.headers.Authorization.slice('Bearer '.length);
     return answer(status, { message: 'No.' });
   };
-  for (const [status, why] of [[401, /do not belong together/], [404, /installation does not exist/], [422, /not installed on this repository/]]) {
+  for (const [status, why] of [[401, /do not belong together/], [404, /no App with this "id", or the App has no installation/], [422, /not installed on this repository/]]) {
     await assert.rejects(installationToken(app, 'acme/tools', { fetch: refuse(status) }), (e) => e instanceof CrewError && why.test(e.message) && !e.message.includes(jwt));
   }
   await assert.rejects(installationToken({ ...app, keyFile: `${keyFile}.gone` }, 'acme/tools', {}), /could not be read: .*ENOENT/);

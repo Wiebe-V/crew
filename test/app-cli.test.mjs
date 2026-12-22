@@ -60,6 +60,7 @@ if (a === 'issue' && c === 'list') ok([]);
 if (a !== 'api') ok('');
 if (args.includes('POST') || args.includes('DELETE')) ok({});
 if (c.includes('/statuses') || c.includes('/rulesets')) ok([]);
+if (c.includes('/compare/')) ok({ ahead_by: 0, files: [] });
 if (c !== 'graphql') no('unexpected request: ' + args.join(' '));
 const query = args.find((x) => x.startsWith('query='))?.slice(6);
 const op = /^query (\\w+)/.exec(query)[1];
@@ -158,7 +159,9 @@ describe('a project with crew\'s own App, end to end', { concurrency: 3 }, () =>
 
   test('crew merge sets the status as the App before it merges', async () => {
     const m = machine(board({ state: 'PENDING', creator: OWN }, [reviewer(OWN), verdict(LOGIN, 'OWNER')]));
-    assert.equal(okay(await m.run('merge', '40')).merged, true);
+    const out = okay(await m.run('merge', '40'));
+    assert.equal(out.merged, true);
+    assert.equal(out.reviewStatus, "set from the reviewer's verdict");
     assert.deepEqual(m.writes().slice(0, 2), ['app status success', 'app pr merge']);
   });
 
@@ -169,6 +172,8 @@ describe('a project with crew\'s own App, end to end', { concurrency: 3 }, () =>
       assert.deepEqual(okay(p).actions.map((a) => a.do), ['review']);
       assert.equal(okay(merge).merged, false);
       assert.deepEqual(m.writes(), []);
+      // Whether the branch is behind, asked before a review is planned, is the App's to read too.
+      assert.deepEqual(m.calls().filter((x) => x.args.join(' ').includes('/compare/')).map((x) => x.as), ['app']);
     }
   });
 
