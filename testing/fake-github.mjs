@@ -3,7 +3,7 @@
 // a test, and as a program in place of `gh` for tests that run the real command (`standIn`).
 //
 // A board: `{ issues, prs, ... }`. An issue: `{ number, title, labels: ['task'], body, comments, state?, author?, editor?,
-// lastEditedAt?, createdAt, updatedAt, closedAt? }`; a comment: `{ body, createdAt, updatedAt?, id?, authorAssociation,
+// lastEditedAt?, createdAt, updatedAt, closedAt?, readyAt? }` (`readyAt`: when it was labelled ready); a comment: `{ body, createdAt, updatedAt?, id?, authorAssociation,
 // author? }`. A pull request as GraphQL gives it, with `comments` and `statusCheckRollup` as plain lists. What was left
 // out is by the owner. Also: `config` (the settings on the default branch), `files` (other files there, by path), `sha`
 // (its head), `base` (that commit with its checks, as GraphQL gives it), `statuses` (of a commit of it), `rights` (login to permission), `compared`, `visibility`, `limited` (a key
@@ -65,7 +65,7 @@ function rest(b, path) {
   const sha = b.sha ?? 'd'.repeat(40);
   const rows = [...b.issues.map((i) => asIssue(i)), ...(b.prs ?? []).map((i) => asIssue(i, true))].sort((x, y) => y.number - x.number);
   if (url.pathname === '/user') return ok({ login: 'acme' });
-  if (p === '') return ok({ default_branch: b.base ?? 'main', visibility: b.visibility ?? 'private' });
+  if (p === '') return ok({ default_branch: b.base ?? 'main', visibility: b.visibility ?? 'private', owner: { login: owner, type: b.ownerType ?? 'User' } });
   if (p === 'issues') {
     const labels = get('labels')?.split(',') ?? [];
     const list = rows.filter((r) => ['all', r.state].includes(get('state', 'open')) && labels.every((l) => r.labels.some((x) => x.name === l)));
@@ -176,7 +176,14 @@ function graphql(b, args, input) {
     if (b.limited) errors.push({ type: 'FORBIDDEN', path: ['repository', 'ref', 'target', 'statusCheckRollup', 'contexts', 'nodes', 0], message: 'Resource not accessible by personal access token' });
   } else if (op === 'AfterMergeHistory') repository.ref = { target: { history: { nodes: b.history ?? [{ oid: sha, messageHeadline: 'x', status: null }] } } };
   else if (op === 'RoundIssues') repository.issues = { nodes: b.issues.filter((i) => (i.state ?? 'OPEN') === 'OPEN' && i.labels.includes('manager-rounds')).map(node) };
-  else if (op === 'BoardLists') {
+  else if (op === 'SignIssues') repository.issues = { nodes: b.issues.filter((i) => (i.state ?? 'OPEN') === 'OPEN' && i.labels.includes('sign-of-life')).map(node) };
+  else if (op === 'ReadySince') {
+    for (const [, k, n] of query.matchAll(/\b([td])(\d+): issue/g)) {
+      const i = all.find((x) => x.number === Number(n));
+      const labelled = [{ createdAt: i.createdAt, label: { name: 'task' } }, ...(i.readyAt ? [{ createdAt: i.readyAt, label: { name: 'ready' } }] : [])];
+      repository[`${k}${n}`] = k === 't' ? { createdAt: i.createdAt, timelineItems: { nodes: labelled } } : { closedAt: i.closedAt ?? null };
+    }
+  } else if (op === 'BoardLists') {
     const closed = (label) => ({ nodes: b.issues.filter((i) => i.state === 'CLOSED' && i.labels.includes(label)).map(node) });
     Object.assign(repository, { done: closed('task'), answered: closed('decision'), decided: closed('decided-by-crew'), attention: { nodes: b.issues.filter((i) => i.labels.includes('attention')).map(node) } });
   } else if (/projectV2\(number/.test(query)) {
@@ -233,6 +240,7 @@ export function answer(b, args, input = '', who = 'login') {
     if (method !== 'GET') {
       if (method === 'POST' && /\/labels$/.test(path)) return out([...(rest(b, path)?.value ?? []), ...JSON.parse(input).labels.map((name) => ({ name }))]);
       if (method === 'POST' && /\/pulls$/.test(path)) return out({ number: 50, html_url: 'https://example.test/pr/50' });
+      if (method === 'POST' && /\/issues$/.test(path)) return out({ number: b.nextIssue ?? 99 });
       return out({});
     }
     const found = path && rest(b, path);
