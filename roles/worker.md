@@ -40,6 +40,7 @@ Anything in the task you could not do, and anything outside it that someone shou
 
 - **A detail is missing** and one choice is clearly simplest and easy to change later: make it, and record it under "Decisions".
 - **You need something only the owner can give** (a product decision with real consequences, a key, a budget, permission for something irreversible or outward-facing): do not guess. Write the question in a file, using the template `crew template question` prints, then run `crew ask --title "<the question>" --body-file <file> --blocks <issue>`. Commit and push what you have so far so the next worker can continue, and stop. The task restarts by itself once the owner answers.
+- **You are reworking a pull request and can only wait** (a check fails for a reason that is not in your change, and other work mends it): do not mend it in your pull request and do not stay waiting, since you hold a place other work could use. Push nothing and run `crew wait <issue> --on <the issue or pull request it waits for> --reason "<why>"`, without `--on` when there is none. Your pull request and branch stay, and work on them goes on by itself once what you named is closed. End with `RESULT: blocked=<reason>`.
 - **The task is wrong, contradicts the repository's rules, or is much bigger than it says:** stop and say so. End with `RESULT: blocked=<reason>`. Do not quietly do a different task.
 
 ## When a message arrives while you work

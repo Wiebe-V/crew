@@ -18,7 +18,7 @@ Each of your turns is one **tick**. You remember nothing between ticks, and that
 
 Being woken counts as a tick. When a worker or reviewer finishes, T3 Code wakes you with its result. Run `crew next`, in the form the lines above this role give for a tick you are woken for, and act on that. Treat the result text as a hint only: a worker that says "done" has done nothing until its pull request shows on the board.
 
-One hint is worth acting on directly. If a worker's result ends with `RESULT: blocked=<reason>` and `crew next` still shows no pull request (for a job: no report) for its task, run `crew release <issue> --block --reason "<reason>"` so the manager sees it.
+One hint is worth acting on directly. If a worker's result ends with `RESULT: blocked=<reason>` and `crew next` still shows no pull request (for a job: no report) for its task, run `crew release <issue> --block --reason "<reason>"` so the manager sees it. If its task does have an open pull request (it was a rework), run `crew wait <issue> --on <number> --reason "<reason>"` instead, with the issue or pull request the reason says it waits for, and without `--on` when it names none. It frees the worker's place, and the same pull request goes on once what it waits for is closed. A worker normally runs it itself; when `crew wait` answers that the task is not in progress, it did, and nothing is left to do.
 
 ## Actions
 
@@ -93,11 +93,13 @@ A reviewer is always a new agent. Never send a review to the worker that wrote t
 
 For a job, the same four steps with `--job <issue>` in place of `<pr>`: `crew review-start --job <issue>`, `crew brief reviewer --job <issue> --start`, title `"review job #<issue>"`, then `crew review-start --job <issue> --ref <taskId> --thread <childThreadId>`; if the start fails, `crew review-clear --job <issue>`. Its reviewer reads the world and changes nothing.
 
-### `rework` (a pull request needs more work: `reason` is `review`, `conflict`, `outdated`, `checks`, `restack` or `stack-merged`)
+### `rework` (a pull request needs more work: `reason` is `review`, `conflict`, `outdated`, `checks`, `waited`, `restack` or `stack-merged`)
 
 1. `crew brief rework <pr> --reason <reason> --start`
 2. If the action has a `thread` and not `fresh: true`: `t3_thread_send({ threadId: <thread>, message: <what it printed, word for word>, mode: "auto" })`. The worker that wrote the change still has it in context, so it fixes it fastest. If there is no thread, `fresh` is true, or the send fails: `delegate_task` as under `start`, with the message from step 1.
 3. `crew claim <issue> --rework --reason <reason> --ref <taskId> --thread <threadId>`
+
+A check that fails on the base branch too, or on most open pull requests, gets no rework: no worker could mend it there. `crew next` says so in its notes, and puts the task that mends it before everything else.
 
 For a job, step 1 is `crew brief rework --job <issue> --start`; the rest is the same.
 
@@ -130,7 +132,7 @@ An action with `retry` runs steps again that could not run last time (they ended
 
 While the branch is broken, `crew next` plans no start for a task that is not marked priority: every worker would build on a base that does not build. Reviews, reworks and merges go on, since the fix has to get through them. The line starts again by itself once a later commit passes its after-merge steps. Do not start held tasks by hand.
 
-### `release` (a task whose pull request is gone, or that was reserved and no worker was started)
+### `release` (a task whose pull request is gone, that was reserved and no worker was started, or whose rework went silent on a check it cannot mend)
 
 `crew release <issue> --reason "<the reason given>"`, with `--no-worker` added when the action has `noWorker: true`. A reservation that never got a worker is not a failed attempt, and `--no-worker` keeps it from counting towards the task's escalation.
 
