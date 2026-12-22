@@ -1,0 +1,399 @@
+// What the engine does with a plan, as steps (lib/run.mjs): those of every action roles/engine.md names, in order, and
+// what follows when one fails. Agents and the crew commands are stand-ins that note what was asked of them.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { KIT } from '../lib/briefs.mjs';
+import { LimitError } from '../lib/limits.mjs';
+import { afterFailedStart, afterLook } from '../lib/plan.mjs';
+import { carryOut, closingSteps, forBoard, loadSteps, stepLines, stepText, stepsOf, tickText } from '../lib/run.mjs';
+import { CrewError } from '../lib/sh.mjs';
+
+const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+const model = (name) => ({ provider: 'p', model: name, effort: 'high' });
+const models = { worker: model('w'), reviewer: model('r'), manager: null };
+const env = { repo: 'acme/tools', models };
+const steps = (action) => stepsOf(action, env);
+
+const target = { environmentId: 'env-1', projectId: 'proj-1', providerInstanceId: 'far', model: 'm' };
+const away = { host: 'attic-box', target, message: 'Start there.' };
+
+/**
+ * Carries an action out. `fails(what, args)` gives the error of a call, or nothing; `says` the answers of the calls on agents
+ * and, under `crew`, that of each crew command. Returns every call in order, as words for a crew command and as
+ * `[call, arguments]` for one on agents, with what `carryOut` returned.
+ */
+async function carry(action, { fails = () => null, says = {} } = {}) {
+  const calls = [];
+  const answer = async (what, given, value) => {
+    calls.push(what === 'crew' ? given.join(' ') : [what, given]);
+    const why = fails(what, given);
+    if (why) throw typeof why === 'string' ? new CrewError(why) : why;
+    return value;
+  };
+  const usual = { start: { ref: 'agent-1', thread: 'thread-1' }, look: { state: 'working' }, message: { ref: 'run-2' }, stop: {}, openThread: { thread: 'thread-1' }, ungroup: {}, load: '{"attic-box":null}' };
+  const agents = Object.fromEntries(Object.keys(usual).map((name) => [name, (given) => answer(name, given, says[name] ?? usual[name])]));
+  const done = await carryOut(Array.isArray(action) ? action : steps(action), {
+    agents,
+    crew: (args) => answer('crew', args, args.includes('--start') ? 'Read your brief.' : (says.crew ?? '{}')),
+    wait: (at) => answer('wait', at),
+  });
+  return { calls, ...done };
+}
+const on = (call, error) => ({ fails: (what) => (what === call ? error : null) });
+const onCrew = (words, error) => ({ fails: (what, args) => (what === 'crew' && args.join(' ').startsWith(words) ? error : null) });
+/** The names of the calls, for where only the order matters. */
+const names = (calls) => calls.map((c) => (typeof c === 'string' ? c : c[0]));
+
+const at = (m) => ({ providerInstanceId: 'p', model: m, options: { effort: 'high' } });
+const started = (title, role, m) => ['start', { title, role, target: at(m), message: 'Read your brief.' }];
+
+// ---- every action has its steps ---------------------------------------------------------------------------------------
+
+test('every action the role names, and every one the planner gives, has steps', () => {
+  const role = readFileSync(`${KIT}/roles/engine.md`, 'utf8');
+  const named = [...role.slice(role.indexOf('## Actions'), role.indexOf('## First run')).matchAll(/^### `([\w-]+)`/gm)].map((m) => m[1]);
+  const planned = [...readFileSync(`${KIT}/lib/plan.mjs`, 'utf8').matchAll(/\bdo: '([\w-]+)'/g)].map((m) => m[1]);
+  assert.ok(named.length >= 16, named.join(' '));
+  const base = { issue: 1, title: 't', pr: 2, sha: SHA, refs: [], questions: [{ issue: 3 }], reason: 'r', key: 'k', role: 'worker', ref: 'a', thread: 't', message: 'm', at: 'later' };
+  for (const kind of new Set([...named, ...planned])) assert.ok(steps({ ...base, do: kind }).length, kind);
+  assert.throws(() => steps({ do: 'dance' }), /nobody knows how to do: dance/);
+});
+
+// ---- before the actions --------------------------------------------------------------------------------------------------
+
+test('a plan that wants to know how busy machines are: all are read at once, and the plan is made again with that', async () => {
+  const wanted = [{ host: 'attic-box', environmentId: 'env-1' }, { host: 'main machine' }];
+  const { calls } = await carry(loadSteps(wanted));
+  assert.deepEqual(calls, [['load', { machines: wanted }], 'next --load {"attic-box":null}']);
+  assert.deepEqual([loadSteps(undefined), loadSteps([])], [[], []]);
+  const text = tickText({ repo: 'a/b', at: '2026-01-01T12:00:00.000Z', p: { loadWanted: wanted, actions: [], heartbeat: 'run', notes: [] }, models });
+  assert.match(text, /- crew next\n- read how busy these are: .*attic-box.*\n- crew next --load <what it gave>\n  that plan takes the place of the one below/);
+});
+
+// ---- start --------------------------------------------------------------------------------------------------------------
+
+test('start: reserve, brief, start, record', async () => {
+  const { calls, failed, again } = await carry({ do: 'start', issue: 12, title: 'Add the field' });
+  assert.deepEqual(calls, ['claim 12', 'brief worker 12 --start', started('#12 Add the field', 'implementation', 'w'), 'claim 12 --ref agent-1 --thread thread-1']);
+  assert.deepEqual([failed, again], [[], false]);
+});
+
+test('start of a job is the same; a group is named in every command, and a stack in the first claim only', async () => {
+  const job = await carry({ do: 'start', issue: 12, title: 'Move it', job: true });
+  assert.deepEqual(names(job.calls), ['claim 12', 'brief worker 12 --start', 'start', 'claim 12 --ref agent-1 --thread thread-1']);
+  const group = await carry({ do: 'start', issue: 12, title: 'x', also: [13, 14], stackOn: { issue: 9, pr: 40, branch: 'b' } });
+  assert.deepEqual(names(group.calls), ['claim 12 --also 13,14 --stack-on 40', 'brief worker 12 --also 13,14 --start', 'start', 'claim 12 --also 13,14 --ref agent-1 --thread thread-1']);
+});
+
+test('start without a model of its own leaves the target out', async () => {
+  const [, , start] = stepsOf({ do: 'start', issue: 1, title: 't' }, { repo: 'a/b', models: { worker: null } });
+  assert.equal('target' in start.with, false);
+});
+
+test('start on a host: the message and target of the action, the host on both claims, and no brief', async () => {
+  const { calls } = await carry({ do: 'start', issue: 12, title: 'x', ...away });
+  assert.deepEqual(calls, [
+    'claim 12 --host attic-box',
+    ['start', { title: '#12 x', role: 'implementation', target, message: 'Start there.' }],
+    'claim 12 --host attic-box --ref agent-1 --thread thread-1',
+  ]);
+});
+
+test('start that fails: the task is released, group and all, and nothing is recorded', async () => {
+  const { calls, failed } = await carry({ do: 'start', issue: 12, title: 'x', also: [13] }, on('start', 'no such model'));
+  assert.deepEqual(names(calls), ['claim 12 --also 13', 'brief worker 12 --also 13 --start', 'start', 'release 12 --also 13 --reason could not start a worker: no such model']);
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0].why, 'no such model');
+  // Without a message there is no worker either.
+  const brief = await carry({ do: 'start', issue: 12, title: 'x' }, onCrew('brief', 'it has no brief'));
+  assert.deepEqual(names(brief.calls), ['claim 12', 'brief worker 12 --start', 'release 12 --reason could not start a worker: it has no brief']);
+});
+
+test('start that fails on a host: no attempt counted, nothing of its error on the board, the host down, and a new plan', async () => {
+  const { calls, again } = await carry({ do: 'start', issue: 12, title: 'x', ...away }, on('start', 'attic-box refused'));
+  assert.deepEqual(names(calls).slice(2), ['release 12 --reason could not start an agent --no-worker', 'host down attic-box --reason an agent could not be started: attic-box refused']);
+  assert.equal(again, true);
+  // The host is marked down also when the release fails.
+  const both = await carry({ do: 'start', issue: 12, title: 'x', ...away }, { fails: (what, a) => what === 'start' || a[0] === 'release' ? 'no' : null });
+  assert.match(names(both.calls).at(-1), /^host down attic-box /);
+});
+
+test('a reservation that fails or is refused ends the action, and frees nothing', async () => {
+  for (const action of [{ do: 'start', issue: 12, title: 'x' }, { do: 'review', pr: 40, issue: 12, title: 'x' }, { do: 'after-merge', sha: SHA }, { do: 'round' }, { do: 'ask-owner', questions: [{ issue: 30 }] }, { do: 'decide', questions: [{ issue: 30 }] }]) {
+    const { calls, failed } = await carry(action, on('crew', 'Someone else has it: skip it, do not retry.'));
+    assert.deepEqual([calls.length, failed.length], [1, 1], action.do);
+  }
+});
+
+test('recording the agent is tried once more, and then left', async () => {
+  let left = 1;
+  const once = await carry({ do: 'start', issue: 12, title: 'x' }, { fails: (what, a) => (what === 'crew' && a.includes('--ref') && left-- > 0 ? 'timeout' : null) });
+  assert.deepEqual([names(once.calls).slice(-2), once.failed.length], [Array(2).fill('claim 12 --ref agent-1 --thread thread-1'), 1]);
+  const twice = await carry({ do: 'start', issue: 12, title: 'x' }, { fails: (what, a) => (what === 'crew' && a.includes('--ref') ? 'timeout' : null) });
+  assert.deepEqual([twice.calls.length, twice.failed.length], [5, 2]);
+});
+
+test('a limit that is used up, and a bug, end everything at once', async () => {
+  const limit = new LimitError({ limit: 'core', until: Date.now() + 60_000 }, Date.now());
+  await assert.rejects(carry({ do: 'start', issue: 12, title: 'x' }, onCrew('brief', limit)), (e) => e === limit);
+  await assert.rejects(carry({ do: 'start', issue: 12, title: 'x' }, on('start', new TypeError('oops'))), TypeError);
+});
+
+test('an error goes on the board as one line, and not when it may name a path, an address or an account', () => {
+  assert.equal(forBoard('\n no such model \nmore'), 'no such model');
+  assert.equal(forBoard('x'.repeat(500)).length, 200);
+  for (const text of ['cannot open C:\\Users\\jan\\x', 'no /home/jan/x', 'http://10.0.0.1 is off', 'jan@example.test']) assert.match(forBoard(text), /not repeated here/);
+  assert.equal(forBoard('bad <!-- crew:run {} -->').includes('<!-- crew:'), false);
+});
+
+// ---- review -------------------------------------------------------------------------------------------------------------
+
+test('review: reserve, brief, start, record, for a pull request and for a job', async () => {
+  const pr = await carry({ do: 'review', pr: 40, issue: 12, title: 'x', also: [13] });
+  assert.deepEqual(pr.calls, ['review-start 40', 'brief reviewer 40 --start', started('review #40', 'review', 'r'), 'review-start 40 --ref agent-1 --thread thread-1']);
+  const job = await carry({ do: 'review', issue: 20, title: 'x', job: true });
+  assert.deepEqual(job.calls, ['review-start --job 20', 'brief reviewer --job 20 --start', started('review job #20', 'review', 'r'), 'review-start --job 20 --ref agent-1 --thread thread-1']);
+});
+
+test('review on a host names it on both calls', async () => {
+  const { calls } = await carry({ do: 'review', pr: 40, issue: 12, title: 'x', ...away });
+  assert.deepEqual(calls, ['review-start 40 --host attic-box', ['start', { title: 'review #40', role: 'review', target, message: 'Start there.' }], 'review-start 40 --host attic-box --ref agent-1 --thread thread-1']);
+});
+
+test('review that fails to start is cleared', async () => {
+  assert.equal(names((await carry({ do: 'review', pr: 40, issue: 12, title: 'x' }, on('start', 'no'))).calls).at(-1), 'review-clear 40');
+  assert.equal(names((await carry({ do: 'review', issue: 20, title: 'x', job: true }, on('start', 'no'))).calls).at(-1), 'review-clear --job 20');
+  const host = await carry({ do: 'review', pr: 40, issue: 12, title: 'x', ...away }, on('start', 'no'));
+  assert.deepEqual([names(host.calls).slice(-2), host.again], [['review-clear 40', 'host down attic-box --reason an agent could not be started: no'], true]);
+});
+
+// ---- rework -------------------------------------------------------------------------------------------------------------
+
+const rework = { do: 'rework', pr: 40, issue: 12, title: 'x', reason: 'checks' };
+
+test('rework goes to the thread that wrote the change', async () => {
+  const { calls } = await carry({ ...rework, also: [13], thread: 'thread-9' });
+  assert.deepEqual(calls, ['brief rework 40 --reason checks --start', ['message', { threadId: 'thread-9', message: 'Read your brief.' }], 'claim 12 --also 13 --rework --reason checks --ref run-2 --thread thread-9']);
+  const job = await carry({ do: 'rework', issue: 20, title: 'x', job: true, reason: 'review', thread: 'thread-9' });
+  assert.deepEqual(names(job.calls), ['brief rework --job 20 --start', 'message', 'claim 20 --rework --reason review --ref run-2 --thread thread-9']);
+});
+
+test('rework without a thread, marked fresh, or whose message does not arrive starts a new worker', async () => {
+  const anew = ['brief rework 40 --reason checks --start', started('#12 x', 'implementation', 'w'), 'claim 12 --rework --reason checks --ref agent-1 --thread thread-1'];
+  assert.deepEqual((await carry({ ...rework, thread: null })).calls, anew);
+  assert.deepEqual((await carry({ ...rework, thread: 'thread-9', fresh: true })).calls, anew);
+  const lost = await carry({ ...rework, thread: 'thread-9' }, on('message', 'no such thread'));
+  assert.deepEqual(names(lost.calls), [anew[0], 'message', 'start', anew[2]]);
+});
+
+test('rework that fails to start has no reservation to free', async () => {
+  const { calls, failed } = await carry({ ...rework, thread: null }, on('start', 'no'));
+  assert.deepEqual([names(calls), failed.length], [['brief rework 40 --reason checks --start', 'start'], 1]);
+});
+
+test('rework on a host: a message to its thread there, a new worker without one, and the host down when either fails', async () => {
+  const there = { ...rework, host: 'attic-box', message: 'Rework there.' };
+  const send = { ...there, thread: 'thread-9', environmentId: 'env-1' };
+  assert.deepEqual((await carry(send)).calls, [['message', { threadId: 'thread-9', message: 'Rework there.', environmentId: 'env-1' }], 'claim 12 --rework --reason checks --host attic-box --ref run-2 --thread thread-9']);
+  const start = { ...there, thread: null, target };
+  assert.deepEqual(names((await carry(start)).calls), ['start', 'claim 12 --rework --reason checks --host attic-box --ref agent-1 --thread thread-1']);
+  for (const [action, call, why] of [[send, 'message', 'a message could not be sent'], [start, 'start', 'an agent could not be started']]) {
+    const r = await carry(action, on(call, 'no answer'));
+    assert.deepEqual([names(r.calls).slice(-2), r.again], [[call, `host down attic-box --reason ${why}: no answer`], true]);
+  }
+});
+
+// ---- the after-merge steps ------------------------------------------------------------------------------------------------
+
+test('after-merge: reserve, brief, start, record; a failed start is recorded as blocked and noted', async () => {
+  const { calls } = await carry({ do: 'after-merge', sha: SHA, retry: 1 });
+  assert.deepEqual(calls, [`after-merge start --sha ${SHA}`, `brief after-merge --sha ${SHA} --start`, started('after merge abcdef0', 'general', 'w'), `after-merge start --sha ${SHA} --ref agent-1 --thread thread-1`]);
+  const failed = await carry({ do: 'after-merge', sha: SHA }, on('start', 'no room'));
+  assert.deepEqual(names(failed.calls).slice(-2), [`after-merge done --sha ${SHA} --result blocked --note could not start an agent: no room`, `flag playbook --note Could not start an agent for the after-merge steps of ${SHA}: no room`]);
+});
+
+// ---- threads: questions, decisions, rounds --------------------------------------------------------------------------------
+
+test('ask-owner: reserve, brief, open, ungroup, record; the questions are handed back when no thread opens', async () => {
+  const action = { do: 'ask-owner', questions: [{ issue: 30, title: 'a' }, { issue: 31, title: 'b' }] };
+  assert.deepEqual((await carry(action)).calls, ['asked 30 31', 'brief inbox --start', ['openThread', { title: 'Questions for you · tools', message: 'Read your brief.' }], ['ungroup', { threadId: 'thread-1' }], 'asked 30 31 --thread thread-1']);
+  assert.deepEqual(names((await carry(action, on('openThread', 'no'))).calls), ['asked 30 31', 'brief inbox --start', 'openThread', 'asked --clear 30 31']);
+  // One that stays in its group is asked all the same.
+  assert.equal(names((await carry(action, on('ungroup', 'no'))).calls).at(-1), 'asked 30 31 --thread thread-1');
+});
+
+test('decide: the same, by the manager\'s model; a failed start leaves the reservation to lapse', async () => {
+  const action = { do: 'decide', questions: [{ issue: 30, title: 'a' }] };
+  const modelSelection = { instanceId: 'p', model: 'w', options: { effort: 'high' } };
+  assert.deepEqual((await carry(action)).calls, ['decide start 30', 'brief decide 30 --start', ['openThread', { title: 'Deciding for you · tools', modelSelection, message: 'Read your brief.' }], ['ungroup', { threadId: 'thread-1' }], 'decide start 30 --thread thread-1']);
+  const failed = await carry(action, on('openThread', 'no'));
+  assert.deepEqual([names(failed.calls), failed.failed.length], [['decide start 30', 'brief decide 30 --start', 'openThread'], 1]);
+  const own = stepsOf(action, { ...env, models: { ...models, manager: { provider: 'q', model: 'm' } } }).find((s) => s.agent === 'openThread');
+  assert.deepEqual(own.with.modelSelection, { instanceId: 'q', model: 'm' });
+});
+
+test('round: reserve, brief, open, ungroup, record; a failed start is noted and its reservation left to lapse', async () => {
+  const action = { do: 'round', drafts: 1, blocked: 0, why: 'x' };
+  assert.deepEqual(names((await carry(action)).calls), ['round start', 'brief round --start', 'openThread', 'ungroup', 'round start --thread thread-1']);
+  assert.deepEqual(names((await carry(action, on('openThread', 'no room'))).calls).slice(-2), ['openThread', 'flag playbook --note Could not start a manager round: no room']);
+  assert.equal(names((await carry(action, onCrew('brief', 'no brief'))).calls).at(-1), 'flag playbook --note Could not start a manager round: no brief');
+});
+
+test('round on a host: opened there, told to wake us, and nothing of an error there on the board', async () => {
+  const launch = { environmentId: 'env-1', projectId: 'proj-1' };
+  const action = { do: 'round', host: 'attic-box', launch, message: 'Round there.' };
+  assert.deepEqual((await carry(action)).calls, [
+    'round start --host attic-box',
+    ['openThread', { title: 'Manager round · tools', ...launch, notifyOnCompletion: true, message: 'Round there.' }],
+    ['ungroup', { threadId: 'thread-1', environmentId: 'env-1' }],
+    'round start --host attic-box --thread thread-1',
+  ]);
+  const failed = await carry(action, on('openThread', 'attic-box is off'));
+  assert.deepEqual([names(failed.calls).slice(-2), failed.again], [['flag playbook --note Could not start a manager round: could not start an agent', 'host down attic-box --reason an agent could not be started: attic-box is off'], true]);
+});
+
+// ---- actions that start nothing -----------------------------------------------------------------------------------------
+
+test('stop: every agent, then the task is put back; not while one could not be stopped', async () => {
+  const action = { do: 'stop', issue: 12, title: 'x', also: [13], refs: ['a', 'b'], host: 'attic-box', environmentId: 'env-1' };
+  assert.deepEqual((await carry(action)).calls, [['stop', { ref: 'a' }], ['stop', { ref: 'b' }], 'stopped 12 --also 13']);
+  assert.deepEqual((await carry({ do: 'stop', issue: 20, job: true, refs: [] })).calls, ['stopped 20']);
+  assert.deepEqual(names((await carry(action, on('stop', 'no answer'))).calls), ['stop']);
+});
+
+test('steer: send, then say so; a message that did not arrive is sent again by a later plan', async () => {
+  const action = { do: 'steer', issue: 12, title: 'x', thread: 'thread-9', message: 'Blue.' };
+  assert.deepEqual((await carry(action)).calls, [['message', { threadId: 'thread-9', message: 'Blue.' }], 'steered 12']);
+  const there = { ...action, host: 'attic-box', environmentId: 'env-1' };
+  assert.deepEqual((await carry(there)).calls[0], ['message', { threadId: 'thread-9', message: 'Blue.', environmentId: 'env-1' }]);
+  // No machine is marked down for it.
+  assert.deepEqual(names((await carry(there, on('message', 'no answer'))).calls), ['message']);
+});
+
+test('merge asks for a new plan only when it merged; close does not', async () => {
+  const merge = { do: 'merge', pr: 40, issue: 12, title: 'x', also: [13] };
+  const yes = await carry(merge, { says: { crew: '{"merged":true}' } });
+  const no = await carry(merge, { says: { crew: '{"merged":false}' } });
+  assert.deepEqual([yes.calls, yes.again, no.again], [['merge 40'], true, false]);
+  const close = await carry({ do: 'close', issue: 20, title: 'x', job: true });
+  assert.deepEqual([close.calls, close.again], [['close 20'], false]);
+});
+
+test('fix-main, chore and release are one command each', async () => {
+  assert.deepEqual((await carry({ do: 'fix-main', sha: SHA, note: 'x' })).calls, [`fix-main --sha ${SHA}`]);
+  assert.deepEqual((await carry({ do: 'chore', key: 'weekly', title: 'x' })).calls, ['chore weekly']);
+  assert.deepEqual((await carry({ do: 'release', issue: 12, also: [13], reason: 'It was reserved.', noWorker: true })).calls, ['release 12 --also 13 --reason It was reserved. --no-worker']);
+  assert.deepEqual((await carry({ do: 'release', issue: 20, job: true, reason: 'No report.' })).calls, ['release 20 --reason No report.']);
+});
+
+test('escalate is one command without any writing, after which the engine plans again for the round', async () => {
+  const group = await carry({ do: 'escalate', issue: 12, also: [13], title: 'x', reason: 'Twice.' });
+  assert.deepEqual(group.calls, ['escalate 12 --also 13 --reason Twice.']);
+  assert.equal(group.again, true);
+  // With manager rounds off, crew files the question itself.
+  assert.deepEqual((await carry({ do: 'escalate', issue: 20, job: true, title: 'x', reason: 'Twice.', question: true })).calls, ['escalate 20 --reason Twice. --question']);
+});
+
+test('come-back only waits, and the tick ends there', async () => {
+  const action = { do: 'come-back', at: '2026-01-01T12:00:30.000Z', limit: 'core', key: 'k', why: 'x' };
+  assert.deepEqual((await carry(action)).calls, [['wait', action.at]]);
+  assert.deepEqual(closingSteps([action]), []);
+  assert.deepEqual(closingSteps([]).map(stepText), ['crew cleanup']);
+});
+
+// ---- check --------------------------------------------------------------------------------------------------------------
+
+const worker = { do: 'check', role: 'worker', issue: 12, title: 'x', also: [13], ref: 'agent-9' };
+const reviewer = { do: 'check', role: 'reviewer', pr: 40, issue: 12, title: 'x', ref: 'agent-9' };
+const jobReviewer = { do: 'check', role: 'reviewer', issue: 20, title: 'x', job: true, ref: 'agent-9' };
+const steward = { do: 'check', role: 'after-merge', sha: SHA, ref: 'agent-9' };
+const looking = async (action, state) => names((await carry(action, { says: { look: { state } } })).calls);
+
+test('check on one that works: a worker\'s clock starts again, the others are left', async () => {
+  assert.deepEqual((await carry(worker)).calls, [['look', { ref: 'agent-9' }], 'claim 12 --also 13 --ref agent-9']);
+  for (const action of [reviewer, jobReviewer, steward]) assert.deepEqual(await looking(action, 'working'), ['look']);
+});
+
+test('check on one that ended, or was never recorded: what it held is put back', async () => {
+  const back = [
+    [worker, ['release 12 --also 13 --reason the worker stopped without a pull request']],
+    [reviewer, ['review-clear 40']],
+    [jobReviewer, ['review-clear --job 20']],
+    [steward, [`after-merge done --sha ${SHA} --result blocked --note the agent stopped`, `flag playbook --note The after-merge agent for ${SHA} stopped without reporting; its steps may be half done.`]],
+  ];
+  for (const [action, then] of back) {
+    assert.deepEqual(await looking(action, 'ended'), ['look', ...then]);
+    assert.deepEqual((await carry({ ...action, ref: null })).calls, then);
+  }
+});
+
+test('check on one that waits for a person: it is stopped, replaced and noted; not replaced when it cannot be stopped', async () => {
+  const w = await looking(worker, 'waiting');
+  assert.deepEqual(w.slice(0, 3), ['look', 'stop', "release 12 --also 13 --reason the worker waited for a person's input and was stopped"]);
+  assert.match(w[3], /^flag 12 --note The worker was stopped/);
+  const r = await looking(reviewer, 'waiting');
+  assert.deepEqual(r.slice(0, 3), ['look', 'stop', 'review-clear 40']);
+  assert.match(r[3], /^flag 12 --note The reviewer was stopped/);
+  assert.deepEqual((await looking(steward, 'waiting')).map((c) => c.split(' ')[0]), ['look', 'stop', 'after-merge', 'flag']);
+  const stuck = await carry(worker, { says: { look: { state: 'waiting' } }, fails: (what) => (what === 'stop' ? 'no answer' : null) });
+  assert.deepEqual(names(stuck.calls), ['look', 'stop']);
+});
+
+test('check that gets no answer: on a host the agent counts as gone and the host is down; here it is left', async () => {
+  const away = await carry({ ...worker, host: 'attic-box', environmentId: 'env-1' }, on('look', 'no answer'));
+  assert.deepEqual([names(away.calls), away.again], [['look', 'release 12 --also 13 --reason the worker stopped without a pull request', 'host down attic-box --reason an agent there could not be looked at: no answer'], false]);
+  assert.deepEqual(names((await carry(worker, on('look', 'no answer'))).calls), ['look']);
+});
+
+// ---- the rules (lib/plan.mjs) -------------------------------------------------------------------------------------------
+
+test('rule: a failed start', () => {
+  assert.deepEqual(afterFailedStart({}), { then: 'undo', hostDown: false });
+  assert.deepEqual(afterFailedStart({}, { sending: true }), { then: 'start', hostDown: false });
+  for (const sending of [false, true]) assert.deepEqual(afterFailedStart({ host: 'attic-box' }, { sending }), { then: 'undo', hostDown: true });
+});
+
+test('rule: a look at a silent agent', () => {
+  const then = (over, look) => afterLook({ role: 'worker', ref: 'a', ...over }, look);
+  assert.equal(then({}, 'working').then, 'clock');
+  assert.equal(then({ role: 'reviewer' }, 'working').then, 'leave');
+  assert.equal(then({ role: 'after-merge' }, 'working').then, 'leave');
+  for (const role of ['worker', 'reviewer', 'after-merge']) {
+    assert.equal(then({ role }, 'waiting').then, 'stop');
+    assert.equal(then({ role }, 'ended').then, 'replace');
+    assert.equal(then({ role, ref: null }, null).then, 'replace');
+  }
+  assert.deepEqual(then({}, 'no-answer'), { then: 'leave', hostDown: false });
+  assert.deepEqual(then({ host: 'attic-box' }, 'no-answer'), { then: 'replace', hostDown: true });
+  // A machine the settings no longer name: gone, and there is nothing to mark down.
+  assert.deepEqual(then({ host: null }, 'no-answer'), { then: 'replace', hostDown: false });
+});
+
+// ---- in words -------------------------------------------------------------------------------------------------------------
+
+test('steps in words name each command, and what follows a failure', () => {
+  assert.deepEqual(stepLines(steps({ do: 'start', issue: 12, title: 'Add it' })), [
+    '- crew claim 12',
+    '- crew brief worker 12 --start',
+    '  if it fails:',
+    '    - crew release 12 --reason "could not start a worker: <error>"',
+    '      if it fails: go on',
+    '- start an agent: title "#12 Add it", role implementation, target {"providerInstanceId":"p","model":"w","options":{"effort":"high"}}, message <what it printed>',
+    '  if it fails:',
+    '    - crew release 12 --reason "could not start a worker: <error>"',
+    '      if it fails: go on',
+    '- crew claim 12 --ref <taskId> --thread <threadId>',
+    '  if it fails: run it once more',
+  ]);
+  assert.ok(stepLines(steps(reviewer)).includes('  if it is working: leave this action'));
+  // That a failed step ends its action is said once, at the top.
+  assert.equal(stepLines(steps({ ...rework, thread: null })).filter((l) => l.includes('if it fails')).length, 1);
+});
+
+test('a tick in words: the plan, each action, the statuses it would set, and the end', () => {
+  const p = { actions: [{ do: 'merge', pr: 40, issue: 12, title: 'x' }, { do: 'chore', key: 'weekly', title: 'y' }], heartbeat: 'run', notes: ['A note.'] };
+  const text = tickText({ repo: 'acme/tools', at: '2026-01-01T12:00:00.000Z', p, models, statuses: [{ pr: 40, result: 'approve' }] });
+  for (const line of ['1. merge #40 x', '- crew merge 40', '2. chore weekly', '- crew cleanup', '- set the heartbeat to run', '- A note.', '  it sets the review status of #40, which was approved']) assert.ok(text.split('\n').includes(line), line);
+  assert.match(tickText({ repo: 'a/b', at: '2026-01-01T12:00:00.000Z', p: { actions: [], heartbeat: 'pause', notes: [] }, models }), /No actions\./);
+});
