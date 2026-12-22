@@ -2,16 +2,16 @@
 // person; the real commands run end to end against a made-up board, each on a machine folder of its own.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { after, describe, test } from 'node:test';
 
 const dir = mkdtempSync(join(tmpdir(), 'crew-writers-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.CREW_HOME = join(dir, 'home');
 
+const { PRELOAD, logged, written } = await import('../testing/fake-github.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { DEFAULT_CONFIG, actorLogin, marker, quoted, trusted, writtenOutside } = await import('../lib/model.mjs');
 const { plan } = await import('../lib/plan.mjs');
@@ -123,6 +123,8 @@ const closed = (minutesAgo, i) => ({ ...i, state: 'CLOSED', closedAt: new Date(D
 const said = (login, authorAssociation, body) => ({ body, createdAt: AT, authorAssociation, author: user(login) });
 
 const board = {
+  visibility: 'public',
+  config: { maxWorkers: 9, managerRounds: false },
   // eve is outside; rea is a member who may only read; ada may write; the owner is acme.
   rights: { eve: 'read', rea: 'read', ada: 'write' },
   issues: [
@@ -143,56 +145,10 @@ const board = {
   ],
 };
 
-const fakeGh = `
-import { appendFileSync, readFileSync } from 'node:fs';
-const args = process.argv.slice(2);
-const b = JSON.parse(readFileSync(process.env.FAKE_BOARD, 'utf8'));
-appendFileSync(process.env.FAKE_LOG, args.join(' ') + '\\n');
-const ok = (value) => { process.stdout.write(typeof value === 'string' ? value : JSON.stringify(value)); process.exit(0); };
-const no = (why) => { process.stderr.write(why); process.exit(1); };
-const node = (i) => ({ ...i, labels: { nodes: i.labels.map((name) => ({ name })) }, comments: { totalCount: i.comments.length, nodes: i.comments } });
-const [a, c, n] = args;
-if (a === 'repo') ok('PUBLIC');
-// The task a chore was just filed as, as the listing shows it afterwards.
-if (a === 'issue' && c === 'list' && args.at(-1) === 'number,body') ok([{ number: 99, body: b.filed }]);
-if (a === 'issue' && c === 'create') ok('https://example.test/99');
-if (a === 'pr') ok([]);
-// The other listings, by state and label, as GitHub answers them.
-const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
-if (a === 'issue' && c === 'list') ok(b.issues.filter((i) => ['all', i.state.toLowerCase()].includes(flag('--state')) && (!flag('--label') || i.labels.includes(flag('--label')))).map((i) => ({ ...i, labels: i.labels.map((name) => ({ name })) })));
-if (a === 'issue' && c === 'view') ok({ comments: b.issues.find((i) => String(i.number) === n).comments });
-if (a === 'issue') ok('');
-const person = /collaborators\\/(.+)\\/permission$/.exec(c);
-if (person) b.rights[person[1]] ? ok({ permission: b.rights[person[1]] }) : no('gh: Not Found (HTTP 404)');
-if (c.includes('/statuses') || c.includes('/rulesets')) ok([]);
-if (c !== 'graphql') no('unexpected request: ' + args.join(' '));
-const query = args.find((x) => x.startsWith('query=')).slice(6);
-const op = /^query (\\w+)/.exec(query)[1];
-const repository = {};
-if (op === 'DefaultBranchFile') repository.defaultBranchRef = { name: 'main', target: { oid: 'd'.repeat(40), file: { object: { text: '{"maxWorkers":9,"managerRounds":false}' } } } };
-else if (op === 'IssueView') repository.issueOrPullRequest = node(b.issues.find((i) => args.includes('number=' + i.number)));
-else if (op === 'IssuesByNumber') for (const m of query.matchAll(/i(\\d+): issue\\(/g)) { const i = b.issues.find((x) => x.number === Number(m[1])); if (i) repository['i' + m[1]] = node(i); }
-else for (const m of query.matchAll(/(\\w+): issues\\(states: (\\w+|\\[OPEN, CLOSED\\])[^{]*(?:\\{[^}]*\\}[^{)]*?(?:labels: (\\[[^\\]]*\\]))?)?\\)/g)) {
-  const labels = m[3] ? JSON.parse(m[3]) : null;
-  repository[m[1]] = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: b.issues.filter((i) => m[2].includes(i.state) && (!labels || i.labels.some((l) => labels.includes(l)))).map(node) };
-}
-ok({ data: { repository } });
-`;
-const preload = `
-import cp from 'node:child_process';
-import { syncBuiltinESMExports } from 'node:module';
-for (const name of ['spawn', 'spawnSync']) {
-  const real = cp[name];
-  cp[name] = (cmd, args, opts) => (cmd === 'gh' ? real(process.execPath, [process.env.FAKE_GH, ...args], opts) : real(cmd, args, opts));
-}
-syncBuiltinESMExports();
-`;
 const file = (name, text) => {
   writeFileSync(join(dir, name), text);
   return join(dir, name);
 };
-const gh = file('gh.mjs', fakeGh);
-const hook = file('preload.mjs', preload);
 const boardFile = file('board.json', JSON.stringify(board));
 const folder = join(dir, 'a project');
 mkdirSync(folder);
@@ -203,13 +159,14 @@ function machine({ cwd = folder, from = boardFile } = {}) {
   const home = join(dir, `machine ${(machines += 1)}`);
   mkdirSync(home);
   const log = join(home, 'gh.log');
-  const env = { ...process.env, CREW_HOME: home, FAKE_GH: gh, FAKE_BOARD: from, FAKE_LOG: log };
+  const env = { ...process.env, CREW_HOME: home, FAKE_BOARD: from, FAKE_LOG: log };
   const run = (...args) =>
     new Promise((resolve) => {
-      execFile(process.execPath, ['--import', pathToFileURL(hook).href, `${KIT}/bin/crew.mjs`, ...args], { cwd, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out: out.trimEnd(), err: err.trim() }));
+      execFile(process.execPath, ['--import', PRELOAD, `${KIT}/bin/crew.mjs`, ...args], { cwd, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out: out.trimEnd(), err: err.trim() }));
     });
-  const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
-  return { run, calls, asked: () => calls().map((l) => /collaborators\/(.+)\/permission$/.exec(l)?.[1]).filter(Boolean).sort() };
+  const calls = () => logged(log).map((c) => c.args.join(' '));
+  const wrote = () => logged(log).map(written).filter(Boolean);
+  return { run, calls, wrote, asked: () => calls().map((l) => /collaborators\/(.+)\/permission$/.exec(l)?.[1]).filter(Boolean).sort() };
 }
 const okay = (r) => {
   assert.equal(r.code, 0, r.err);
@@ -249,7 +206,7 @@ describe('a stranger\'s issue, end to end', { concurrency: 4 }, () => {
       assert.match(r.err, /#1[234] is not a task: it was (opened|edited last) by (eve|rea), who has no write access here\. If the work is wanted/, args.join(' '));
       assert.doesNotMatch(r.out + r.err, /EVIL/, args.join(' '));
     }
-    assert.equal(m.calls().some((l) => /^issue (edit|comment)/.test(l)), false, 'nothing was written');
+    assert.equal(m.wrote().length, 0, 'nothing was written');
     const inbox = await m.run('brief', 'inbox');
     assert.match(inbox.err, /No questions are waiting on the owner/);
     assert.doesNotMatch(okay(await m.run('brief', 'round')), /EVIL/);
@@ -264,7 +221,7 @@ describe('a stranger\'s issue, end to end', { concurrency: 4 }, () => {
       assert.ok(out.includes('> EVIL TEXT'));
     }
     // Its `Depends on:` line makes crew look nothing up.
-    assert.equal(m.calls().some((l) => l.includes('owner=other')), false);
+    assert.equal(m.calls().some((l) => l.includes('repos/other/')), false);
     const own = okay(await m.run('show', '22'));
     assert.match(own, /^#22 Waits\n[^\n]*\n\n## Goal/);
     assert.match(own, /#12 \(title not shown: written by someone without write access\) · open/);
@@ -281,7 +238,7 @@ describe('a stranger\'s issue, end to end', { concurrency: 4 }, () => {
       assert.equal(r.code, 1);
       assert.match(r.err, new RegExp(`#${n} is not a task: it was ${did}, who has no write access here`));
     }
-    assert.deepEqual(m.calls().filter((l) => /^(issue|pr|label) (create|edit|comment|close)/.test(l)), []);
+    assert.deepEqual(m.wrote(), []);
     // The project's own task still gets its question.
     assert.equal(JSON.parse(okay(await m.run('ask', '--title', 'Which colour?', '--text', 'Red or blue?', '--blocks', '10'))).blocks, 10);
   });
@@ -341,15 +298,16 @@ describe('a stranger\'s issue, end to end', { concurrency: 4 }, () => {
     writeFileSync(join(cwd, '.crew', 'chores.json'), JSON.stringify([{ key: 'tidy', title: 'Tidy up', every: '1d', body: BRIEF }]));
     for (const args of [['init', '-q'], ['remote', 'add', 'origin', 'https://github.com/acme/tools.git']]) execFileSync('git', args, { cwd });
     const ran = (n, minutesAgo, who) => ({ ...closed(minutesAgo, issue(n, 'Tidy', ['task'], { ...who, body: withKey(BRIEF, 'tidy') })), createdAt: new Date(Date.now() - minutesAgo * 60_000).toISOString() });
-    const lookups = (m) => m.calls().filter((l) => l.includes('query IssuesByNumber')).length;
+    // Who edited it last is asked only of what someone wrote who may: the rest never counts.
+    const lookups = (m) => m.calls().filter((l) => l.includes('query TextEditors')).length;
     const cases = [
       ['none', [], true, 0],
-      ['opened', [ran(70, 30, { author: 'eve' })], true, 1],
+      ['opened', [ran(70, 30, { author: 'eve' })], true, 0],
       ['edited', [ran(70, 30, { editor: 'eve' })], true, 1],
       ['own', [ran(70, 30, {})], false, 1],
       // The newest is a stranger's; the project's own before it is recent, or long ago.
-      ['before', [ran(71, 30, { author: 'eve' }), ran(70, 60, { author: 'ada' })], false, 2],
-      ['longago', [ran(71, 30, { author: 'eve' }), ran(70, 3000, {})], true, 2],
+      ['before', [ran(71, 30, { author: 'eve' }), ran(70, 60, { author: 'ada' })], false, 1],
+      ['longago', [ran(71, 30, { author: 'eve' }), ran(70, 3000, {})], true, 1],
     ];
     await Promise.all(cases.map(async ([name, issues, due, reads]) => {
       const m = machine({ cwd, from: file(`ran-${name}.json`, JSON.stringify({ rights: board.rights, issues })) });

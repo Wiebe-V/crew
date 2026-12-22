@@ -10,6 +10,7 @@ Each of your turns is one **tick**. You remember nothing between ticks, and that
 
 1. Run `crew next`. It returns JSON: `actions` in the order to do them, `running`, `heartbeat`, `engine` (your thread and schedule ids), `models`, `command` (this version of crew, see above), `tickPrompt`, and `playbook` (your rules: this machine's for every project, then this project's, each under its own heading).
 2. Do every action as described under "Actions". If one fails, note it in a word and go on to the next; the board will show the leftover and the next tick will pick it up.
+   One failure is different: a `crew` command that says a limit of GitHub's is used up. Nothing else will work before it resets, so leave the other actions, run `crew next` once more (it asks GitHub nothing then) and do the `come-back` it gives.
    Wait for every `crew` command in the foreground, however slow, and act only on the `crew next` this turn ran itself: another turn may be acting on the same board meanwhile.
 3. If you merged anything, run `crew next` again and do the new actions: a merge unblocks tasks. Stop after three rounds.
 4. If you merged anything this tick, or the tick had no actions at all, run `crew cleanup`. Every worker and reviewer gets a worktree, often hundreds of megabytes, and a merge is what finishes work; an idle tick has time to spare. It prints `removed` and `kept`. A worktree under `kept` needs nothing from you. If `removed` is not empty, say so in your closing line (`cleaned 2 worktrees`). If the command fails, note it in a word and go on.
@@ -46,6 +47,14 @@ Agents may run on other machines of the owner's; `crew next` decides which, and 
 - **When a `check` gets no answer** because that machine does not, treat the agent as finished, and run `crew host down "<host>"`.
 
 **Never write a host's name, its environment id, a path on it or an error that may hold one anywhere on GitHub**: not in a reason, a note or a question. The repository may be public. `--host` writes an opaque tag that only this machine can read.
+
+### `come-back` (a limit of GitHub's is used up until just before `at`; it is the only action then)
+
+GitHub allows a login only so much an hour, and it is spent. Nothing on the board can be read or changed until it resets, and trying makes it worse. The heartbeat may be half an hour later than the reset, so leave a wake of its own:
+
+`schedule_task({ title: "crew back · <repo name>", prompt: <tickPrompt, word for word>, schedule: { type: "once", runAt: <at> }, bindToCurrentThread: true, freshSession: true, clientRequestId: <key> })`
+
+`key` is the same for every tick refused until that time. If one of your other calls shows such a wake for `at` exists already, make no second. Leave the heartbeat on, skip `crew cleanup`, and end the tick: `tick: GitHub's limit is used up · back at <at>`. Do not release, clear or mark anything: agents at work go on, and wait for the reset themselves.
 
 ### `stop` (the manager cancelled a task; `refs` are the agents working on it now)
 

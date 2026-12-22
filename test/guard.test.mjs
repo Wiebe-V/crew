@@ -38,6 +38,8 @@ test('only calls that change something on GitHub are checked', () => {
   assert.equal(isWrite(['issue', 'comment', '3', '--body-file', '-']), true);
   assert.equal(isWrite(['pr', 'edit', '3', '--title', 'x']), true);
   assert.equal(isWrite(['api', '-X', 'POST', 'repos/o/r/statuses/abc', '--input', '-']), true);
+  assert.equal(isWrite(['api', '-X', 'DELETE', 'repos/o/r/issues/3/labels/ready']), true);
+  assert.equal(isWrite(['api', '-i', 'repos/o/r/issues', '-H', 'If-None-Match: "x"']), false);
   assert.equal(isWrite(['api', 'repos/o/r/rulesets']), false);
   assert.equal(isWrite(['api', 'graphql', '-f', 'query=...']), false);
   assert.equal(isWrite(['issue', 'list', '--json', 'number']), false);
@@ -76,6 +78,14 @@ test('the guard stops a write that carries a private term, in the text or the ar
   assert.doesNotThrow(() => guard(['issue', 'comment', '3', '--body-file', '-'], 'a clean sentence'));
   // Reading is never blocked, whatever it mentions.
   assert.doesNotThrow(() => guard(['issue', 'list', '--search', 'Acme Billing'], undefined));
+});
+
+test('a term is found in text sent as JSON, where a quote and a backslash are written differently', () => {
+  const guard = makeOutgoingGuard(parseTerms('the "blue" shop\nd:\\work'));
+  const post = (body) => () => guard(['api', '-X', 'POST', 'repos/o/r/issues/3/comments', '--input', '-'], JSON.stringify({ body }));
+  assert.throws(post('as in the "Blue" shop'), /Not sent/);
+  assert.throws(post('it is in D:\\work'), /Not sent/);
+  assert.doesNotThrow(post('a "clean" sentence'));
 });
 
 test("nothing tracked in this repository matches this machine's private terms", (t) => {

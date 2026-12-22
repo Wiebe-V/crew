@@ -111,7 +111,7 @@ Ready (2)
   #46 Invoice numbering per year · waits for #45
 ```
 
-With several projects on one machine, `crew overview`, run from anywhere, shows them all at once: the limits in force, what runs, and what waits on you.
+With several projects on one machine, `crew overview`, run from anywhere, shows them all at once: the limits in force, what runs, and what waits on you. It also shows what is left of GitHub's hourly limits, and when they reset.
 
 ### One board for every project
 
@@ -226,7 +226,9 @@ Several projects on one machine each plan alone, so their limits add up: three p
 
 Every `crew next` writes how many agents its project runs, with the agents that tick starts, into the project's record on the machine. A project starts a new agent only while the machine has room: the limit, less what the other projects run, less what it runs itself. Its own limits still apply, merges never wait, and whoever ticks first takes the room. A count older than three of that project's heartbeats (and at least 30 minutes old) is ignored, because its engine is not ticking or it was written by a one-off run; the notes say so. `crew where` shows the limit and each project's count.
 
-What belongs to your machine and not to a repository lives in `~/.crew`: your usual models, other machines and where the key of crew's own GitHub App lies (`defaults.json`), which of those did not answer (`hosts.json`), the versions of crew and which one is in use (`versions/`, `version.json`) and the secret behind their tags (`host-tags.key`), where each project's engine thread is, your private terms, the limits and pauses above, a copy of each project's board that crew commands use for at most 20 seconds (forgotten as soon as a crew command writes to GitHub; `crew next` always reads the board anew), and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
+GitHub has limits of its own: a login may spend 5,000 points an hour on GraphQL and make 5,000 REST requests, and every agent on every machine that uses it shares them ([crew's own GitHub App](#a-github-identity-of-its-own) has limits of its own). crew reads the board over REST and sends along the tag of the answer it had before; GitHub then says "not modified" for whatever is as it was, which costs nothing. GitHub is still asked every time, so what someone else changed is seen at once. When a limit is used up all the same, no crew command on the machine asks anything of it until it resets. Each says so in one line with the time, the engine sets itself a wake for just after it, and workers and reviewers go on with what needs no GitHub and then wait. `crew overview` shows what is left. (If you sign `gh` in with another login meanwhile, delete `~/.crew/limits.json`: it holds for the login that was refused.)
+
+What belongs to your machine and not to a repository lives in `~/.crew`: your usual models, other machines and where the key of crew's own GitHub App lies (`defaults.json`), which of those did not answer (`hosts.json`), the versions of crew and which one is in use (`versions/`, `version.json`) and the secret behind their tags (`host-tags.key`), where each project's engine thread is, your private terms, the limits and pauses above, a copy of each project's board that crew commands use for at most 20 seconds (forgotten as soon as a crew command writes to GitHub; `crew next` always reads the board anew), GitHub's earlier answers (`answers/`), until when its limits are used up (`limits.json`), and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
 
 Each project also has a **playbook**, an issue holding its standing rules in sections per role. Agents get the sections that concern them in their brief. It is short on purpose and it is not a log.
 

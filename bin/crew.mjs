@@ -5,14 +5,18 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CrewError, GH_TIME_LIMIT_MS, gh, ghApi, ghJson, git, setAfterWrite, setOutgoingGuard, setTiming, sh } from '../lib/sh.mjs';
+import { CrewError, GH_TIME_LIMIT_MS, gh, ghApi, ghJson, git, setAfterWrite, setLimitGate, setOutgoingGuard, setTiming, sh } from '../lib/sh.mjs';
+import { LimitError, limitGate, limitsLeft } from '../lib/limits.mjs';
+import { asker, walk } from '../lib/conditional.mjs';
+import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
+import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
-import { RESTACK, afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, requiredChecksState, reviewHolder, roundBasis, hostInDate, hostIsDown, roundState, stackHold, stackOf, statusesToSet, waitsForWork } from '../lib/plan.mjs';
+import { RESTACK, afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, hostInDate, hostIsDown, roundState, stackHold, stackOf, statusesToSet, waitsForWork } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
-import { AUTHOR_FIELDS, NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, rememberFolder, repoContext, setState, slugOfRemote } from '../lib/snapshot.mjs';
-import { markedIssue, markedLists } from '../lib/writers.mjs';
+import { NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, editLabels, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote } from '../lib/snapshot.mjs';
+import { authorsOf, markedIssue, markedLists, peopleOf } from '../lib/writers.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { CRITERIA_ADVICE, criteriaProblems } from '../lib/criteria.mjs';
 import { outdatedHere, someFiles } from '../lib/outdated.mjs';
@@ -23,7 +27,7 @@ import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, signIn } from '../lib/identity.mjs';
 import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, forgetSnapshot, listStates, machineApp, machineAutoUpgrade, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, projectApp, setMachineProject, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
+import { HOME, forgetSnapshot, listStates, machineApp, machineAutoUpgrade, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { boardView, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
@@ -87,24 +91,24 @@ function readText(flags, key = 'body-file', required = true) {
 }
 
 /**
- * An issue (or pull request) with all its comments, each with whether its author may write, and `stranger` when the
- * text is by someone without write access. By GraphQL, not `gh issue view`, which cannot say who edited it last.
+ * Issues (or pull requests) by number, each with all its comments, those with whether their author may write, and
+ * `stranger` when the text is by someone without write access. Who edited them last is asked once for all of them.
+ * `talk(row)`: whether the comments of this one are wanted.
  */
-function viewIssue(ctx, n) {
-  const [owner, name] = ctx.slug.split('/');
-  const fields = `number title body state url ${AUTHOR_FIELDS} labels(first: 100) { nodes { name } } comments(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { body createdAt authorAssociation author { __typename login } } }`;
-  const query = `query IssueView($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { issueOrPullRequest(number: $number) { ... on Issue { ${fields} } ... on PullRequest { ${fields} } } } }`;
-  const comments = [];
-  let issue;
-  let after = null;
-  do {
-    issue = ghJson(['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${n}`, ...(after ? ['-f', `after=${after}`] : [])])?.data?.repository?.issueOrPullRequest;
-    if (!issue) throw new CrewError(`GitHub did not return #${n} of ${ctx.slug}.`);
-    comments.push(...issue.comments.nodes);
-    after = issue.comments.pageInfo?.hasNextPage ? issue.comments.pageInfo.endCursor : null;
-  } while (after);
-  return markedIssue(ctx.slug, { ...issue, labels: issue.labels.nodes, comments }, { foreign: Boolean(ctx.foreign) });
+function viewIssues(ctx, numbers, talk = () => true) {
+  const q = asker(ctx.slug);
+  const foreign = Boolean(ctx.foreign);
+  const rows = numbers.map((n) => {
+    const row = walk(oneRow(q, ctx.slug, n));
+    if (!row) throw new CrewError(`GitHub did not return #${n} of ${ctx.slug}.`);
+    return row;
+  });
+  const people = peopleOf(ctx.slug, { foreign });
+  people.learnSync([...rows.flatMap(authorsOf), ...editorLogins(q, rows)]);
+  return walk(withEditors(q, ctx.slug, people.outside, rows)).map((row) => markedIssue(ctx.slug, { ...row, comments: talk(row) ? walk(commentsOn(q, ctx.slug, row.number)) : [] }, { foreign }));
 }
+
+const viewIssue = (ctx, n) => viewIssues(ctx, [n])[0];
 
 /** Refuses an issue whose text is by someone without write access: it is never a task. */
 function refuseStranger(issue) {
@@ -131,12 +135,6 @@ function newestWithKey(ctx, key) {
 }
 
 const labelNames = (issue) => issue.labels.map((l) => l.name);
-const editLabels = (ctx, n, { add = [], remove = [] }) => {
-  const args = ['issue', 'edit', String(n), ...ctx.R];
-  if (add.length) args.push('--add-label', add.join(','));
-  if (remove.length) args.push('--remove-label', remove.join(','));
-  gh(args);
-};
 const now = () => new Date().toISOString();
 
 // Local facts about this machine's T3 Code (thread and schedule ids). They mean nothing elsewhere, so they are not
@@ -182,8 +180,7 @@ function afterMergeCommit(ctx, cfg, flags, required = false) {
 
 /** The project's playbook issue, read without fetching the whole board. null when it has none. */
 function readPlaybook(ctx) {
-  const open = ghJson(['issue', 'list', ...ctx.R, '--state', 'open', '--label', 'playbook', '--json', 'number,body']);
-  return pickPlaybook(open.map((i) => ({ ...i, kind: 'playbook' })));
+  return pickPlaybook(labelledNow(ctx, 'playbook').map((i) => ({ ...i, kind: 'playbook' })));
 }
 
 /** The playbook's "After a merge" steps, read without fetching the whole board. */
@@ -277,7 +274,7 @@ async function overviewRow(record) {
     const snap = await loadSnapshot(ctx, cfg);
     const p = plan(snap, cfg);
     // As `crew board` counts them: a flag outlives the issue being open.
-    const needsALook = ghJson(['issue', 'list', ...ctx.R, '--state', 'all', '--label', 'attention', '--limit', '100', '--json', 'number']).length;
+    const needsALook = asker(ctx.slug).ask(`repos/${ctx.slug}/issues?state=all&labels=attention&per_page=100`, { pick: shape.issues }).filter((i) => !i.isPr).length;
     return projectRow({ record, cfg, snap, p, needsALook });
   } catch (e) {
     if (!(e instanceof CrewError)) throw e;
@@ -315,8 +312,7 @@ function boardProblems() {
 
 /** The project's counters issue (lib/counters.mjs), the oldest open one, or null when it has none yet. */
 function readCountersIssue(ctx) {
-  const open = ghJson(['issue', 'list', ...ctx.R, '--state', 'open', '--label', COUNTERS_LABEL, '--limit', '100', '--json', 'number,body']);
-  return pickCounters(open.map((i) => ({ ...i, kind: 'counters' })));
+  return pickCounters(labelledNow(ctx, COUNTERS_LABEL).map((i) => ({ ...i, kind: 'counters' })));
 }
 
 /**
@@ -398,7 +394,7 @@ function stackTarget(ctx, n, deps, prN) {
  * The state of pull request `n` as `stackHold` (lib/plan.mjs) takes it: `OPEN`, `MERGED`, or `CLOSED` for closed
  * without merging.
  */
-const prStateOf = (ctx, n) => ghJson(['pr', 'view', String(n), ...ctx.R, '--json', 'state']).state;
+const prStateOf = (ctx, n) => pullNow(ctx, n).state;
 
 /**
  * Why a pull request whose lead task is `task` may not merge yet because it is stacked, or null. Its run markers are
@@ -473,11 +469,49 @@ function setHandedInStatuses(ctx, snap) {
       pr.review = { state: status.state.toUpperCase(), at: now() };
       delete pr.foreignStatus;
     } catch (e) {
-      if (!(e instanceof CrewError)) throw e;
+      if (!(e instanceof CrewError) || e instanceof LimitError) throw e;
       notes.push(`The ${REVIEW_CONTEXT} status of pull request #${n} could not be set: ${reasonOf(e)}`);
     }
   }
   return notes;
+}
+
+/** What `crew next` prints when GitHub answers. `always`: what it prints either way. */
+async function tick(ctx, always) {
+  // The machine's GitHub Project, brought in line first. It is for people: whatever goes wrong there is one note,
+  // and the plan below is the same with or without it.
+  const boardNote = syncBeforePlan({
+    project: machineProject,
+    record: () => readProjectState(ctx.slug),
+    now: Date.now(),
+    sync: (ref) => syncRepo(ref, ctx.slug),
+    save: (projectSync) => writeState(ctx.slug, { projectSync }),
+  });
+  // The engine acts on the settings, so it reads them from the base branch every tick: a merged change holds at once.
+  // The board is read at the same time, always anew: the engine acts on what this says. What it read is kept for the
+  // commands that follow.
+  const cfgP = loadConfigFresh(ctx);
+  const [cfg, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { fresh: true })]);
+  // Verdicts reviewers handed in become statuses first, on a project where only crew's own App sets those.
+  const statusNotes = setHandedInStatuses(ctx, snap);
+  const p = [boardNote, ...statusNotes].reduce(withNote, plan(snap, cfg));
+  // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
+  // Its heartbeat says how soon they may take the count for a dead engine's (`othersRunning` in lib/plan.mjs).
+  const onHosts = (p.running.hosts ?? []).filter((h) => h.environmentId && h.agents + h.starting > 0);
+  recordRunning(ctx.slug, p.running.agents + p.running.starting, snap.now, cfg.heartbeatMinutes, Object.fromEntries(onHosts.map((h) => [h.environmentId, h.agents + h.starting])));
+  const book = sections(snap.playbook?.body ?? '');
+  return {
+    repo: ctx.slug,
+    ...p,
+    actions: withHostMessages(p.actions, ctx, snap, snap.machine.hosts),
+    models: cfg.models,
+    heartbeatMinutes: cfg.heartbeatMinutes,
+    // The version of crew that made this plan (`command`): the rest of the tick runs with it.
+    ...always,
+    // The machine's "Engine" rules come with the project's; its text stays on this machine, printed here only.
+    playbook: { engine: mergeRules(sections(readMachinePlaybook()), book, ['engine']) || null },
+    configMissing: cfg.missing ? 'No .crew/config.json on the default branch: run `crew init`.' : undefined,
+  };
 }
 
 const commands = {
@@ -486,42 +520,15 @@ const commands = {
   /** What the engine should do now. */
   async next({ flags }) {
     const ctx = context(flags);
-    // The machine's GitHub Project, brought in line first. It is for people: whatever goes wrong there is one note,
-    // and the plan below is the same with or without it.
-    const boardNote = syncBeforePlan({
-      project: machineProject,
-      record: () => readProjectState(ctx.slug),
-      now: Date.now(),
-      sync: (ref) => syncRepo(ref, ctx.slug),
-      save: (projectSync) => writeState(ctx.slug, { projectSync }),
-    });
-    // The engine acts on the settings, so it reads them from the base branch every tick: a merged change holds at once.
-    // The board is read at the same time, always anew: the engine acts on what this says. What it read is kept for the
-    // commands that follow.
-    const cfgP = loadConfigFresh(ctx);
-    const [cfg, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { fresh: true })]);
-    // Verdicts reviewers handed in become statuses first, on a project where only crew's own App sets those.
-    const statusNotes = setHandedInStatuses(ctx, snap);
-    const p = [boardNote, ...statusNotes].reduce(withNote, plan(snap, cfg));
-    // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
-    // Its heartbeat says how soon they may take the count for a dead engine's (`othersRunning` in lib/plan.mjs).
-    const onHosts = (p.running.hosts ?? []).filter((h) => h.environmentId && h.agents + h.starting > 0);
-    recordRunning(ctx.slug, p.running.agents + p.running.starting, snap.now, cfg.heartbeatMinutes, Object.fromEntries(onHosts.map((h) => [h.environmentId, h.agents + h.starting])));
-    const book = sections(snap.playbook?.body ?? '');
-    print({
-      repo: ctx.slug,
-      ...p,
-      actions: withHostMessages(p.actions, ctx, snap, snap.machine.hosts),
-      models: cfg.models,
-      heartbeatMinutes: cfg.heartbeatMinutes,
-      engine: engineState(ctx),
-      // The version of crew that made this plan: the rest of the tick runs with it.
-      command: CREW,
-      tickPrompt: TICK_PROMPT,
-      // The machine's "Engine" rules come with the project's; its text stays on this machine, printed here only.
-      playbook: { engine: mergeRules(sections(readMachinePlaybook()), book, ['engine']) || null },
-      configMissing: cfg.missing ? 'No .crew/config.json on the default branch: run `crew init`.' : undefined,
-    });
+    const always = { engine: engineState(ctx), command: CREW, tickPrompt: TICK_PROMPT };
+    try {
+      print(await tick(ctx, always));
+    } catch (e) {
+      if (!(e instanceof LimitError)) throw e;
+      // GitHub gives nothing until a limit resets. That is a plan too: the engine is told when to come back.
+      print({ repo: ctx.slug, ...planRefused({ repo: ctx.slug, limit: e.limit, until: e.until, why: e.message }), ...always });
+    }
+    pruneAnswers(ctx.slug);
   },
 
   /** The board in words, for the manager and the owner. */
@@ -555,9 +562,20 @@ const commands = {
     const machine = { maxAgents: agents.maxAgents, running: agents.running, stale: agents.projects.filter((r) => r.stale).map(({ repo, agents: n, at }) => ({ repo, agents: n, at })), ...(agents.hosts ? { hosts: agents.hosts } : {}) };
     const projects = [];
     for (const record of readRecords().sort((a, b) => a.repo.localeCompare(b.repo))) projects.push(await overviewRow(record));
-    const data = { at: new Date().toISOString(), machine, projects };
+    // Last, so that it counts what reading the projects took.
+    const ask = (args) => sh('gh', args, { allowFail: true });
+    const iso = (list) => list.map(({ resetAt, ...l }) => ({ ...l, ...(resetAt ? { resetAt: new Date(resetAt).toISOString() } : {}) }));
+    const limits = [{ of: 'login', limits: iso(limitsLeft(ask)) }];
+    // crew's own GitHub App has limits of its own, one pair for each account it is installed on. Asked as the App, which
+    // the projects above signed in as.
+    for (const { repo } of projects) {
+      const app = projectApp(repo);
+      const of = `${app?.slug} on ${repo.split('/')[0]}`;
+      if (app?.keyFile && !limits.some((l) => l.of === of)) limits.push({ of, limits: iso(limitsLeft(ask, repo)) });
+    }
+    const data = { at: new Date().toISOString(), machine, limits, projects };
     if (flags.json) return print(data);
-    print(overviewText({ machine, projects, now: data.at }));
+    print(overviewText({ machine, limits, projects, now: data.at }));
   },
 
   /** A task or question with everything needed to act on it: body, what it waits for, answers it depends on. */
@@ -586,6 +604,8 @@ const commands = {
 
     if (deps.length) {
       out.push('--- Depends on ---');
+      // Its answer is in the comments of a decision; those of any other issue say nothing here.
+      const near = new Map(viewIssues(ctx, deps.filter((d) => !isOutside(d)), (row) => labelNames(row).includes('decision')).map((i) => [i.number, i]));
       for (const d of deps) {
         let dep;
         if (isOutside(d)) {
@@ -598,7 +618,7 @@ const commands = {
             out.push(`${d} · cannot be read (no such issue, or no access to that repository)`);
             continue;
           }
-        } else dep = viewIssue(ctx, d);
+        } else dep = near.get(d);
         out.push(`${isOutside(d) ? d : `#${dep.number}`} ${dep.stranger ? NO_TITLE : dep.title} · ${dep.state.toLowerCase()}`);
         const isDecision = labelNames(dep).includes('decision');
         if (isDecision) {
@@ -642,8 +662,8 @@ const commands = {
   async brief({ pos, flags }) {
     const { ctx, cfg } = load(flags);
     const role = pos[0];
-    // A brief about one task or one pull request reads only those, the playbook and the counters; the inbox and the
-    // after-merge steps read the board.
+    // A brief about one task or one pull request reads only those, the playbook and the counters; that of the
+    // after-merge steps the last two; the inbox and a manager round read the board.
     const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|outdated|checks|waited|restack|stack-merged] | rework --job <issue> | inbox | after-merge [--sha S] | round; with --start, the short message that starts the agent instead of its brief';
     if (!['worker', 'reviewer', 'rework', 'inbox', 'after-merge', 'round'].includes(role)) throw new CrewError(usage);
     const jobN = jobFlag(flags);
@@ -655,7 +675,9 @@ const commands = {
         ? fetchAround(ctx, cfg, { issues: [n, ...(flags.also === undefined ? [] : alsoOf(flags, n))] })
         : n != null
           ? fetchAround(ctx, cfg, { pr: n })
-          : loadSnapshot(ctx, cfg));
+          : role === 'after-merge'
+            ? fetchAround(ctx, cfg)
+            : loadSnapshot(ctx, cfg));
     // The flags the brief was asked with go into the command its start message names.
     const given = {
       also: typeof flags.also === 'string' ? numberList(flags.also)?.join(',') : null,
@@ -903,7 +925,7 @@ const commands = {
     const question = Number(url.split('/').pop());
     const out = { question, url };
     if (flags.here) {
-      comment(ctx, 'issue', question, `Shown to the owner in the manager's chat. ${marker('asked', { here: true, at: now() })}`);
+      comment(ctx, question, `Shown to the owner in the manager's chat. ${marker('asked', { here: true, at: now() })}`);
       out.asked = true;
     }
     if (blocks != null) {
@@ -918,7 +940,7 @@ const commands = {
         (p.closingIssuesReferences ?? []).some((i) => i.number === n),
       );
       if (!hasPr) setState(ctx, n, 'ready');
-      comment(ctx, 'issue', n, `Waiting on the owner: #${question}.`);
+      comment(ctx, n, `Waiting on the owner: #${question}.`);
       out.blocks = n;
     }
     print(out);
@@ -929,7 +951,7 @@ const commands = {
     const { ctx } = load(flags);
     const n = number(pos[0], 'the question number');
     const text = readText(flags).trim();
-    comment(ctx, 'issue', n, `**Answer from the owner (${now().slice(0, 10)}):**\n\n${text}\n\n${marker('answer', { at: now() })}`);
+    comment(ctx, n, `**Answer from the owner (${now().slice(0, 10)}):**\n\n${text}\n\n${marker('answer', { at: now() })}`);
     editLabels(ctx, n, { add: ['decision'], remove: ['needs-owner', 'asked'] });
     gh(['issue', 'close', String(n), ...ctx.R, '--reason', 'completed']);
     print({ answered: n });
@@ -944,7 +966,7 @@ const commands = {
     const { ctx } = load(flags);
     if (typeof flags.note !== 'string') throw new CrewError('Say what needs a look: --note "..."');
     const n = pos[0] === 'playbook' ? ensurePlaybook(ctx).number : number(pos[0], 'an issue number, or "playbook"');
-    comment(ctx, 'issue', n, `**Needs a look:** ${flags.note} ${marker('flag', { at: now() })}`);
+    comment(ctx, n, `**Needs a look:** ${flags.note} ${marker('flag', { at: now() })}`);
     gh(['label', 'create', 'attention', ...ctx.R, '--color', 'fef2c0', '--description', 'The crew wants the manager to look at this', '--force']);
     editLabels(ctx, n, { add: ['attention'] });
     print({ flagged: n });
@@ -983,7 +1005,7 @@ const commands = {
     for (const { n, issue } of views) {
       if (!labelNames(issue).includes('asked')) editLabels(ctx, n, { add: ['asked'] });
       const text = thread ? 'Shown to the owner.' : 'Reserved: a thread to show this to the owner is being opened.';
-      comment(ctx, 'issue', n, `${text} ${marker('asked', thread ? { thread, at: now() } : { reserved: true, at: now() })}`);
+      comment(ctx, n, `${text} ${marker('asked', thread ? { thread, at: now() } : { reserved: true, at: now() })}`);
     }
     print({ asked: numbers, reserved: !thread, ...(thread ? { thread } : {}) });
   },
@@ -1100,7 +1122,7 @@ const commands = {
     for (const m of [n, ...also]) {
       setState(ctx, m, flags.block ? 'blocked' : 'ready');
       const data = { at: now(), blocked: Boolean(flags.block), ...(flags['no-worker'] ? { noWorker: true } : {}) };
-      comment(ctx, 'issue', m, `${flags.block ? 'Blocked' : 'Released'}: ${reason} ${marker('release', data)}`);
+      comment(ctx, m, `${flags.block ? 'Blocked' : 'Released'}: ${reason} ${marker('release', data)}`);
     }
     print({ released: n, ...(also.length ? { also } : {}), state: flags.block ? 'blocked' : 'ready' });
   },
@@ -1140,7 +1162,7 @@ const commands = {
       ? `Waiting for ${list}: ${reason}\n\nIts worker gave its place back. Pull request #${pr.number} and its branch stay as they are, and work on it goes on by itself once ${list} ${on.length > 1 ? 'are' : 'is'} closed.`
       : `Blocked: ${reason}\n\nIts worker gave its place back and named nothing it waits for. Pull request #${pr.number} and its branch stay as they are; \`crew ready ${n}\` has work on it go on.`;
     // The marker first, the label second, as `crew claim` does: the label alone would say nothing about why.
-    comment(ctx, 'issue', n, `${words} ${marker('wait', { at: now(), on, pr: pr.number, sha: pr.headRefOid })}`);
+    comment(ctx, n, `${words} ${marker('wait', { at: now(), on, pr: pr.number, sha: pr.headRefOid })}`);
     setState(ctx, n, on.length ? 'ready' : 'blocked');
     print({ waiting: n, on, pr: pr.number, state: on.length ? 'ready' : 'blocked' });
   },
@@ -1163,7 +1185,7 @@ const commands = {
     const state = ['ready', 'in-progress', 'in-review'].find((s) => labels.includes(s));
     if (!state) throw new CrewError(`#${n} is ${labels.includes('blocked') ? 'blocked' : 'a draft'}: nothing is running for it, so there is nothing to stop. Edit its brief, or close it.`);
     const draft = Boolean(flags.draft);
-    comment(ctx, 'issue', n, `${CANCEL_HEADING} ${flags.reason.trim()}\n\n${marker('cancel', { at: now(), draft })}`);
+    comment(ctx, n, `${CANCEL_HEADING} ${flags.reason.trim()}\n\n${marker('cancel', { at: now(), draft })}`);
     print({ cancel: n, state, then: draft ? 'draft' : 'ready', next: 'Wake the engine: it stops the agents on this task and puts it back.' });
   },
 
@@ -1188,14 +1210,14 @@ const commands = {
     // A stranger's pull request is never the crew's to close, even when it names the task.
     const prs = open.filter((p) => !p.isCrossRepository && ((p.closingIssuesReferences ?? []).some((i) => tasks.includes(i.number)) || p.headRefName.startsWith(prefix)));
     for (const p of prs) {
-      comment(ctx, 'pr', p.number, `Closed: task #${n} was cancelled, so this work is not wanted as it is. ${request.reason || 'No reason given.'}\n\nThe branch \`${p.headRefName}\` is kept.`);
+      comment(ctx, p.number, `Closed: task #${n} was cancelled, so this work is not wanted as it is. ${request.reason || 'No reason given.'}\n\nThe branch \`${p.headRefName}\` is kept.`);
       // No --delete-branch: the branch stays, and that flag reaches into local worktrees (AGENTS.md rule 7).
       gh(['pr', 'close', String(p.number), ...ctx.R]);
     }
     for (const m of tasks) setState(ctx, m, state);
     const words = state === 'draft' ? 'back to a draft' : 'back to ready; a new worker starts from the brief as it is now';
-    comment(ctx, 'issue', n, `Stopped: ${words}.${prs.length ? ` Closed ${prs.map((p) => `#${p.number}`).join(', ')}.` : ''} ${marker('stopped', { at: now(), state })}`);
-    for (const m of also) comment(ctx, 'issue', m, `Stopped together with #${n}: ${words}.`);
+    comment(ctx, n, `Stopped: ${words}.${prs.length ? ` Closed ${prs.map((p) => `#${p.number}`).join(', ')}.` : ''} ${marker('stopped', { at: now(), state })}`);
+    for (const m of also) comment(ctx, m, `Stopped together with #${n}: ${words}.`);
     print({ stopped: n, ...(also.length ? { also } : {}), state, closed: prs.map((p) => p.number) });
   },
 
@@ -1211,7 +1233,7 @@ const commands = {
     const issue = viewIssue(ctx, n);
     const labels = labelNames(issue);
     if (issue.state !== 'OPEN' || !labels.includes('task')) throw new CrewError(`#${n} is not an open task.`);
-    comment(ctx, 'issue', n, `${STEER_HEADING}\n\n${text}\n\n${marker('steer', { at: now() })}`);
+    comment(ctx, n, `${STEER_HEADING}\n\n${text}\n\n${marker('steer', { at: now() })}`);
     const working = labels.includes('in-progress');
     print({
       steer: n,
@@ -1226,7 +1248,7 @@ const commands = {
   steered({ pos, flags }) {
     const { ctx } = load(flags);
     const n = number(pos[0], 'an issue number');
-    comment(ctx, 'issue', n, `The new directions are handled; they are not sent again. ${marker('steered', { at: now() })}`);
+    comment(ctx, n, `The new directions are handled; they are not sent again. ${marker('steered', { at: now() })}`);
     print({ steered: n });
   },
 
@@ -1248,14 +1270,13 @@ const commands = {
       const holder = jobReviewHolder({ report: report.at, job }, Date.now(), cfg.reviewTimeoutMinutes, cfg.startTimeoutMinutes);
       if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the review of job #${jobN}'s report of ${report.at}`, holder);
       const words = ref ? 'Review started.' : 'Review reserved: a reviewer is being started.';
-      comment(ctx, 'issue', jobN, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, report: report.at, at: now() })}`);
+      comment(ctx, jobN, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, report: report.at, at: now() })}`);
       return print({ reviewing: jobN, job: true, report: report.at, reserved: !ref });
     }
     const prN = number(pos[0], 'a pull request number');
     const { pr, task, others } = findPr(await fetchAround(ctx, cfg, { pr: prN }), prN);
     // Read on its own, which does not lag as the listings do: the head now and the reviews recorded on it.
-    const fresh = ghJson(['pr', 'view', String(pr.number), ...ctx.R, '--json', 'headRefOid,comments']);
-    [fresh.comments] = markedLists(ctx.slug, [fresh.comments]);
+    const fresh = { headRefOid: pullNow(ctx, pr.number).headRefOid, comments: issueComments(ctx, pr.number) };
     const sha = fresh.headRefOid;
     const status = commitStatuses(ctx, sha).find((s) => s.context === REVIEW_CONTEXT);
     const holder = reviewHolder({ sha, runs: readMarkers(fresh.comments, 'run'), verdicts: readMarkers(fresh.comments, 'verdict'), status: status ? { state: status.state, at: status.created_at } : null }, Date.now(), cfg.reviewTimeoutMinutes, cfg.startTimeoutMinutes);
@@ -1264,7 +1285,7 @@ const commands = {
     if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the review of #${pr.number} at ${sha.slice(0, 7)}`, holder);
     ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, { state: 'pending', context: REVIEW_CONTEXT, description: 'A crew reviewer is on it' });
     const words = ref ? 'Review started.' : 'Review reserved: a reviewer is being started.';
-    comment(ctx, 'pr', pr.number, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, sha, at: now(), ...onHost })}`);
+    comment(ctx, pr.number, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, sha, at: now(), ...onHost })}`);
     // Every task it covers is in review, also one whose pull request was opened by hand.
     for (const t of [task, ...others]) if (t.state !== 'in-review') setState(ctx, t.number, 'in-review');
     print({ reviewing: pr.number, sha, reserved: !ref });
@@ -1276,7 +1297,7 @@ const commands = {
     const jobN = jobFlag(flags);
     if (jobN != null) {
       openJob(ctx, jobN);
-      comment(ctx, 'issue', jobN, `The review did not finish; another will start. ${marker('review-cleared', { at: now() })}`);
+      comment(ctx, jobN, `The review did not finish; another will start. ${marker('review-cleared', { at: now() })}`);
       return print({ cleared: jobN, job: true });
     }
     const prN = number(pos[0], 'a pull request number');
@@ -1401,8 +1422,8 @@ const commands = {
       if (completing && !holder) throw new CrewError('No manager round is reserved, so there is no thread to record. A reservation frees itself after startTimeoutMinutes; a later tick plans the round again.');
       const n = issues[0]?.number ?? createRoundIssue(ctx);
       const at = now();
-      if (completing) comment(ctx, 'issue', n, `Manager round started. ${marker('round', { begun: holder.at, ref, thread, at, ...(holder.host ? { host: holder.host } : {}), ...named })}`);
-      else comment(ctx, 'issue', n, `Manager round reserved: its thread is being opened. ${marker('round', { reserved: true, at, ...named })}`);
+      if (completing) comment(ctx, n, `Manager round started. ${marker('round', { begun: holder.at, ref, thread, at, ...(holder.host ? { host: holder.host } : {}), ...named })}`);
+      else comment(ctx, n, `Manager round reserved: its thread is being opened. ${marker('round', { reserved: true, at, ...named })}`);
       return print({ round: completing ? 'started' : 'reserved', issue: n, at, ...(completing ? { thread, ref } : {}) });
     }
     if (sub === 'done') {
@@ -1414,7 +1435,7 @@ const commands = {
       const basis = roundBasis(await loadSnapshot(ctx, cfg, { fresh: true }));
       const at = now();
       // The note is the agent's own words: made unable to carry a marker of its own.
-      comment(ctx, 'issue', issues[0].number, `${ROUND_DONE_HEADING} ${inertMarkers(note)}\n\n${marker('round-done', { at, basis })}`);
+      comment(ctx, issues[0].number, `${ROUND_DONE_HEADING} ${inertMarkers(note)}\n\n${marker('round-done', { at, basis })}`);
       return print({ round: 'done', issue: issues[0].number, at, note });
     }
     throw new CrewError(usage);
@@ -1611,8 +1632,7 @@ const commands = {
     const { ctx } = load(flags);
     if (!pos[0]) throw new CrewError('Usage: crew chore <key>');
     const chore = choreToFile(loadChores(ctx), pos[0]);
-    const openWithKey = () =>
-      ghJson(['issue', 'list', ...ctx.R, '--state', 'open', '--label', 'task', '--limit', '1000', '--json', 'number,body']).filter((i) => keyOf(i.body) === chore.key);
+    const openWithKey = () => listedNow(ctx).filter((i) => labelNames(i).includes('task') && keyOf(i.body) === chore.key);
     // Only a task that counts holds the chore back, as the planner sees it: else the chore would stay due for ever.
     const already = (await openTasks(ctx)).find((i) => keyOf(i.body) === chore.key);
     if (already) return print({ filed: false, key: chore.key, issue: already.number, why: `Task #${already.number} carries this chore's key and is still open.` });
@@ -1637,8 +1657,7 @@ const commands = {
       throw new CrewError(`The after-merge steps of ${sha.slice(0, 7)} are ${status.state ?? 'not recorded'}, not ${AFTER_MERGE_BROKEN}: there is nothing to fix. Run \`crew next\` for what is due.`);
     }
     const key = fixMainKey(sha);
-    const openWithKey = () =>
-      ghJson(['issue', 'list', ...ctx.R, '--state', 'open', '--label', 'task', '--limit', '1000', '--json', 'number,body']).filter((i) => keyOf(i.body) === key);
+    const openWithKey = () => listedNow(ctx).filter((i) => labelNames(i).includes('task') && keyOf(i.body) === key);
     const already = (await openTasks(ctx)).find((i) => keyOf(i.body) === key);
     if (already) return print({ filed: false, commit: sha, issue: already.number, why: `Task #${already.number} fixes ${sha.slice(0, 7)} and is still open.` });
     const since = sinceGood(afterMergeHistory(ctx, cfg.baseBranch), sha);
@@ -1677,7 +1696,8 @@ const commands = {
     }
     git(['push', '-q', '-u', 'origin', 'HEAD'], { cwd: ctx.root });
 
-    const existing = ghJson(['pr', 'list', ...ctx.R, '--head', branch, '--state', 'open', '--json', 'number,url'])[0];
+    const [owner] = ctx.slug.split('/');
+    const [existing] = asker(ctx.slug).ask(`repos/${ctx.slug}/pulls?state=open&head=${owner}:${encodeURIComponent(branch)}`, { pick: shape.pulls });
     // With --also, the pull request covers those tasks too: its description closes them all, the first being this one.
     const tasks = [n, ...alsoOf(flags, n)];
     const withClose = (body) => {
@@ -1688,18 +1708,16 @@ const commands = {
     if (existing) {
       url = existing.url;
       const body = readText(flags, 'body-file', false);
-      const edit = ['pr', 'edit', String(existing.number), ...ctx.R];
-      if (title) edit.push('--title', title);
-      if (title || body) gh(body ? [...edit, '--body-file', '-'] : edit, body ? { input: withClose(body) } : undefined);
+      if (title || body) ghApi('PATCH', `repos/${ctx.slug}/pulls/${existing.number}`, { ...(title ? { title } : {}), ...(body ? { body: withClose(body) } : {}) });
       // Handed in again, after the note: the marker says this commit is ready for review now. A reject asked only for
       // a change that needs no commit (the description) can then be reviewed again on the same commit
       // (`handedInAgain` in lib/plan.mjs).
       const note = readText(flags, 'comment-file', false);
       const handedIn = marker('handed-in', { sha: git(['rev-parse', 'HEAD'], { cwd: ctx.root }), at: now() });
-      comment(ctx, 'pr', existing.number, note ? `${note.trimEnd()}\n\n${handedIn}` : `Handed in again. ${handedIn}`);
+      comment(ctx, existing.number, note ? `${note.trimEnd()}\n\n${handedIn}` : `Handed in again. ${handedIn}`);
     } else {
       if (!title) throw new CrewError('A new pull request needs --title and --body-file.');
-      url = gh(['pr', 'create', ...ctx.R, '--base', cfg.baseBranch, '--head', branch, '--title', title, '--body-file', '-'], { input: withClose(readText(flags)) }).trim();
+      url = ghApi('POST', `repos/${ctx.slug}/pulls`, { title, head: branch, base: cfg.baseBranch, body: withClose(readText(flags)) }).html_url;
     }
     for (const m of tasks) setState(ctx, m, 'in-review');
     print({ submitted: n, ...(tasks.length > 1 ? { also: tasks.slice(1) } : {}), pr: url, commit: git(['rev-parse', 'HEAD'], { cwd: ctx.root }) });
@@ -1719,7 +1737,7 @@ const commands = {
     if (!body) throw new CrewError('The report is empty. It is the record of every command and what it printed.');
     const at = now();
     // The record holds output from outside; jobReportComment makes any marker in it inert.
-    comment(ctx, 'issue', n, jobReportComment(flags.result, body, at));
+    comment(ctx, n, jobReportComment(flags.result, body, at));
     setState(ctx, n, 'in-review');
     print({ reported: n, result: flags.result, at, state: 'in-review' });
   },
@@ -1751,7 +1769,7 @@ const commands = {
       if (!labels.includes('in-review') || !report) throw new CrewError(`Job #${jobN} has no report waiting for review.`);
       const body = readText(flags).trim();
       const result = flags.approve ? 'approve' : 'reject';
-      comment(ctx, 'issue', jobN, jobVerdictComment(result, report, body, now()));
+      comment(ctx, jobN, jobVerdictComment(result, report, body, now()));
       return print({ verdict: result, job: jobN, report: report.at, result: report.result });
     }
     if (typeof flags.sha !== 'string') throw new CrewError('Pass --sha <the commit you reviewed>.');
@@ -1771,7 +1789,7 @@ const commands = {
       result,
       body,
       at: now(),
-      comment: (text) => comment(ctx, 'pr', pr.number, text),
+      comment: (text) => comment(ctx, pr.number, text),
       setStatus: engineSets ? null : (status) => ghApi('POST', `repos/${ctx.slug}/statuses/${pr.sha}`, status),
     });
     const already = engineSets ? 'already there from an earlier run' : 'already there from an earlier run; only the status was set';
@@ -2090,7 +2108,8 @@ const commands = {
 
 Read the board
   board [--json]                         the board in words
-  overview [--json]                      every project on this machine: limits, what runs, what waits on the owner
+  overview [--json]                      every project on this machine: limits, what runs, what waits on the owner, and what is
+                                         left of GitHub's hourly limits
   next                                   what the engine should do now (JSON)
   show <issue>                           a task or question with its dependencies and answers
   playbook [--set-file <file>]           the project's standing rules
@@ -2190,6 +2209,7 @@ const name = flags.help || !pos.length ? 'help' : pos[0];
 const started = Date.now();
 const requests = [];
 if (flags.timing) setTiming((entry) => requests.push(entry));
+setLimitGate(limitGate());
 // The checkout crew was cloned into hands the command to the version this machine runs (lib/versions.mjs).
 let version = null;
 try {

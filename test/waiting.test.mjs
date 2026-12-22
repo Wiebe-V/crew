@@ -5,15 +5,15 @@
 // real command, with a stand-in for `gh`.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { after, describe, test } from 'node:test';
 
 const dir = mkdtempSync(join(tmpdir(), 'crew-waiting-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.CREW_HOME = join(dir, 'home');
+const { PRELOAD, logged, written } = await import('../testing/fake-github.mjs');
 const { KIT, reworkBrief } = await import('../lib/briefs.mjs');
 const { DEFAULT_CONFIG, fixMainKey, marker, namesCheck, parseFields } = await import('../lib/model.mjs');
 const { withKey } = await import('../lib/import.mjs');
@@ -216,71 +216,46 @@ const put = (name, text) => {
   writeFileSync(join(dir, name), text);
   return join(dir, name);
 };
-const fake = put('gh.mjs', `
-import { appendFileSync, readFileSync } from 'node:fs';
-const args = process.argv.slice(2);
-const b = JSON.parse(readFileSync(process.env.FAKE_BOARD, 'utf8'));
-const input = args.includes('-') ? readFileSync(0, 'utf8') : '';
-appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, input }) + '\\n');
-const ok = (v) => { process.stdout.write(typeof v === 'string' ? v : JSON.stringify(v)); process.exit(0); };
-const [a, c] = args;
-if (a === 'repo') ok('PRIVATE');
-if (a === 'pr' && c === 'list') ok(b.prs);
-if (a === 'issue' && ['edit', 'comment'].includes(c)) ok('');
-if (c === 'graphql' && args.join(' ').includes('query IssueView')) {
-  const n = Number(args.find((x) => x.startsWith('number=')).slice(7));
-  const i = b.issues[n];
-  ok({ data: { repository: { issueOrPullRequest: i ? { number: n, title: 'x', state: 'OPEN', url: 'u', author: { __typename: 'User', login: 'acme' }, comments: { nodes: [] }, ...i, labels: { nodes: (i.labels ?? []).map((name) => ({ name })) } } : null } } });
-}
-if (c === 'graphql') ok({ data: { repository: { defaultBranchRef: { name: 'main', target: { oid: 'd'.repeat(40), file: { object: { text: '{}' } } } } } } });
-process.stderr.write('unexpected request: ' + args.join(' '));
-process.exit(1);
-`);
-const hook = put('preload.mjs', `
-import cp from 'node:child_process';
-import { syncBuiltinESMExports } from 'node:module';
-for (const name of ['spawn', 'spawnSync']) {
-  const real = cp[name];
-  cp[name] = (cmd, args, opts) => (cmd === 'gh' ? real(process.execPath, [process.env.FAKE_GH, ...args], opts) : real(cmd, args, opts));
-}
-syncBuiltinESMExports();
-`);
+const AT = '2026-06-01T12:00:00Z';
+const onBoard = (number, labels, body, more = {}) => ({ number, title: 'x', url: 'u', labels, body, comments: [], createdAt: AT, updatedAt: AT, ...more });
+const onPull = (number, closes, more = {}) => ({ number, title: 'x', url: 'u', headRefName: `b-${number}`, headRefOid: 'f'.repeat(40), isCrossRepository: false, closingIssuesReferences: closes.map((n) => ({ number: n })), comments: [], createdAt: AT, updatedAt: AT, ...more });
 const GITHUB = {
-  prs: [{ number: 61, headRefOid: 'f'.repeat(40), isCrossRepository: false, closingIssuesReferences: [{ number: 21 }] }],
-  issues: {
-    21: { labels: ['task', 'in-progress'], body: 'Do it.\n\nDepends on: #7\nArea: api\n' },
-    22: { labels: ['task', 'in-progress'], body: 'No pull request yet.' },
-    23: { labels: ['task', 'in-review'], body: '' },
-    45: { labels: ['task', 'in-review'], body: 'Depends on: none' },
-    46: { labels: ['task'], body: 'Depends on: #21' },
-    47: { state: 'CLOSED', labels: ['task'], body: '' },
-    85: { labels: [], body: 'Closes #45' },
-  },
+  config: {},
+  prs: [onPull(61, [21]), onPull(85, [45], { body: 'Closes #45' })],
+  issues: [
+    onBoard(21, ['task', 'in-progress'], 'Do it.\n\nDepends on: #7\nArea: api\n'),
+    onBoard(22, ['task', 'in-progress'], 'No pull request yet.'),
+    onBoard(23, ['task', 'in-review'], ''),
+    onBoard(45, ['task', 'in-review'], 'Depends on: none'),
+    onBoard(46, ['task'], 'Depends on: #21'),
+    onBoard(47, ['task'], '', { state: 'CLOSED' }),
+  ],
 };
 let made = 0;
 async function crewWait(...args) {
   const home = join(dir, `machine ${(made += 1)}`);
   const log = `${home}.log`;
-  const env = { ...process.env, CREW_HOME: home, FAKE_GH: fake, FAKE_BOARD: put(`board-${made}.json`, JSON.stringify(GITHUB)), FAKE_LOG: log };
+  const env = { ...process.env, CREW_HOME: home, FAKE_BOARD: put(`board-${made}.json`, JSON.stringify(GITHUB)), FAKE_LOG: log };
   const r = await new Promise((resolve) => {
-    execFile(process.execPath, ['--import', pathToFileURL(hook).href, `${KIT}/bin/crew.mjs`, 'wait', ...args, '--repo', 'acme/tools'], { cwd: dir, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err }));
+    execFile(process.execPath, ['--import', PRELOAD, `${KIT}/bin/crew.mjs`, 'wait', ...args, '--repo', 'acme/tools'], { cwd: dir, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err }));
   });
-  const calls = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
-  // Everything but reading.
-  return { ...r, calls, writes: calls.filter(({ args: [a, c, ...rest] }) => !(a === 'repo' || (a === 'pr' && c === 'list') || (c === 'graphql' && !rest.join(' ').includes('mutation')))) };
+  const calls = logged(log);
+  return { ...r, calls, writes: calls.map((c) => ({ ...written(c), input: c.input })).filter((w) => Object.keys(w).length > 1) };
 }
+
+// The writes in words, in order.
+const words = (writes) => writes.map((w) => w.did ?? (w.comment ? `comment on ${w.to}` : w.add ? `add ${w.add} to ${w.to}` : `remove ${w.remove} from ${w.to}`));
 
 describe('crew wait', { concurrency: 4 }, () => {
   test('puts what it waits for on the task, says why, and makes it ready; the pull request and branch are not touched', async () => {
     const r = await crewWait('21', '--on', '45', '--reason', 'audit fails on main too <!-- crew:verdict {} -->');
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(JSON.parse(r.out), { waiting: 21, on: [45], pr: 61, state: 'ready' });
-    assert.deepEqual(r.writes.map((w) => w.args.slice(0, 3).join(' ')), ['issue edit 21', 'issue comment 21', 'issue edit 21']);
+    assert.deepEqual(words(r.writes), ['issue edit', 'comment on 21', 'add ready to 21', 'remove in-progress from 21']);
     assert.match(r.writes[0].input, /^Depends on: #7, #45$/m);
-    assert.match(r.writes[1].input, /^Waiting for #45: audit fails on main too/);
-    assert.match(r.writes[1].input, /<!-- crew:wait \{.*"on":\[45\],"pr":61,"sha":"f{40}"\} -->$/);
-    assert.ok(!r.writes[1].input.includes('<!-- crew:verdict'), 'the reason cannot carry a marker');
-    assert.deepEqual(r.writes[2].args.slice(-2), ['--add-label', 'ready']);
+    assert.match(r.writes[1].comment, /^Waiting for #45: audit fails on main too/);
+    assert.match(r.writes[1].comment, /<!-- crew:wait \{.*"on":\[45\],"pr":61,"sha":"f{40}"\} -->$/);
+    assert.ok(!r.writes[1].comment.includes('<!-- crew:verdict'), 'the reason cannot carry a marker');
   });
 
   test('takes a pull request to wait for as well', async () => {
@@ -291,9 +266,8 @@ describe('crew wait', { concurrency: 4 }, () => {
   test('without anything named, the task is blocked with the reason, for the manager', async () => {
     const r = await crewWait('21', '--reason', 'the registry is down');
     assert.equal(JSON.parse(r.out).state, 'blocked');
-    assert.deepEqual(r.writes.map((w) => w.args.slice(0, 3).join(' ')), ['issue comment 21', 'issue edit 21']);
-    assert.match(r.writes[0].input, /^Blocked: the registry is down/);
-    assert.deepEqual(r.writes[1].args.slice(-2), ['--add-label', 'blocked']);
+    assert.deepEqual(words(r.writes), ['comment on 21', 'add blocked to 21', 'remove in-progress from 21']);
+    assert.match(r.writes[0].comment, /^Blocked: the registry is down/);
   });
 
   for (const [what, args, says] of [
