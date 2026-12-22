@@ -23,7 +23,7 @@ const AT = '2026-06-01T12:00:00.000Z';
 // As long as GitHub lets a title be, so the limit on the message's length is tested at its worst.
 const LONG = `A task with ${'a very long title '.repeat(20)}`.slice(0, 256);
 const said = (body) => ({ body, createdAt: AT, authorAssociation: 'OWNER' });
-const issue = (number, title, labels, { body = '## Goal\n\nSomething small.\n', comments = [], state = 'OPEN' } = {}) => ({ number, title, url: `https://example.test/${number}`, createdAt: AT, updatedAt: AT, state, labels, body, comments });
+const issue = (number, title, labels, { body = '## Goal\n\nSomething small.\n', comments = [], state = 'OPEN' } = {}) => ({ number, title, url: `https://example.test/${number}`, createdAt: AT, updatedAt: AT, author: { __typename: 'User', login: 'acme' }, state, labels, body, comments });
 
 const board = {
   sha: SHA,
