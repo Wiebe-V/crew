@@ -2,7 +2,7 @@
 
 crew is the kit that runs other projects: a small command-line tool (`bin/crew.mjs`, `lib/`) and the instructions each agent role follows (`roles/`). Read `README.md` first for what it does and why.
 
-**What is merged here is what every crew project on a machine runs next.** The engine, managers, workers and reviewers of other projects execute `bin/crew.mjs` and read `roles/*.md` from a version of this repository: a tag, which `crew release` makes of a merged commit and `crew upgrade` tries on a sandbox project before the machine moves to it (`lib/versions.mjs`, `lib/trial.mjs`). A machine that has never upgraded runs its checkout as it is. The trial catches a crew that does not work, not one that works wrongly, so a mistake merged here can still reach all of them. Change it with that in mind.
+**What is merged here is what every crew project on a machine runs next.** The engine, managers, workers and reviewers of other projects execute `bin/crew.mjs` and read `roles/*.md` from a version of this repository: a tag, which `crew make-version` makes of a merged commit and `crew upgrade` tries on a sandbox project before the machine moves to it (`lib/versions.mjs`, `lib/trial.mjs`). A machine that has never upgraded runs its checkout as it is. The trial catches a crew that does not work, not one that works wrongly, so a mistake merged here can still reach all of them. Change it with that in mind.
 
 **This repository is public.** Everything written here can be read by anyone: code, comments, test data, issues, pull requests, commit messages. See rule 9.
 

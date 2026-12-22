@@ -36,6 +36,7 @@ function fakeVersion(broken = {}) {
     if (cmd === 'submit') return ok({ pr: `https://example.test/pull/${(on.pr = next++)}` });
     if (cmd === 'verdict' && a !== '--job') on.approved = true;
     if (cmd === 'review-start') return ok({ sha: 'a'.repeat(40) });
+    if (cmd === 'release') return ok({ released: Number(a) });
     if (cmd === 'next') return ok({ actions: on.approved ? [{ do: 'merge', pr: on.pr }] : on.pr ? [{ do: 'review', pr: on.pr }] : [{ do: 'start', issue: on.task }] });
     if (cmd === 'role') return ok('run crew next');
     if (cmd === 'brief') {
@@ -59,7 +60,7 @@ test('a version that works passes its trial: a plan, a brief of each kind, a sta
   assert.equal(r.ok, true);
   const briefs = new Set(r.calls.filter((c) => c.args[0] === 'brief').map((c) => [c.args[1], c.args[2] === '--job' ? 'job' : ''].join(' ').trim()));
   assert.deepEqual([...briefs].sort(), ['after-merge', 'inbox', 'reviewer', 'reviewer job', 'rework', 'rework job', 'round', 'worker']);
-  for (const c of ['next', 'claim', 'submit', 'review-start', 'verdict']) assert.ok(r.calls.some((x) => x.args[0] === c), c);
+  for (const c of ['next', 'claim', 'submit', 'review-start', 'verdict', 'release']) assert.ok(r.calls.some((x) => x.args[0] === c), c);
   assert.equal(r.calls.some((c) => c.args[0] === 'merge'), false, 'a trial merges nothing');
   // Tidied before, for what an earlier trial left, and after, with everything this one made.
   assert.deepEqual(r.closed[0], []);
@@ -144,6 +145,7 @@ if (cmd === 'submit') ok({ pr: 'https://example.test/pull/' + set('pr', 4) });
 if (cmd === 'review-start') ok({ sha: 'a'.repeat(40) });
 if (cmd === 'verdict' && a !== '--job') ok({ v: set('approved', 1) });
 if (cmd === 'next') ok({ actions: get('approved') ? [{ do: 'merge', pr: 4 }] : get('pr') ? [{ do: 'review', pr: 4 }] : [{ do: 'start', issue: 1 }] });
+if (cmd === 'release') ok({ released: Number(a) });
 if (cmd === 'role') ok('crew next');
 if (cmd === 'brief') ok(args.includes('--start') ? 'node "' + me + '" brief ' + a : '#1 #2 #3 #4 RESULT: pr= RESULT: approved RESULT: report=done RESULT: ok crew round done');
 ok({});

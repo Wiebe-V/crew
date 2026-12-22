@@ -196,11 +196,60 @@ test('the settings for a sandbox and for moving by itself are checked', () => {
   assert.match(run({ autoUpgrade: 'yes' }).stderr, /machine\.autoUpgrade .* must be true or false/);
 });
 
+test('no command is defined twice: the later one would silently replace the earlier', () => {
+  const source = readFileSync(join(KIT, 'bin', 'crew.mjs'), 'utf8');
+  const names = [...source.slice(source.indexOf('\nconst commands = {')).matchAll(/^ {2}(?:async )?'?([a-z][a-z-]*)'?\(.*\) \{$/gm)].map((m) => m[1]);
+  assert.ok(names.length > 40, `only ${names.length} commands found`);
+  assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), []);
+});
+
+// `crew make-version` against a stand-in for GitHub that knows one merged commit and one that is on a branch only.
+test('a version is made only of a commit on the default branch, once, with the next number', () => {
+  const at = { merged: 'a'.repeat(40), loose: 'b'.repeat(40) };
+  const log = join(dir, 'gh.log');
+  const gh = join(dir, 'gh.mjs');
+  writeFileSync(gh, `
+import { appendFileSync, readFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+const p = args.find((a) => a.startsWith('repos/')) ?? '';
+if (args.includes('POST')) { appendFileSync(${JSON.stringify(log)}, p + ' ' + readFileSync(0, 'utf8') + '\\n'); console.log('{}'); }
+else if (args[0] === 'repo') console.log(args.includes('defaultBranchRef') ? '{"defaultBranchRef":{"name":"main"}}' : 'PRIVATE');
+else if (p.includes('/compare/')) console.log(JSON.stringify({ status: p.includes('${at.merged}') ? 'behind' : 'diverged' }));
+else if (p.includes('/commits/')) console.log(p.split('/').pop());
+else if (p.includes('/contents/package.json')) console.log('{"version":"0.1.0"}');
+else { console.error('unexpected request: ' + args.join(' ')); process.exit(1); }
+`);
+  // git is real, except that the tags on GitHub are these.
+  const hook = join(dir, 'preload.mjs');
+  const tags = `${'c'.repeat(40)}\trefs/tags/v0.1.4\n`;
+  const run = (sha, listed) => {
+    writeFileSync(hook, `
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const real = cp.spawnSync;
+cp.spawnSync = (cmd, args, opts) => (cmd === 'gh' ? real(process.execPath, [${JSON.stringify(gh)}, ...args], opts) : args[0] === 'ls-remote' ? { status: 0, stdout: ${JSON.stringify(listed)}, stderr: '' } : args[0] === 'remote' ? { status: 0, stdout: 'https://github.com/acme/crew.git', stderr: '' } : real(cmd, args, opts));
+syncBuiltinESMExports();
+`);
+    const home = join(dir, 'maker home');
+    mkdirSync(home, { recursive: true });
+    return spawnSync(process.execPath, ['--import', pathToFileURL(hook).href, join(checkout, 'bin', 'crew.mjs'), 'make-version', '--sha', sha], { cwd: dir, encoding: 'utf8', env: { ...process.env, CREW_HOME: home } });
+  };
+  const made = run(at.merged, tags);
+  assert.equal(made.status, 0, made.stderr);
+  assert.deepEqual(JSON.parse(made.stdout), { version: 'v0.1.5', commit: at.merged, made: true });
+  assert.equal(readFileSync(log, 'utf8').trim(), `repos/acme/crew/git/refs {"ref":"refs/tags/v0.1.5","sha":"${at.merged}"}`);
+  assert.equal(JSON.parse(run(at.merged, `${tags}${at.merged}\trefs/tags/v0.1.5\n`).stdout).made, false);
+  const loose = run(at.loose, tags);
+  assert.equal(loose.status, 1);
+  assert.match(loose.stderr, /is not on main/);
+  assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, 1, 'nothing more was tagged');
+});
+
 // ---- what is written down -----------------------------------------------------------------------------------------
 
 test('the setup role and the README describe versions, and the required checks are the workflow\'s own', () => {
   const read = (f) => readFileSync(join(KIT, f), 'utf8');
-  for (const f of ['README.md', 'roles/setup.md']) for (const word of ['crew version', 'crew upgrade', 'crew upgrade --back', 'crew upgrade --try', 'crew release', '"sandbox"', 'autoUpgrade']) assert.ok(read(f).includes(word), `${f}: ${word}`);
+  for (const f of ['README.md', 'roles/setup.md']) for (const word of ['crew version', 'crew upgrade', 'crew upgrade --back', 'crew upgrade --try', 'crew make-version', '"sandbox"', 'autoUpgrade']) assert.ok(read(f).includes(word), `${f}: ${word}`);
   const workflow = read('.github/workflows/test.yml');
   const systems = [...workflow.matchAll(/- system: (\w+)/g)].map((m) => `test (${m[1]})`);
   assert.deepEqual(JSON.parse(read('.crew/config.json')).requiredChecks.sort(), systems.sort());

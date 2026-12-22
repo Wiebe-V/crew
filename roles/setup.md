@@ -154,7 +154,7 @@ A machine runs one version of crew for all its projects. `crew version` prints i
 
 **Do not run `git pull` in the folder crew was cloned into.** Upgrading does not need it, and that folder is what hands every command to the version in use: a mistake pulled into it would reach every project untried.
 
-**Only for whoever maintains the repository crew was cloned from:** `crew release --sha <commit>` makes a merged commit the next version, and `crew upgrade --try` tries the newest version and does not move to it. Both belong in that repository's after-merge steps. Setting `"autoUpgrade": true` beside `"sandbox"` makes `--try` move this machine too when the trial passes; set it only when the owner asks for that.
+**Only for whoever maintains the repository crew was cloned from:** `crew make-version --sha <commit>` makes a merged commit the next version, and `crew upgrade --try` tries the newest version and does not move to it. Both belong in that repository's after-merge steps. Setting `"autoUpgrade": true` beside `"sandbox"` makes `--try` move this machine too when the trial passes; set it only when the owner asks for that.
 
 **A second machine** (above) has a version of its own. To use `crew upgrade` there, its key must also reach the sandbox's repository. When it does not, move it by hand to the version this machine runs: `git fetch --tags`, then `git switch --detach <version>`, in the folder crew was cloned into there.
 

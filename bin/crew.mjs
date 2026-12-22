@@ -1828,10 +1828,10 @@ const commands = {
   },
 
   /**
-   * Makes a version of crew: `crew release --sha <commit>` tags that commit of crew's own default branch with the next
+   * Makes a version of crew: `crew make-version --sha <commit>` tags that commit of crew's own default branch with the next
    * version. Always on the repository crew was cloned from, wherever it is run. A commit that has a version keeps it.
    */
-  release({ flags }) {
+  'make-version'({ flags }) {
     const checkout = checkoutFor(KIT);
     const slug = slugOfRemote(git(['remote', 'get-url', 'origin'], { cwd: checkout }));
     if (!slug) throw new CrewError('The checkout crew runs from has no GitHub repository as its origin, so there is nowhere to make a version.');
@@ -1969,7 +1969,7 @@ Versions of crew
   version                                     the version this machine runs, and the ones before it
   upgrade [--try]                             try the newest version on the sandbox project, then run it (--try: only try)
   upgrade --back                              run the version before this one again, at once
-  release --sha S                             tag commit S of crew's own default branch as the next version
+  make-version --sha S                        tag commit S of crew's own default branch as the next version
 
 Every command takes --repo owner/name to act on a repository other than the one in the current folder, and --timing to
 print each request it makes to GitHub and git, with how long it took, on standard error.`);

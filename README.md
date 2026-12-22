@@ -254,7 +254,7 @@ Name the sandbox in the machine's `defaults.json`:
 { "machine": { "sandbox": "you/crew-sandbox" } }
 ```
 
-New versions are made by whoever maintains the repository crew was cloned from. `crew release --sha <commit>` tags a merged commit with the next number, and `crew upgrade --try` tries the newest version without moving to it. With `"autoUpgrade": true` beside `"sandbox"`, `--try` also moves the machine when the trial passes.
+New versions are made by whoever maintains the repository crew was cloned from. `crew make-version --sha <commit>` tags a merged commit with the next number, and `crew upgrade --try` tries the newest version without moving to it. With `"autoUpgrade": true` beside `"sandbox"`, `--try` also moves the machine when the trial passes.
 
 ### Recurring chores
 
