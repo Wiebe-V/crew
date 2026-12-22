@@ -19,6 +19,7 @@ const { KIT, scheduleStep } = await import('../lib/briefs.mjs');
 const { MAIN } = await import('../lib/load.mjs');
 const { marker } = await import('../lib/model.mjs');
 const { runnerOf, standAside } = await import('../lib/plan.mjs');
+const { loadSteps } = await import('../lib/run.mjs');
 const { isWrite } = await import('../lib/writes.mjs');
 
 // ---- the rule and its words ----------------------------------------------------------------------------------------
@@ -180,6 +181,19 @@ describe('who runs a project, end to end', { concurrency: 3 }, () => {
       assert.deepEqual([p.running.workers, p.running.reviewers, p.running.agents], [2, 1, 3]);
       assert.equal(m.record().running.agents, 4);
     }
+  });
+
+  test('crew run --dry-run prints its plan whoever runs the project, and asks as the program', async () => {
+    const printed = [];
+    for (const record of [ENGINE, { ...ENGINE, runBy: 'thread' }, { ...ENGINE, runBy: 'program' }]) {
+      const r = await machine(record).crew('run', '--dry-run', '--once');
+      assert.equal(r.code, 0, r.err);
+      printed.push([...r.out.matchAll(/^\d+\. ([\w-]+ #\d+)/gm)].map((x) => x[1]).sort());
+      assert.match(r.out, /^- crew next --as program$/m);
+    }
+    assert.deepEqual(printed, [PLANNED, PLANNED, PLANNED]);
+    // Also when it asks again with the load of the machines: without its name it would get no actions there.
+    assert.deepEqual(loadSteps([{ host: MAIN }]).at(-1).crew.slice(0, 4), ['next', '--as', 'program', '--load']);
   });
 
   test('switching prints what must happen to the schedule, in both directions; showing it changes nothing', async () => {

@@ -254,6 +254,8 @@ Its **After a merge** section holds what must happen once a change has landed: a
 
 Steps are never skipped without a trace. If GitHub has not reported the merge commit yet, `crew merge` asks again for a few seconds and then queues the steps on the head of the default branch; if it cannot queue them at all, its output says `afterMerge: "not queued: <why>"` (`null` means the playbook has no steps). And when the head of the default branch has no `crew/after-merge` status while an earlier commit has one, as after a merge made without `crew merge`, the engine runs the head's steps as if they had been queued. So that this does not deploy what was already there when crew was set up, `crew protect` marks the head with a passing `baseline` status when the playbook has steps; `crew after-merge baseline` does the same when they are added later.
 
+The engine is a model that carries out what `crew next` decided. Whether a program could do the same can be looked at first: `crew run --dry-run` only prints. It plans as `crew next` does and lists each step the engine would take, with what follows when one fails; then again at every heartbeat, or once with `--once`. It starts no agent and changes nothing, on GitHub or on the machine, so it can run beside the engine. It does not read how busy other machines are either, so where that decides it goes by the engine's last readings and says that a new one would come first. Without `--dry-run` the command refuses: the part that handles agents does not exist yet.
+
 `crew help` lists every command. Agents use them; you rarely will.
 
 ### Who runs a project
@@ -268,7 +270,7 @@ crew engine --run-by thread      # the engine thread does again; also when nothi
 
 `crew next` gives actions only to the one that runs the project. The other gets none, with a note that says why, and it changes nothing: not on GitHub, and not in the machine's folder. That matters because agents an engine thread started keep waking it after a switch. Their work is not lost: every run is on the board, so the one that took over follows them and counts them. crew cannot change a schedule in T3 Code, so the command that switches prints what to do with the engine's: pause it, or start it again. `crew board`, `crew where` and `crew doctor` say who runs the project.
 
-The program is not finished. Until it is, leave projects with the thread: one that is set to the program stands still.
+The program is `crew run`, and it is not finished: `crew run --dry-run` prints its plan whoever runs the project, so the two can be compared before a switch, but nothing carries that plan out yet. Until something does, leave projects with the thread: one that is set to the program stands still.
 
 ### A second machine
 
