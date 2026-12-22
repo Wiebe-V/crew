@@ -39,6 +39,9 @@ test('the branch is broken while the newest verdict on the code is broken, whate
     assert.deepEqual(lineState([h('c', head), h('a', 'broken', 'tests fail'), h('b', 'success')]).state, 'broken', String(head));
   }
   assert.deepEqual(lineState([h('c', 'success'), h('a', 'broken')]), { state: 'ok', sha: 'c'.repeat(40), note: null });
+  // A note its agent left on steps that succeeded is kept; the words crew records without one are not a note.
+  assert.equal(lineState([h('d', 'queued'), h('c', 'success', 'old images not removed')]).note, 'old images not removed');
+  for (const words of ['The after-merge steps succeeded', 'baseline']) assert.equal(lineState([h('c', 'success', words)]).note, null);
   assert.equal(lineState([h('c', 'blocked'), h('a', null)]), null);
   assert.equal(lineState([]), null);
 });

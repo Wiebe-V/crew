@@ -28,6 +28,8 @@ An action that carries `also` is for several tasks that one worker does in one p
 
 An action that carries `job: true` is for a **job**: a task that ends in a report on its issue instead of a pull request. It has `issue` and no `pr`. Where the steps below name a pull request, a job's step says what to run instead.
 
+You never pass on a brief itself. `crew brief ... --start` prints a short message that names the command which prints the brief, and that message, word for word, is what an agent or thread starts with: the agent then reads its brief from crew itself, where a copy you typed out would cost you time on every agent and could differ from the original.
+
 `models.worker` and `models.reviewer` are either null or `{ provider, model, effort }`. When set, pass `target: { providerInstanceId: provider, model: model, options: { effort: effort } }` to `delegate_task`. When null, leave `target` out and the agent inherits your settings. `models.manager` is for a manager round, see `round`.
 
 ### `stop` (the manager cancelled a task; `refs` are the agents working on it now)
@@ -49,15 +51,15 @@ If the send fails, do not run `crew steered`: the next tick tries again. The pla
 ### `start` (a task is ready for a worker)
 
 1. `crew claim <issue>`
-2. `crew brief worker <issue>` and keep the text it prints.
-3. `delegate_task({ task: <that text>, title: "#<issue> <title>", role: "implementation", isolation: "worktree", mode: "async", target })`
+2. `crew brief worker <issue> --start`
+3. `delegate_task({ task: <what it printed, word for word>, title: "#<issue> <title>", role: "implementation", isolation: "worktree", mode: "async", target })`
 4. `crew claim <issue> --ref <taskId> --thread <childThreadId>`
 
 If step 3 fails, run `crew release <issue> --reason "could not start a worker: <error>"`.
 
-An action with `stackOn` starts the task on the branch of a pull request that is still in review (the project set `stackOnReview`). Add `--stack-on <stackOn.pr>` to step 1, and only to step 1: the claim records the branch, and the brief from step 2 names it to the worker.
+An action with `stackOn` starts the task on the branch of a pull request that is still in review (the project set `stackOnReview`). Add `--stack-on <stackOn.pr>` to step 1, and only to step 1: the claim records the branch, and the worker's brief names it.
 
-A job starts the same way: `crew brief worker` gives a job's worker its own brief.
+A job starts the same way: `crew brief worker <issue> --start` leads a job's worker to a brief of its own.
 
 Step 1 comes before the agent exists on purpose. If your turn dies between the two, the task is merely reserved and a later tick frees it; the other order could leave two workers on one task. Every action that starts an agent or a thread works this way: reserve, start, record. Step 4 is what tells the crew a worker exists: until it is done, the task counts as reserved and is released after a few minutes. If step 4 fails, run it again.
 
@@ -66,23 +68,23 @@ Step 1 comes before the agent exists on purpose. If your turn dies between the t
 ### `review` (a pull request has no verdict on its head commit, or was handed in again since that commit was sent back)
 
 1. `crew review-start <pr>` reserves the review. If it refuses, another turn has this review: skip it, do not retry. If it failed and its retry is refused, see "When a reserving call fails" under `start`.
-2. `crew brief reviewer <pr>`
-3. `delegate_task({ task: <that text>, title: "review #<pr>", role: "review", isolation: "worktree", mode: "async", target })`
+2. `crew brief reviewer <pr> --start`
+3. `delegate_task({ task: <what it printed, word for word>, title: "review #<pr>", role: "review", isolation: "worktree", mode: "async", target })`
 4. `crew review-start <pr> --ref <taskId> --thread <childThreadId>`
 
 If step 3 fails, run `crew review-clear <pr>`.
 
 A reviewer is always a new agent. Never send a review to the worker that wrote the change, and never review it yourself.
 
-For a job, the same four steps with `--job <issue>` in place of `<pr>`: `crew review-start --job <issue>`, `crew brief reviewer --job <issue>`, title `"review job #<issue>"`, then `crew review-start --job <issue> --ref <taskId> --thread <childThreadId>`; if the start fails, `crew review-clear --job <issue>`. Its reviewer reads the world and changes nothing.
+For a job, the same four steps with `--job <issue>` in place of `<pr>`: `crew review-start --job <issue>`, `crew brief reviewer --job <issue> --start`, title `"review job #<issue>"`, then `crew review-start --job <issue> --ref <taskId> --thread <childThreadId>`; if the start fails, `crew review-clear --job <issue>`. Its reviewer reads the world and changes nothing.
 
 ### `rework` (a pull request needs more work: `reason` is `review`, `conflict`, `checks`, `restack` or `stack-merged`)
 
-1. `crew brief rework <pr> --reason <reason>`
-2. If the action has a `thread` and not `fresh: true`: `t3_thread_send({ threadId: <thread>, message: <that text>, mode: "auto" })`. The worker that wrote the change still has it in context, so it fixes it fastest. If there is no thread, `fresh` is true, or the send fails: `delegate_task` as under `start`, with the rework text.
+1. `crew brief rework <pr> --reason <reason> --start`
+2. If the action has a `thread` and not `fresh: true`: `t3_thread_send({ threadId: <thread>, message: <what it printed, word for word>, mode: "auto" })`. The worker that wrote the change still has it in context, so it fixes it fastest. If there is no thread, `fresh` is true, or the send fails: `delegate_task` as under `start`, with the message from step 1.
 3. `crew claim <issue> --rework --reason <reason> --ref <taskId> --thread <threadId>`
 
-For a job, step 1 is `crew brief rework --job <issue>`; the rest is the same.
+For a job, step 1 is `crew brief rework --job <issue> --start`; the rest is the same.
 
 ### `merge` (a reviewer passed the head commit and it merges cleanly)
 
@@ -99,8 +101,8 @@ A merge may be planned while the `crew/review` status still says pending: the re
 You never run these steps yourself: a deploy or a build can take longer than a tick, and its result must be recorded. An agent of their own runs them.
 
 1. `crew after-merge start --sha <sha>` reserves the steps. If it refuses, another turn runs them: skip this action, do not retry.
-2. `crew brief after-merge --sha <sha>`
-3. `delegate_task({ task: <that text>, title: "after merge <first 7 characters of sha>", role: "general", isolation: "worktree", mode: "async", target })`, with `target` from `models.worker` as for a worker.
+2. `crew brief after-merge --sha <sha> --start`
+3. `delegate_task({ task: <what it printed, word for word>, title: "after merge <first 7 characters of sha>", role: "general", isolation: "worktree", mode: "async", target })`, with `target` from `models.worker` as for a worker.
 4. `crew after-merge start --sha <sha> --ref <taskId> --thread <childThreadId>`
 
 If step 3 fails, run `crew after-merge done --sha <sha> --result blocked --note "could not start an agent: <error>"` and `crew flag playbook --note "<the same, in a sentence>"`.
@@ -140,8 +142,8 @@ A stuck agent is replaced, not nursed. Do not send it encouragement or wait anot
 These are questions nobody has put to the owner yet (a worker's, your own, or one a manager handed back); a manager that asks one in its own chat files it as already shown, so it never comes here.
 
 1. `crew asked <question numbers...>` reserves the questions. If it refuses, another turn is asking them: skip this action, do not retry.
-2. `crew brief inbox`
-3. `t3_thread_launch({ title: "Questions for you · <repo name>", message: <that text> })`. This opens a separate thread where a manager sorts the questions, decides the ones that are its own to decide, puts the rest to the owner, and records the answers. That manager also notifies the owner; you do not.
+2. `crew brief inbox --start`
+3. `t3_thread_launch({ title: "Questions for you · <repo name>", message: <what it printed, word for word> })`. This opens a separate thread where a manager sorts the questions, decides the ones that are its own to decide, puts the rest to the owner, and records the answers. That manager also notifies the owner; you do not.
 4. `t3_thread_group({ action: "ungroup", threadId: <new thread id> })`. T3 Code puts a thread an agent launches into a group, where the owner can overlook it; this one must stand on its own in the sidebar. If the call fails, go on: the question is asked either way.
 5. `crew asked <question numbers...> --thread <new thread id>`
 
@@ -152,8 +154,8 @@ If step 3 fails, run `crew asked --clear <question numbers...>`, so the next tic
 Only a manager turns a draft into a ready task or unblocks a blocked one, and the owner may not open a chat for days. So when a worker slot would stay empty this tick and drafts or blocked tasks wait, `crew next` plans one manager round: an agent with the manager's role that moves what it can and asks the owner the rest. It counts as one agent until it reports done or its time limit passes. You start it as you start the questions thread:
 
 1. `crew round start` reserves the round. If it refuses, another turn or another machine has one: skip this action, do not retry. If it failed and its retry is refused, see "When a reserving call fails" under `start`.
-2. `crew brief round` and keep the text it prints.
-3. `t3_thread_launch({ title: "Manager round · <repo name>", message: <that text>, modelSelection })`. A round's thread is its own, not a task under you: the owner may answer its questions there. For `modelSelection` take `models.manager`, else `models.worker`: when it is `{ provider, model, effort }`, pass `{ instanceId: provider, model: model, options: { effort: effort } }`; when both are null, leave it out.
+2. `crew brief round --start`
+3. `t3_thread_launch({ title: "Manager round · <repo name>", message: <what it printed, word for word>, modelSelection })`. A round's thread is its own, not a task under you: the owner may answer its questions there. For `modelSelection` take `models.manager`, else `models.worker`: when it is `{ provider, model, effort }`, pass `{ instanceId: provider, model: model, options: { effort: effort } }`; when both are null, leave it out.
 4. `t3_thread_group({ action: "ungroup", threadId: <new thread id> })`, so it stands on its own in the sidebar. If the call fails, go on.
 5. `crew round start --thread <new thread id>`. If it fails, run it again: until it is done, the round counts as reserved and frees itself after `startTimeoutMinutes`.
 

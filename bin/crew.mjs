@@ -14,7 +14,7 @@ import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { giveVerdict, mergeIfApproved } from '../lib/verdict.mjs';
-import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, workerBrief } from '../lib/briefs.mjs';
+import { CREW, HOMEPAGE, KIT, TICK_PROMPT, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, reviewerBrief, reworkBrief, startMessage, starts, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, forgetSnapshot, listStates, machineDefaults, machineLoad, machinePlaybookPath, machineProject, setMachineProject, privateTermsPath, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { boardView, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
@@ -23,7 +23,7 @@ import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { DIRTY, branchWorkQuery, decide, leftoversFolder, parseWorktrees, readBranchWork, removeTree, samePath, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, waitUntil } from '../lib/setup.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -503,13 +503,16 @@ const commands = {
     print(out.join('\n').trimEnd());
   },
 
-  /** The first message for a worker, reviewer, rework or inbox thread. */
+  /**
+   * What an agent or thread is to do: its brief. With --start, the short message the engine starts it with, which
+   * names the command that prints that brief. Both are made from the same reads, so both fail for the same reasons.
+   */
   async brief({ pos, flags }) {
     const { ctx, cfg } = load(flags);
     const role = pos[0];
     // A brief about one task or one pull request reads only those, the playbook and the counters; the inbox and the
     // after-merge steps read the board.
-    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|checks|restack|stack-merged] | rework --job <issue> | inbox | after-merge [--sha S] | round';
+    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|checks|restack|stack-merged] | rework --job <issue> | inbox | after-merge [--sha S] | round; with --start, the short message that starts the agent instead of its brief';
     if (!['worker', 'reviewer', 'rework', 'inbox', 'after-merge', 'round'].includes(role)) throw new CrewError(usage);
     const jobN = jobFlag(flags);
     const onJob = jobN != null && (role === 'reviewer' || role === 'rework');
@@ -521,28 +524,39 @@ const commands = {
         : n != null
           ? fetchAround(ctx, cfg, { pr: n })
           : loadSnapshot(ctx, cfg));
+    // The flags the brief was asked with go into the command its start message names.
+    const given = {
+      also: typeof flags.also === 'string' ? numberList(flags.also)?.join(',') : null,
+      reason: typeof flags.reason === 'string' ? flags.reason : null,
+      sha: typeof flags.sha === 'string' ? flags.sha : null,
+      job: jobN,
+      repo: typeof flags.repo === 'string' ? flags.repo : null,
+    };
+    const give = (start, text, more = {}) => print(flags.start ? startMessage(start, briefCommand(n == null ? role : `${role} ${n}`, { ...given, ...more })) : text);
     if (role === 'after-merge') {
       const steps = afterMergeSteps(snap.playbook);
       if (!steps) throw new CrewError('The playbook has no "After a merge" section with steps in it, so there is nothing to run.');
       const sha = afterMergeCommit(ctx, cfg, flags);
-      return print(afterMergeBrief(ctx, cfg, snap, sha, steps, sinceLastRun(afterMergeHistory(ctx, cfg.baseBranch), sha)));
+      // The commit is always named, also when it was left to the head: a merge before the agent runs the command would
+      // otherwise give it another commit than the one its start message names.
+      return give(starts.afterMerge(ctx, cfg, sha), afterMergeBrief(ctx, cfg, snap, sha, steps, sinceLastRun(afterMergeHistory(ctx, cfg.baseBranch), sha)), { sha });
     }
-    if (role === 'round') return print(roundBrief(ctx, snap));
+    if (role === 'round') return give(starts.round(ctx), roundBrief(ctx, snap));
     if (role === 'inbox') {
       // A question that waits for work is not the owner's yet; the tick after that work closes asks it.
       const open = snap.issues.filter((i) => i.labels.includes('needs-owner') && !waitsForWork(i, snap));
       if (!open.length) throw new CrewError('No questions are waiting on the owner.');
-      return print(inboxBrief(ctx, open));
+      return give(starts.inbox(ctx, open), inboxBrief(ctx, open));
     }
     // A job is reviewed and reworked on its issue: there is no pull request to name.
     if (onJob) {
       const task = snap.issues.find((i) => i.number === jobN && i.job);
       if (!task) throw new CrewError(`#${jobN} is not an open job.`);
-      if (role === 'rework') return print(jobReworkBrief(ctx, cfg, snap, task));
+      if (role === 'rework') return give(starts.jobRework(ctx, task), jobReworkBrief(ctx, cfg, snap, task));
       const j = snap.jobs?.[jobN] ?? readJob(issueComments(ctx, jobN));
       const report = j.reports.at(-1);
       if (!report) throw new CrewError(`Job #${jobN} has no report to review yet.`);
-      return print(jobReviewerBrief(ctx, cfg, snap, task, report, j.verdicts.length + 1));
+      return give(starts.jobReviewer(ctx, task), jobReviewerBrief(ctx, cfg, snap, task, report, j.verdicts.length + 1));
     }
     // The numbers handed out to the task are in its claim comment. The engine asks for a worker's brief right after
     // `crew claim`, while GitHub's listings by label may not show the task under any label yet, so the snapshot can
@@ -553,7 +567,7 @@ const commands = {
       if (!task) throw new CrewError(`#${n} is not an open task.`);
       if (task.job) {
         if (flags.also !== undefined) throw new CrewError(`#${n} is a job: it is done on its own, never together with other tasks.`);
-        return print(jobBrief(ctx, cfg, withOwnRuns(task), task));
+        return give(starts.job(ctx, task), jobBrief(ctx, cfg, withOwnRuns(task), task));
       }
       // The tasks it goes with: as given, else as it was claimed (`crew claim <issue> --also ...`).
       const own = withOwnRuns(task);
@@ -567,7 +581,7 @@ const commands = {
         if (!t) throw new CrewError(`#${m} is not an open task.`);
         return t;
       });
-      return print(workerBrief(ctx, cfg, own, task, others));
+      return give(starts.worker(ctx, task, others), workerBrief(ctx, cfg, own, task, others));
     }
     const { pr, task, others } = findPr(snap, n);
     // Its run markers say whether it was started on the branch of another pull request (lib/plan.mjs, "stacking").
@@ -575,9 +589,9 @@ const commands = {
     if (role === 'reviewer') {
       const stack = stackOf(own.runs[task.number]);
       const stackState = stack ? prStateOf(ctx, stack.pr) : null;
-      return print(reviewerBrief(ctx, cfg, own, pr, task, others, { stackState }));
+      return give(starts.reviewer(ctx, pr), reviewerBrief(ctx, cfg, own, pr, task, others, { stackState }));
     }
-    if (role === 'rework') return print(reworkBrief(ctx, cfg, own, pr, task, typeof flags.reason === 'string' ? flags.reason : 'review', others));
+    if (role === 'rework') return give(starts.rework(ctx, pr), reworkBrief(ctx, cfg, own, pr, task, given.reason ?? 'review', others));
     throw new CrewError(usage);
   },
 
@@ -1795,6 +1809,8 @@ Manager
 Engine
   brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S] | round
   brief reviewer --job <issue> | rework --job <issue>
+  brief ... --start                           any of these: the short message to start the agent with; it names the command
+                                              that prints the brief
   claim <issue> [--also 13,14] [--stack-on <pr>] [--ref R --thread T] [--rework --reason R]
   release <issue> --reason "..." [--block] [--no-worker] [--also 13,14]
   review-start <pr> [--ref R --thread T]      reserve a review (refused if held); record its reviewer  review-clear <pr>
@@ -1822,7 +1838,8 @@ Manager round
 
 After-merge agent
   after-merge done --sha S --result ok|broken|blocked [--note "..."]
-                                         broken: what was merged is at fault; blocked: the steps could not run
+                                         ok with a note: only a housekeeping step failed; broken: what was merged is
+                                         at fault; blocked: the steps could not run
 
 Housekeeping
   cleanup [--dry-run] [--min-age-minutes N]   remove the worktrees of finished work under .t3/worktrees/ (changes left in one are saved first)

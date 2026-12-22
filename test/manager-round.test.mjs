@@ -363,5 +363,5 @@ test('the engine\'s role describes the round action step by step, and what to do
   const { KIT } = await import('../lib/briefs.mjs');
   const role = readFileSync(`${KIT}/roles/engine.md`, 'utf8');
   const part = role.slice(role.indexOf('### `round`'), role.indexOf('## First run'));
-  for (const needle of [/1\. `crew round start`/, /2\. `crew brief round`/, /3\. `t3_thread_launch/, /4\. `t3_thread_group\(\{ action: "ungroup"/, /5\. `crew round start --thread/, /models\.manager/, /If step 2 or 3 fails/]) assert.match(part, needle);
+  for (const needle of [/1\. `crew round start`/, /2\. `crew brief round --start`/, /3\. `t3_thread_launch/, /4\. `t3_thread_group\(\{ action: "ungroup"/, /5\. `crew round start --thread/, /models\.manager/, /If step 2 or 3 fails/]) assert.match(part, needle);
 });
