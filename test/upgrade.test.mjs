@@ -150,6 +150,7 @@ if (cmd === 'next') ok({ actions: get('approved') ? [{ do: 'merge', pr: 4 }] : g
 if (cmd === 'release') ok({ released: Number(a) });
 if (cmd === 'wait') ok({ waiting: Number(a), state: 'blocked' });
 if (cmd === 'role') ok('crew next');
+if (cmd === 'watch') ok({ standsStill: false });
 if (cmd === 'brief') ok(args.includes('--start') ? 'node "' + me + '" brief ' + a : '#1 #2 #3 #4 RESULT: pr= RESULT: approved RESULT: report=done RESULT: ok crew round done');
 ok({});
 `;

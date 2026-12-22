@@ -198,7 +198,7 @@ When the engine's machine is off, or its schedule has died, nothing on that mach
 2. Land it as `.github/workflows/crew-watch.yml` on the default branch, through a task like any other change. With an App of crew's own, that needs the App's *Workflows* permission.
 3. Start it once by hand (`gh workflow run crew-watch.yml`) and read its log: it says whether the crew stands still and why, and lists the requests it made.
 
-If the repository belongs to an organisation, there is no one person to notify: write who must hear it in the workflow, `watch --tell <login>` (several with commas). A run that fails is mailed by GitHub to whoever last changed the schedule. The workflow keeps running the commit of crew it names: after an upgrade that changes `crew watch`, print it again. A task that depends on an issue in another private repository is not seen as able to start, since the workflow's token cannot read that repository.
+If the repository belongs to an organisation, there is no one person to notify: write who must hear it in the workflow, `watch --tell <login>` (several with commas). GitHub notifies nobody who has set the repository to *Ignore* under *Watch*, whoever names them, so check that the owner has not (`gh api repos/<owner>/<repository>/subscription` with their login: `ignored` must not be true; "Not Found" is fine). A run that fails is mailed by GitHub to whoever last changed the schedule. The workflow keeps running the commit of crew it names: after an upgrade that changes `crew watch`, print it again. A task that depends on an issue in another private repository is not seen as able to start, since the workflow's token cannot read that repository.
 
 To stop it, delete the file, or run `gh workflow disable crew-watch.yml`.
 
