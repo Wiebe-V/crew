@@ -158,7 +158,9 @@ test('whoever reads which version is in use while it changes reads one or the ot
   while (children.some((c) => !c.out.includes('ready') && !c.err)) await new Promise((r) => setTimeout(r, 10));
   let moves = 0;
   for (const end = Date.now() + 1200; Date.now() < end; moves += 2) {
+    // A pause after each: readers woken by the same clock would otherwise only ever see the one before it.
     moveTo(checkout, 'v9.0.1');
+    await new Promise((r) => setTimeout(r, 1));
     moveBack();
     await new Promise((r) => setTimeout(r, 1));
   }
@@ -170,6 +172,31 @@ test('whoever reads which version is in use while it changes reads one or the ot
   assert.ok(moves >= 10, `only ${moves} moves`);
   assert.equal(readPointer().current, 'v9.0.0');
   assert.deepEqual(readdirSync(process.env.CREW_HOME).filter((f) => f.endsWith('.tmp')), []);
+});
+
+test('a project\'s record is never read half written, as a trial runs several commands of one project at once', async () => {
+  const state = JSON.stringify(pathToFileURL(join(KIT, 'lib', 'state.mjs')).href);
+  const reader = `
+    import { readState } from ${state};
+    const rest = new Int32Array(new SharedArrayBuffer(4)); let n = 0;
+    for (const end = Date.now() + 1500; Date.now() < end; n += 1) { readState('acme/tools'); Atomics.wait(rest, 0, 0, 1); }
+    process.stdout.write(String(n));`;
+  const { writeState } = await import('../lib/state.mjs');
+  // Large, so that writing it takes long enough to be caught halfway.
+  const filler = 'x'.repeat(3_000_000);
+  writeState('acme/tools', { filler });
+  let running = 2;
+  const children = [1, 2].map(() => {
+    const p = spawn(process.execPath, ['--input-type=module', '-e', reader], { env: process.env, windowsHide: true });
+    let err = '';
+    p.stderr.on('data', (d) => (err += d));
+    return new Promise((resolve) => p.on('close', (code) => resolve({ code, err, left: (running -= 1) })));
+  });
+  for (let i = 0; running; i += 1) {
+    writeState('acme/tools', { i });
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  for (const { code, err } of await Promise.all(children)) assert.equal(code, 0, err);
 });
 
 test('a worktree cannot become the checkout this machine depends on', () => {
