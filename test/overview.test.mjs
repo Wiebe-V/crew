@@ -211,9 +211,9 @@ test('the board shows a job review reserved with no reviewer apart from one bein
 // ---- `crew board`: the whole board, rendered ------------------------------------------------------------------------
 
 /** `crew board` for a made-up board, as the command renders it once it has read GitHub. */
-function renderBoard({ issues = [], prs = [] }) {
+function renderBoard({ issues = [], prs = [], afterMerge = null }) {
   const deps = Object.fromEntries(issues.map((i) => [i.number, { state: 'OPEN' }]));
-  const snap = { repo: 'someone/app', now: NOW, issues, prs, deps, runs: {}, releases: {}, jobs: {}, playbook: null, afterMerge: null, machine: { limits: null, paused: null, starts: [], maxAgents: null, others: [] } };
+  const snap = { repo: 'someone/app', now: NOW, issues, prs, deps, runs: {}, releases: {}, jobs: {}, playbook: null, afterMerge, machine: { limits: null, paused: null, starts: [], maxAgents: null, others: [] } };
   const c = { ...cfg(), source: { from: 'branch', branch: 'main', sha: 'abc1234', at: NOW } };
   return boardView({ ctx: { slug: 'someone/app', public: false }, cfg: c, snap, p: plan(snap, c), done: [], answered: [], flagged: [], engine: { thread: null }, isProtected: true });
 }
@@ -226,4 +226,18 @@ test('the board shows a task labelled in review with no open pull request, says 
   ]);
   assert.match(text, /^In review \(2\)\n {2}#7 task 7 · in review, but no open pull request · the engine releases it to ready\n {2}#8 task 8 · PR #20 waiting for a reviewer$/m);
   assert.doesNotMatch(text, /PR #\?/);
+});
+
+test('the board shows the note on after-merge steps that succeeded, and nothing for steps without one', () => {
+  const sha = 'c'.repeat(40);
+  const shown = (line) => renderBoard({ afterMerge: { sha, state: 'success', at: ago(5), line } });
+  const { board, text } = shown({ state: 'ok', sha, note: 'old images not removed: the disk was busy' });
+  assert.deepEqual(board.afterMergeNote, { sha, note: 'old images not removed: the disk was busy' });
+  assert.match(text, /^After-merge steps for ccccccc succeeded, with a note: old images not removed: the disk was busy$/m);
+  for (const line of [{ state: 'ok', sha, note: null }, null]) {
+    const none = shown(line);
+    assert.equal(none.board.afterMergeNote, null);
+    assert.doesNotMatch(none.text, /with a note/);
+  }
+  assert.equal(renderBoard({}).board.afterMergeNote, null);
 });
