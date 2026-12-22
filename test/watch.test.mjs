@@ -160,6 +160,14 @@ test('there is a sign while something is ready or runs, and none when there is n
   assert.equal(sign({ issues: [task(1, 'draft'), task(2, 'ready', { deps: [3] }), question(3)] }), null);
 });
 
+test('the sign says the engine comes back for a question crew will decide by itself', () => {
+  // An area held by a blocked task's pull request: something is under way, and nothing else keeps the heartbeat on.
+  const asked = { ...question(3), title: 'Which word?', body: '## Recommended\n\nOption 1.\n\n## Can it be undone\n\nYes. Change the word back.\n' };
+  const board = { ...snap({ issues: [asked, task(1, 'blocked')], prs: [pr(10, 1, { isDraft: true })] }), asks: { 3: [{ at: ago(60), here: true }] } };
+  assert.equal(plan(board, cfg()).sign.back, false);
+  assert.equal(plan(board, cfg({ decideAfterHours: 24 })).sign.back, true);
+});
+
 test('the sign is read back as it was left, from the oldest issue on', () => {
   const sign = { at: ago(5), back: true, held: ['daily-cap', 'limit'], until: ago(-60) };
   const rows = [{ number: 9, updatedAt: NOW, body: 'emptied by hand' }, { number: 7, updatedAt: NOW, body: signBody(sign) }];
