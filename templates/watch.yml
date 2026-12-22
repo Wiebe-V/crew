@@ -1,0 +1,47 @@
+# Tells the owner when this repository's crew stands still: tasks could start, and for an hour nothing moved.
+# It runs on GitHub, so it also works while the machine the crew runs on is off. Printed by `crew template watch`.
+# On a private repository every run costs a minute of Actions; crew's setup role says what that comes to.
+name: Crew watch
+
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: For how many minutes nothing may move
+        default: '60'
+
+# Reading the board, and an issue to tell the owner with.
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  statuses: read
+  issues: write
+
+# Two runs side by side could each tell the owner.
+concurrency:
+  group: crew-watch
+
+jobs:
+  watch:
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    steps:
+      # Both pinned to a commit: a tag can be moved to other code.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: __CREW_REPO__
+          ref: __CREW_COMMIT__ # __CREW_VERSION__
+          persist-credentials: false
+      - name: Look whether the crew stands still
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CREW_HOME: ${{ runner.temp }}/crew
+          CREW_DEFAULTS: '__DEFAULTS__'
+          MINUTES: ${{ inputs.minutes || '60' }}
+        run: |
+          mkdir -p "$CREW_HOME" && cd "$CREW_HOME"
+          printf '%s' "$CREW_DEFAULTS" > defaults.json
+          node "$GITHUB_WORKSPACE/bin/crew.mjs" watch --tell --minutes "$MINUTES" --repo "$GITHUB_REPOSITORY" --timing

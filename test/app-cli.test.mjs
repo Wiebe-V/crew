@@ -105,7 +105,8 @@ describe('a project with crew\'s own App, end to end', { concurrency: 3 }, () =>
     const m = machine(board({ state: 'PENDING', creator: OWN }, [reviewer(OWN), verdict(LOGIN, 'OWNER')], [waits]));
     const p = okay(await m.run('next'));
     assert.deepEqual(p.actions.map((a) => a.do), ['merge', 'start']);
-    assert.deepEqual(m.writes(), ['app status success']);
+    // The second is the engine's sign of life (test/watch-cli.test.mjs).
+    assert.deepEqual(m.writes(), ['app status success', 'app POST repos/acme/tools/issues']);
     assert.equal(m.signed().length, 1, 'one sign-in per command');
     // Another repository is not the App's: that one question is the login's.
     const asLogin = m.calls().filter((x) => x.as === 'login');
@@ -127,7 +128,8 @@ describe('a project with crew\'s own App, end to end', { concurrency: 3 }, () =>
       const [p, merge] = await Promise.all([m.run('next'), m.run('merge', '40')]);
       assert.deepEqual(okay(p).actions.map((a) => a.do), ['review']);
       assert.equal(okay(merge).merged, false);
-      assert.deepEqual(m.writes(), []);
+      // Only the engine's sign of life.
+      assert.deepEqual(m.writes(), ['app POST repos/acme/tools/issues']);
       // Whether the branch is behind, asked before a review is planned, is the App's to read too.
       assert.deepEqual(m.calls().filter((x) => x.args.join(' ').includes('/compare/')).map((x) => x.as), ['app']);
     }
@@ -154,7 +156,7 @@ describe('a project with crew\'s own App, end to end', { concurrency: 3 }, () =>
     const m = machine(board({ state: 'PENDING', creator: LOGIN }, [reviewer(LOGIN, 'OWNER')]), { app: false });
     okay(await m.run('verdict', '40', '--sha', SHA, '--approve', '--body-file', verdictFile));
     okay(await m.run('next'));
-    assert.deepEqual(m.writes(), ['login comment', 'login status success']);
+    assert.deepEqual(m.writes(), ['login comment', 'login status success', 'login POST repos/acme/tools/issues']);
     assert.ok(m.calls().every((x) => x.as === 'login'));
     assert.deepEqual(m.signed(), []);
   });

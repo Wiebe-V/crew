@@ -40,6 +40,7 @@ import { isRead, numbersOf, runText } from '../lib/run-ends.mjs';
 import { dropSaved, moveToTrash, saveInOwnFolder, startEmptying } from '../lib/trash.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, requiredReviewApp, waitUntil } from '../lib/setup.mjs';
 import { tryVersion } from '../lib/trial.mjs';
+import { lastSign, leaveSign, signsNow, watch } from '../lib/watch.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
 const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait']);
@@ -497,6 +498,19 @@ function setHandedInStatuses(ctx, snap) {
   return notes;
 }
 
+/**
+ * Leaves a sign of life on the board (lib/watch.mjs) and says so: `{ signOfLife }`. One that could not be left is a note,
+ * `{ note }`: what the command was run for goes on without it.
+ */
+function signOn(ctx, signs, sign) {
+  try {
+    return { signOfLife: leaveSign(ctx, signs, { at: now(), ...sign }) };
+  } catch (e) {
+    if (!(e instanceof CrewError) || e instanceof LimitError) throw e;
+    return { note: `The engine's sign of life could not be left on the board: ${reasonOf(e)}` };
+  }
+}
+
 /** What `crew next` prints when GitHub answers. `always`: what it prints either way. */
 async function tick(ctx, always) {
   // The machine's GitHub Project, brought in line first. It is for people: whatever goes wrong there is one note,
@@ -515,7 +529,9 @@ async function tick(ctx, always) {
   const [cfg, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { fresh: true })]);
   // Verdicts reviewers handed in become statuses first, on a project where only crew's own App sets those.
   const statusNotes = setHandedInStatuses(ctx, snap);
-  const p = [boardNote, ...statusNotes].reduce(withNote, plan(snap, cfg));
+  const { sign, couldStart: _forWatch, ...planned } = plan(snap, cfg);
+  const { signOfLife, note: signNote } = sign ? signOn(ctx, snap.signs, sign) : {};
+  const p = [boardNote, ...statusNotes, signNote].reduce(withNote, planned);
   // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
   // Its heartbeat says how soon they may take the count for a dead engine's (`othersRunning` in lib/plan.mjs).
   const onHosts = (p.running.hosts ?? []).filter((h) => h.environmentId && h.agents + h.starting > 0);
@@ -530,6 +546,7 @@ async function tick(ctx, always) {
     ...shown,
     running,
     actions: withHostMessages(p.actions, ctx, snap, snap.machine.hosts),
+    signOfLife,
     models: cfg.models,
     heartbeatMinutes: cfg.heartbeatMinutes,
     // The version of crew that made this plan (`command`): the rest of the tick runs with it.
@@ -538,6 +555,38 @@ async function tick(ctx, always) {
     playbook: { engine: mergeRules(sections(readMachinePlaybook()), book, ['engine']) || null },
     configMissing: cfg.missing ? 'No .crew/config.json on the default branch: run `crew init`.' : undefined,
   };
+}
+
+/**
+ * Takes a pause off the engine's sign of life. The engine leaves the next sign only once there is something to do, and
+ * until then the old one would excuse a crew that stands still.
+ */
+function unpausedSign(ctx) {
+  try {
+    const signs = signsNow(ctx);
+    return lastSign(signs)?.held?.includes('paused') ? signOn(ctx, signs, { back: false, held: [] }) : {};
+  } catch (e) {
+    if (!(e instanceof CrewError)) throw e;
+    return { note: `The pause could not be taken off the engine's sign of life, so \`crew watch\` goes by it until the next tick with work: ${reasonOf(e)}` };
+  }
+}
+
+/**
+ * The workflow that runs `crew watch` on GitHub for this project, from templates/watch.yml: it runs the crew printing it,
+ * by its commit, and knows crew's own App where the project has one, since what that wrote is not believed otherwise.
+ */
+function watchWorkflow(ctx) {
+  const { version } = versionReport(KIT);
+  const from = version ? checkoutFor(KIT) : KIT;
+  const crew = slugOfRemote(git(['remote', 'get-url', 'origin'], { cwd: from }));
+  if (!crew) throw new CrewError('The checkout crew runs from has no GitHub repository as its origin, so a workflow there could not get crew.');
+  // A version's folder is no checkout; its tag says which commit it is.
+  const commit = version ? remoteTags(from).find((t) => t.tag === version)?.sha : git(['rev-parse', 'HEAD'], { cwd: from });
+  if (!commit) throw new CrewError(`Version ${version} of crew has no tag on ${crew}, so a workflow cannot name its commit.`);
+  const slug = projectApp(ctx.slug)?.slug;
+  const defaults = slug ? { machine: { app: { slug, projects: { [ctx.slug]: {} } } } } : {};
+  const fill = { __CREW_REPO__: crew, __CREW_COMMIT__: commit, __CREW_VERSION__: version ?? 'not a version', __DEFAULTS__: JSON.stringify(defaults) };
+  return readFileSync(join(KIT, 'templates', 'watch.yml'), 'utf8').replace(/__[A-Z_]+__/g, (k) => fill[k]).trimEnd();
 }
 
 const commands = {
@@ -606,6 +655,19 @@ const commands = {
     const data = { at: new Date().toISOString(), machine, limits, projects };
     if (flags.json) return print(data);
     print(overviewText({ machine, limits, projects, now: data.at }));
+  },
+
+  /**
+   * Whether the crew stands still (lib/watch.mjs), told from the board alone: a scheduled workflow on GitHub runs it.
+   *   crew watch [--minutes N]        says so, and what it would do; an hour unless --minutes says otherwise
+   *   crew watch --tell [<login,...>] tells the owner once, in an issue, and closes it when something has moved
+   */
+  async watch({ flags }) {
+    const { ctx, cfg } = load(flags);
+    const minutes = flags.minutes === undefined ? undefined : number(flags.minutes, 'a number of minutes after --minutes');
+    const tell = flags.tell === undefined ? null : flags.tell === true ? [] : String(flags.tell).split(',').map((l) => l.trim().replace(/^@/, ''));
+    if (tell?.some((l) => !/^[A-Za-z0-9-]+$/.test(l))) throw new CrewError('--tell takes logins separated by commas, or nothing for the owner of the repository.');
+    print(await watch(ctx, cfg, { minutes, tell }));
   },
 
   /** A task or question with everything needed to act on it: body, what it waits for, answers it depends on. */
@@ -1610,8 +1672,9 @@ const commands = {
 
   resume({ flags }) {
     const { ctx, cfg } = load(flags);
+    const { paused } = readProjectState(ctx.slug);
     writeState(ctx.slug, { paused: null });
-    print(limitsReport(ctx, cfg));
+    print({ ...limitsReport(ctx, cfg), ...(paused ? unpausedSign(ctx) : {}) });
   },
 
   /**
@@ -2116,10 +2179,11 @@ const commands = {
     print(managerRoleText(text, sections(readMachinePlaybook()), project));
   },
 
-  /** Prints a template to write from: `crew template task|question|import`. */
-  template({ pos }) {
+  /** Prints a template to write from, `crew template task|question|import`, or the workflow that watches a project, `watch`. */
+  template({ pos, flags }) {
+    if (pos[0] === 'watch') return print(watchWorkflow(context(flags)));
     const file = ['task.md', 'question.md', 'import.json'].map((n) => join(KIT, 'templates', n)).find((p) => p.endsWith(`${pos[0]}.md`) || p.endsWith(`${pos[0]}.json`));
-    if (!pos[0] || !file) throw new CrewError('Usage: crew template task | question | import');
+    if (!pos[0] || !file) throw new CrewError('Usage: crew template task | question | import | watch');
     print(readFileSync(file, 'utf8').trimEnd());
   },
 
@@ -2265,6 +2329,9 @@ Read the board
                                          left of GitHub's hourly limits
   next [--load <json>]                   what the engine should do now (JSON); --load: the load of the machines it asked for
   show <issue>                           a task or question with its dependencies and answers
+  watch [--minutes N] [--tell [<login,...>]]
+                                         whether tasks could start and nothing has moved for an hour; --tell: tell the owner
+                                         once, in an issue (what the workflow of "template watch" runs)
   playbook [--set-file <file>]           the project's standing rules
   playbook --machine [--set-file <file>] the rules for every project on this machine (never sent to GitHub)
 
@@ -2353,6 +2420,7 @@ Setup
   doctor                                      check the setup, and time one read of the board
   install-skill <skills folder>               once per machine: let any chat know crew exists
   role <name>                                 print a role's instructions      template task | question | import
+  template watch                              the workflow that runs "crew watch" on GitHub, filled in for this project
   where                                       where crew runs from and keeps this machine's settings
 
 Versions of crew
