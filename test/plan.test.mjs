@@ -1002,7 +1002,7 @@ test('a merge is planned even when no agent slot is free', () => {
   assert.deepEqual(kinds(p), ['merge:6']);
 });
 
-test('a rework that needs a new agent takes a slot before reviews; one sent to its own thread takes none', () => {
+test('reworks take a slot before reviews, also one sent to its own thread; one in the place of a silent worker takes over its slot', () => {
   const stale = { role: 'rework', thread: 'T1', sha: 'sha20', reason: 'review', at: ago(500) };
   const issues = [task(1, 'in-progress'), task(2, 'in-review'), task(3, 'in-review')];
   const prs = [

@@ -100,6 +100,19 @@ describe('crew run --dry-run', { concurrency: 3 }, () => {
     for (const line of ['- crew claim 12', '- crew review-start 40', '- crew merge 41', '- crew cleanup']) assert.ok(dry.out.split('\n').includes(line), line);
   });
 
+  test('a plan that wants to know how busy a host is says so, and leaves no trace of having asked', async () => {
+    const m = machine(board, { hosts: [{ ...HOST, maxAgents: 5 }] });
+    assert.equal((await m.run('host')).code, 0);
+    const before = contents(m.home);
+    const r = await m.run('run', '--dry-run', '--once');
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /- read how busy these are: machines .*"host":"attic-box"/);
+    assert.match(r.out, /- crew next --load <what it gave>/);
+    assert.match(r.out, /start #12 Add the field on attic-box/);
+    assert.deepEqual(contents(m.home), before);
+    assert.deepEqual(JSON.parse((await m.run('next')).out).loadWanted, [{ host: 'attic-box', environmentId: 'env-1' }]);
+  });
+
   test('a limit that is used up is a plan to wait, and is not written down', async () => {
     const refusal = { match: 'issues?', stderr: 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' };
     const m = machine({ ...board, refusals: [refusal] });

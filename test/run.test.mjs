@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { KIT } from '../lib/briefs.mjs';
 import { LimitError } from '../lib/limits.mjs';
-import { afterFailedStart, afterLook, enoughMemory } from '../lib/plan.mjs';
-import { carryOut, closingSteps, forBoard, stepLines, stepText, stepsOf, tickText } from '../lib/run.mjs';
+import { afterFailedStart, afterLook } from '../lib/plan.mjs';
+import { carryOut, closingSteps, forBoard, loadSteps, stepLines, stepText, stepsOf, tickText } from '../lib/run.mjs';
 import { CrewError } from '../lib/sh.mjs';
 
 const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
@@ -31,9 +31,9 @@ async function carry(action, { fails = () => null, says = {} } = {}) {
     if (why) throw typeof why === 'string' ? new CrewError(why) : why;
     return value;
   };
-  const usual = { start: { ref: 'agent-1', thread: 'thread-1' }, look: { state: 'working' }, message: { ref: 'run-2' }, stop: {}, openThread: { thread: 'thread-1' }, ungroup: {}, freeMemory: { availableGb: 64 } };
+  const usual = { start: { ref: 'agent-1', thread: 'thread-1' }, look: { state: 'working' }, message: { ref: 'run-2' }, stop: {}, openThread: { thread: 'thread-1' }, ungroup: {}, load: '{"attic-box":null}' };
   const agents = Object.fromEntries(Object.keys(usual).map((name) => [name, (given) => answer(name, given, says[name] ?? usual[name])]));
-  const done = await carryOut(steps(action), {
+  const done = await carryOut(Array.isArray(action) ? action : steps(action), {
     agents,
     crew: (args) => answer('crew', args, args.includes('--start') ? 'Read your brief.' : (says.crew ?? '{}')),
     ask: (reason) => answer('ask', reason),
@@ -61,6 +61,17 @@ test('every action the role names, and every one the planner gives, has steps', 
   assert.throws(() => steps({ do: 'dance' }), /nobody knows how to do: dance/);
 });
 
+// ---- before the actions --------------------------------------------------------------------------------------------------
+
+test('a plan that wants to know how busy machines are: all are read at once, and the plan is made again with that', async () => {
+  const wanted = [{ host: 'attic-box', environmentId: 'env-1' }, { host: 'main machine' }];
+  const { calls } = await carry(loadSteps(wanted));
+  assert.deepEqual(calls, [['load', { machines: wanted }], 'next --load {"attic-box":null}']);
+  assert.deepEqual([loadSteps(undefined), loadSteps([])], [[], []]);
+  const text = tickText({ repo: 'a/b', at: '2026-01-01T12:00:00.000Z', p: { loadWanted: wanted, actions: [], heartbeat: 'run', notes: [] }, models });
+  assert.match(text, /- crew next\n- read how busy these are: .*attic-box.*\n- crew next --load <what it gave>\n  that plan takes the place of the one below/);
+});
+
 // ---- start --------------------------------------------------------------------------------------------------------------
 
 test('start: reserve, brief, start, record', async () => {
@@ -81,24 +92,13 @@ test('start without a model of its own leaves the target out', async () => {
   assert.equal('target' in start.with, false);
 });
 
-test('start on a host: memory first, the message and target of the action, the host on both claims, and no brief', async () => {
-  const { calls } = await carry({ do: 'start', issue: 12, title: 'x', ...away, minFreeGb: 8 });
+test('start on a host: the message and target of the action, the host on both claims, and no brief', async () => {
+  const { calls } = await carry({ do: 'start', issue: 12, title: 'x', ...away });
   assert.deepEqual(calls, [
-    ['freeMemory', { environmentId: 'env-1' }],
     'claim 12 --host attic-box',
     ['start', { title: '#12 x', role: 'implementation', target, message: 'Start there.' }],
     'claim 12 --host attic-box --ref agent-1 --thread thread-1',
   ]);
-});
-
-test('a host with too little free memory gets nothing, and nothing is reserved', async () => {
-  const action = { do: 'start', issue: 12, title: 'x', ...away, minFreeGb: 8 };
-  const { calls, again } = await carry(action, { says: { freeMemory: { availableGb: 7.9 } } });
-  assert.deepEqual([names(calls), again], [['freeMemory'], false]);
-  assert.equal(names((await carry(action, { says: { freeMemory: { availableGb: 8 } } })).calls).length, 4);
-  // One that does not answer at all is left out, and the work can start here.
-  const silent = await carry(action, on('freeMemory', 'no answer'));
-  assert.deepEqual([names(silent.calls), silent.again], [['freeMemory', 'host down attic-box'], true]);
 });
 
 test('start that fails: the task is released, group and all, and nothing is recorded', async () => {
@@ -113,11 +113,11 @@ test('start that fails: the task is released, group and all, and nothing is reco
 
 test('start that fails on a host: no attempt counted, nothing of its error on the board, the host down, and a new plan', async () => {
   const { calls, again } = await carry({ do: 'start', issue: 12, title: 'x', ...away }, on('start', 'attic-box refused'));
-  assert.deepEqual(names(calls).slice(2), ['release 12 --reason could not start an agent --no-worker', 'host down attic-box']);
+  assert.deepEqual(names(calls).slice(2), ['release 12 --reason could not start an agent --no-worker', 'host down attic-box --reason an agent could not be started: attic-box refused']);
   assert.equal(again, true);
   // The host is marked down also when the release fails.
   const both = await carry({ do: 'start', issue: 12, title: 'x', ...away }, { fails: (what, a) => what === 'start' || a[0] === 'release' ? 'no' : null });
-  assert.equal(names(both.calls).at(-1), 'host down attic-box');
+  assert.match(names(both.calls).at(-1), /^host down attic-box /);
 });
 
 test('a reservation that fails or is refused ends the action, and frees nothing', async () => {
@@ -166,7 +166,7 @@ test('review that fails to start is cleared', async () => {
   assert.equal(names((await carry({ do: 'review', pr: 40, issue: 12, title: 'x' }, on('start', 'no'))).calls).at(-1), 'review-clear 40');
   assert.equal(names((await carry({ do: 'review', issue: 20, title: 'x', job: true }, on('start', 'no'))).calls).at(-1), 'review-clear --job 20');
   const host = await carry({ do: 'review', pr: 40, issue: 12, title: 'x', ...away }, on('start', 'no'));
-  assert.deepEqual([names(host.calls).slice(-2), host.again], [['review-clear 40', 'host down attic-box'], true]);
+  assert.deepEqual([names(host.calls).slice(-2), host.again], [['review-clear 40', 'host down attic-box --reason an agent could not be started: no'], true]);
 });
 
 // ---- rework -------------------------------------------------------------------------------------------------------------
@@ -197,11 +197,11 @@ test('rework on a host: a message to its thread there, a new worker without one,
   const there = { ...rework, host: 'attic-box', message: 'Rework there.' };
   const send = { ...there, thread: 'thread-9', environmentId: 'env-1' };
   assert.deepEqual((await carry(send)).calls, [['message', { threadId: 'thread-9', message: 'Rework there.', environmentId: 'env-1' }], 'claim 12 --rework --reason checks --host attic-box --ref run-2 --thread thread-9']);
-  const start = { ...there, thread: null, target, minFreeGb: 8 };
-  assert.deepEqual(names((await carry(start)).calls), ['freeMemory', 'start', 'claim 12 --rework --reason checks --host attic-box --ref agent-1 --thread thread-1']);
-  for (const [action, call] of [[send, 'message'], [start, 'start']]) {
+  const start = { ...there, thread: null, target };
+  assert.deepEqual(names((await carry(start)).calls), ['start', 'claim 12 --rework --reason checks --host attic-box --ref agent-1 --thread thread-1']);
+  for (const [action, call, why] of [[send, 'message', 'a message could not be sent'], [start, 'start', 'an agent could not be started']]) {
     const r = await carry(action, on(call, 'no answer'));
-    assert.deepEqual([names(r.calls).slice(-2), r.again], [[call, 'host down attic-box'], true]);
+    assert.deepEqual([names(r.calls).slice(-2), r.again], [[call, `host down attic-box --reason ${why}: no answer`], true]);
   }
 });
 
@@ -243,16 +243,15 @@ test('round: reserve, brief, open, ungroup, record; a failed start is noted and 
 
 test('round on a host: opened there, told to wake us, and nothing of an error there on the board', async () => {
   const launch = { environmentId: 'env-1', projectId: 'proj-1' };
-  const action = { do: 'round', host: 'attic-box', launch, message: 'Round there.', minFreeGb: 8 };
+  const action = { do: 'round', host: 'attic-box', launch, message: 'Round there.' };
   assert.deepEqual((await carry(action)).calls, [
-    ['freeMemory', { environmentId: 'env-1' }],
     'round start --host attic-box',
     ['openThread', { title: 'Manager round · tools', ...launch, notifyOnCompletion: true, message: 'Round there.' }],
     ['ungroup', { threadId: 'thread-1', environmentId: 'env-1' }],
     'round start --host attic-box --thread thread-1',
   ]);
   const failed = await carry(action, on('openThread', 'attic-box is off'));
-  assert.deepEqual([names(failed.calls).slice(-2), failed.again], [['flag playbook --note Could not start a manager round: could not start an agent', 'host down attic-box'], true]);
+  assert.deepEqual([names(failed.calls).slice(-2), failed.again], [['flag playbook --note Could not start a manager round: could not start an agent', 'host down attic-box --reason an agent could not be started: attic-box is off'], true]);
 });
 
 // ---- actions that start nothing -----------------------------------------------------------------------------------------
@@ -341,19 +340,11 @@ test('check on one that waits for a person: it is stopped, replaced and noted; n
 
 test('check that gets no answer: on a host the agent counts as gone and the host is down; here it is left', async () => {
   const away = await carry({ ...worker, host: 'attic-box', environmentId: 'env-1' }, on('look', 'no answer'));
-  assert.deepEqual([names(away.calls), away.again], [['look', 'release 12 --also 13 --reason the worker stopped without a pull request', 'host down attic-box'], false]);
+  assert.deepEqual([names(away.calls), away.again], [['look', 'release 12 --also 13 --reason the worker stopped without a pull request', 'host down attic-box --reason an agent there could not be looked at: no answer'], false]);
   assert.deepEqual(names((await carry(worker, on('look', 'no answer'))).calls), ['look']);
 });
 
 // ---- the rules (lib/plan.mjs) -------------------------------------------------------------------------------------------
-
-test('rule: enough memory', () => {
-  assert.equal(enoughMemory({ minFreeGb: 8 }, 7.9), false);
-  assert.equal(enoughMemory({ minFreeGb: 8 }, 8), true);
-  assert.equal(enoughMemory({}, 0), true);
-  // It answered, and does not say how much it has.
-  assert.equal(enoughMemory({ minFreeGb: 8 }, undefined), true);
-});
 
 test('rule: a failed start', () => {
   assert.deepEqual(afterFailedStart({}), { then: 'undo', hostDown: false });
