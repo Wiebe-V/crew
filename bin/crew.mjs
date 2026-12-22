@@ -1620,7 +1620,8 @@ const commands = {
 
   /**
    * Manager rounds (lib/plan.mjs): an agent with the manager's role, started when workers stand idle while drafts or
-   * blocked tasks wait, when little is left that can start side by side, or when the crew could not get a task done. Recorded as markers on an issue of their own, so a second engine or machine starts no second.
+   * blocked tasks wait, when little is left that can start side by side, or when the crew could not get a task done.
+   * Recorded as markers on an issue of their own, so a second engine or machine starts no second.
    *   start                         reserve a round (refused while one runs or is reserved)
    *   start --thread <id>           record the round's thread, completing the reservation made a moment ago
    *   done --note "<one line>"      the round reports what it did; it stops counting as an agent
