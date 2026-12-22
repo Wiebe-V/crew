@@ -18,6 +18,7 @@ const { ownReview, plan, statusesToSet, verdictWithoutStatus } = await import('.
 const { requiredStatuses, reviewAppIn } = await import('../lib/setup.mjs');
 const { CrewError, setIdentity, sh, shAsync } = await import('../lib/sh.mjs');
 const { normalisePr } = await import('../lib/snapshot.mjs');
+const { trialDefaults } = await import('../lib/trial.mjs');
 const { mergeIfApproved, giveVerdict } = await import('../lib/verdict.mjs');
 const { authorFields, authorsById, markComments, peopleOf, unknownAuthors, withAuthors } = await import('../lib/writers.mjs');
 
@@ -44,6 +45,13 @@ test('wrong settings are refused by name, and a key pasted into them is never re
     assert.throws(() => readApp({ ...settings, ...over }, 'defaults.json', home), (e) => e instanceof CrewError && why.test(e.message));
   }
   assert.throws(() => readApp({ ...settings, keyFile: privateKey }, 'defaults.json', home), (e) => /holds the private key itself/.test(e.message) && !e.message.includes(privateKey.split('\n')[1]));
+});
+
+test('a version being tried reads the App\'s settings from another folder, with the key still where it lies', () => {
+  const copied = trialDefaults({ machine: { maxAgents: 3, app: settings } }, readApp(settings, 'defaults.json', home));
+  assert.equal(copied.machine.maxAgents, undefined);
+  assert.deepEqual(readApp(copied.machine.app, 'defaults.json', join(home, 'elsewhere')), readApp(settings, 'defaults.json', home));
+  assert.deepEqual(trialDefaults({ machine: { maxAgents: 3 } }, null), { machine: {} });
 });
 
 // ---- signing in ----------------------------------------------------------------------------------------------------

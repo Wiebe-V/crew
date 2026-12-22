@@ -11,7 +11,10 @@
   "checks": [
     "npm test"
   ],
-  "requiredChecks": [],
+  "requiredChecks": [
+    "test (windows)",
+    "test (linux)"
+  ],
   "titlePattern": null,
   "models": {
     "engine": null,
