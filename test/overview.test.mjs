@@ -228,6 +228,18 @@ test('the board shows a task labelled in review with no open pull request, says 
   assert.doesNotMatch(text, /PR #\?/);
 });
 
+test('the board shows the review a task asks for, on every task whose body it reads', () => {
+  const asks = (number, state, review) => ({ ...task(number, state), review });
+  const { board, text } = renderBoard({ issues: [asks(1, 'ready', 'run'), asks(2, 'blocked', 'read'), asks(3, 'in-review', 'run'), asks(4, 'in-progress', 'run'), task(5, 'ready')], prs: [pr(20, 3)] });
+  assert.match(text, /^ {2}#1 task 1 · starts on the next tick · asks for a review that runs the checks$/m);
+  assert.match(text, /^ {2}#2 task 2 · asks for a review by reading$/m);
+  assert.match(text, /^ {2}#3 task 3 · PR #20 waiting for a reviewer · asks for a review that runs the checks$/m);
+  assert.match(text, /^ {2}#4 task 4.* · asks for a review that runs the checks$/m);
+  assert.match(text, /^ {2}#5 task 5 · starts on the next tick$/m);
+  assert.equal(board.ready.find((t) => t.number === 1).asksReview, 'run');
+  assert.equal('asksReview' in board.ready.find((t) => t.number === 5), false);
+});
+
 test('the board shows the note on after-merge steps that succeeded, and nothing for steps without one', () => {
   const sha = 'c'.repeat(40);
   const shown = (line) => renderBoard({ afterMerge: { sha, state: 'success', at: ago(5), line } });
