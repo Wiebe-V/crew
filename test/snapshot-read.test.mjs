@@ -17,7 +17,7 @@ const { fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, SNAPSHOT_REUS
 const { limiter, MAX_AT_ONCE, setAfterWrite, sh } = await import('../lib/sh.mjs');
 const { forgetSnapshot } = await import('../lib/state.mjs');
 const { plan } = await import('../lib/plan.mjs');
-const { DEFAULT_CONFIG, fixMainKey, marker } = await import('../lib/model.mjs');
+const { DEFAULT_CONFIG, ESCALATED_HEADING, fixMainKey, marker } = await import('../lib/model.mjs');
 const { withKey } = await import('../lib/import.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 
@@ -210,6 +210,15 @@ test('comments are read only where a rule reads them, and every body comes with 
   assert.ok(p.actions.some((a) => a.do === 'escalate' && a.issue === 12));
   assert.ok(p.actions.some((a) => a.do === 'stop' && a.issue === 13));
   assert.ok(p.actions.some((a) => a.do === 'review' && a.pr === 40));
+});
+
+test('a blocked task the crew gave up is known by its comments, and makes a round due', async () => {
+  forget();
+  const b = board();
+  b.issues.find((i) => i.number === 24).comments = [said(`${ESCALATED_HEADING} It was sent back 3 times.\n\nA manager looks at it next. ${marker('release', { at: at(3), blocked: true, escalated: true })}`, 3)];
+  const snap = await fetchSnapshot(ctx, cfg, io(fakeGitHub(b)));
+  assert.deepEqual(snap.escalations, { 24: { at: at(3), reason: 'It was sent back 3 times.', stands: true } });
+  assert.deepEqual(planOf(snap).actions.filter((a) => a.do === 'round').map((a) => a.escalated), [[24]]);
 });
 
 test('a draft that fixes the broken branch, and one that is a chore, are known by their text', async () => {

@@ -39,6 +39,7 @@ function fakeVersion(broken = {}) {
     if (cmd === 'review-start') return ok({ sha: 'a'.repeat(40) });
     if (cmd === 'release') return ok({ released: Number(a) });
     if (cmd === 'wait') return ok({ waiting: Number(a), state: 'blocked' });
+    if (cmd === 'escalate') return ok({ escalated: Number(a), state: 'blocked' });
     if (cmd === 'next') return ok({ actions: on.approved ? [{ do: 'merge', pr: on.pr }] : on.pr ? [{ do: 'review', pr: on.pr }] : [{ do: 'start', issue: on.task }] });
     if (cmd === 'role') return ok('run crew next');
     if (cmd === 'run') return ok('- crew cleanup');
@@ -152,6 +153,7 @@ if (cmd === 'next') ok({ actions: get('approved') ? [{ do: 'merge', pr: 4 }] : g
 if (cmd === 'release') ok({ released: Number(a) });
 if (cmd === 'decide') ok({ left: Number(a) });
 if (cmd === 'wait') ok({ waiting: Number(a), state: 'blocked' });
+if (cmd === 'escalate') ok({ escalated: Number(a), state: 'blocked' });
 if (cmd === 'role') ok('crew next');
 if (cmd === 'run') ok('- crew cleanup');
 if (cmd === 'watch') ok({ standsStill: false });
