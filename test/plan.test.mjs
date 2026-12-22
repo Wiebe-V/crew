@@ -973,13 +973,13 @@ test('with every agent slot taken, nothing new starts and a note says why', () =
   const p = plan(snap(busy()), cfg({ ...roomy, maxAgents: 3 }));
   assert.deepEqual(p.actions, []);
   assert.equal(p.running.agents, 3);
-  assert.match(p.notes.join(' '), /limit of 3 agents at once \(3 running\): review of #13, after-merge steps for aaaaaaa, task #4/);
+  assert.match(p.notes.join(' '), /limit of 3 agents at once \(3 running\): after-merge steps for aaaaaaa, review of #13, task #4/);
 });
 
-test('one free slot goes to the review', () => {
+test('one free slot goes to the after-merge steps that wait, before a review and a new task', () => {
   const p = plan(snap(busy()), cfg({ ...roomy, maxAgents: 4 }));
-  assert.deepEqual(kinds(p), ['review:5']);
-  assert.match(p.notes.join(' '), /after-merge steps for aaaaaaa, task #4/);
+  assert.deepEqual(kinds(p), ['after-merge:']);
+  assert.match(p.notes.join(' '), /review of #13, task #4/);
 });
 
 test('two free slots go to the review and the after-merge steps', () => {
@@ -1057,13 +1057,13 @@ test('a machine limit on reviewers holds reviews to it; a larger one changes not
 
 test('a machine limit on agents in total holds new agents to it, also where the project sets none; a larger one changes nothing', () => {
   const none = plan(snap({ ...busy(), machine: { limits: { agents: 4 } } }), cfg(roomy));
-  assert.deepEqual(kinds(none), ['review:5']);
+  assert.deepEqual(kinds(none), ['after-merge:']);
   assert.equal(none.running.maxAgents, 4);
   assert.match(none.notes.join(' '), /limit of 4 agents at once \(3 running\)/);
   const smaller = plan(snap({ ...busy(), machine: { limits: { agents: 4 } } }), cfg({ ...roomy, maxAgents: 5 }));
-  assert.deepEqual(kinds(smaller), ['review:5']);
+  assert.deepEqual(kinds(smaller), ['after-merge:']);
   const larger = plan(snap({ ...busy(), machine: { limits: { agents: 9 } } }), cfg({ ...roomy, maxAgents: 4 }));
-  assert.deepEqual(kinds(larger), ['review:5']);
+  assert.deepEqual(kinds(larger), ['after-merge:']);
   assert.equal(larger.running.maxAgents, 4);
 });
 
