@@ -10,7 +10,7 @@ import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_ME
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { RESTACK, afterMergeHolder, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, questionHolder, requiredChecksState, reviewHolder, roundBasis, hostInDate, hostIsDown, roundState, stackHold, stackOf, waitsForWork } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
-import { AUTHOR_FIELDS, NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, comment, commitStatuses, currentBranch, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, openTasks, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
+import { AUTHOR_FIELDS, NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, rememberFolder, repoContext, setState } from '../lib/snapshot.mjs';
 import { markedIssue, markedLists } from '../lib/writers.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
@@ -112,11 +112,14 @@ function notATask(snap, n) {
 // What stands in a list for the title of an issue whose text is not shown.
 const NO_TITLE = '(title not shown: written by someone without write access)';
 
-/** Keys of the most recently created issues, mapped to their numbers. Only labelled issues are the project's own. */
-function newestByKey(ctx) {
+/**
+ * The number of the project's own issue with this key among the most recently created ones, or null. A label does not
+ * make an issue the project's: it must also be written by someone with write access.
+ */
+function newestWithKey(ctx, key) {
   const rows = ghJson(['api', `repos/${ctx.slug}/issues?state=all&sort=created&direction=desc&per_page=50`]) ?? [];
-  const own = (r) => !r.pull_request && (r.labels ?? []).some((l) => ['task', 'needs-owner', 'decision'].includes(typeof l === 'string' ? l : l.name));
-  return new Map(rows.filter(own).map((r) => [keyOf(r.body ?? ''), r.number]).filter(([key]) => key));
+  const labelled = (r) => !r.pull_request && (r.labels ?? []).some((l) => ['task', 'needs-owner', 'decision'].includes(typeof l === 'string' ? l : l.name));
+  return rows.filter((r) => labelled(r) && keyOf(r.body ?? '') === key).find((r) => !viewIssue(ctx, r.number).stranger)?.number ?? null;
 }
 
 const labelNames = (issue) => issue.labels.map((l) => l.name);
@@ -466,15 +469,15 @@ const commands = {
     const snap = await loadSnapshot(ctx, cfg);
     const p = plan(snap, cfg);
     const since = new Date(Date.now() - 24 * 3600_000).toISOString().slice(0, 19) + 'Z';
-    const done = ghJson(['issue', 'list', ...ctx.R, '--state', 'closed', '--label', 'task', '--search', `closed:>=${since}`, '--limit', '50', '--json', 'number,title']);
-    const answered = ghJson(['issue', 'list', ...ctx.R, '--state', 'closed', '--label', 'decision', '--search', `closed:>=${since}`, '--limit', '50', '--json', 'number,title']);
+    const lists = await boardLists(ctx, since);
+    const titled = (i) => ({ number: i.number, title: i.stranger ? NO_TITLE : i.title });
+    // A stranger's issue was never a task, so it was not done either. An answer is the owner's, whoever asked.
+    const done = lists.done.filter((i) => !i.stranger).map(titled);
+    const answered = lists.answered.map(titled);
     // Flags outlive the issue being open: a note on a task that has since merged still wants reading.
-    const attention = ghJson(['issue', 'list', ...ctx.R, '--state', 'all', '--label', 'attention', '--limit', '50', '--json', 'number,title,comments']);
-    const marked = markedLists(ctx.slug, attention.map((i) => i.comments));
-    const flagged = attention.map((i, k) => ({
-      number: i.number,
-      title: (snap.strangers ?? []).some((s) => s.number === i.number) ? NO_TITLE : i.title,
-      notes: marked[k].filter(trusted).filter((c) => c.body.includes('crew:flag')).map((c) => stripMarkers(c.body).replace(/^\*\*Needs a look:\*\*\s*/, '')),
+    const flagged = lists.attention.map((i) => ({
+      ...titled(i),
+      notes: i.comments.filter(trusted).filter((c) => c.body.includes('crew:flag')).map((c) => stripMarkers(c.body).replace(/^\*\*Needs a look:\*\*\s*/, '')),
     }));
     const { board, text } = boardView({ ctx, cfg, snap, p, done, answered, flagged, engine: engineState(ctx), isProtected: isProtected(ctx) });
     if (flags.json) return print(board);
@@ -719,21 +722,28 @@ const commands = {
    * Files many tasks at once: `crew import <file.json> [--update] [--dry-run]`. Entries refer to each other by a key
    * instead of issue numbers; see templates/import.json. Running it again creates only what is not on the board yet.
    * With --update it also brings tasks that have not started in line with the file, so a plan kept in the
-   * repository can keep feeding the board.
+   * repository can keep feeding the board. An issue by someone without write access is not on the board, whatever key it
+   * carries: it holds no entry back and is never updated; the result names it under `notOurs`.
    */
-  import({ pos, flags }) {
+  async import({ pos, flags }) {
     const { ctx } = load(flags);
     if (!pos[0]) throw new CrewError('Usage: crew import <file.json> [--update] [--dry-run]');
     const data = JSON.parse(readFileSync(pos[0], 'utf8'));
     const entries = Array.isArray(data) ? data : data.tasks;
     if (!Array.isArray(entries)) throw new CrewError('The file must hold a list of entries, or an object with a "tasks" list.');
-    const issues = new Map();
+    const withKeys = [];
     // Up to fifty pages, which gh fetches one after another: on a board that large this takes most of a minute.
     for (const i of ghJson(['issue', 'list', ...ctx.R, '--state', 'all', '--limit', '5000', '--json', 'number,title,body,state,labels'], { timeoutMs: 3 * GH_TIME_LIMIT_MS })) {
-      // Anyone can open an issue on a public repository; only labelled ones are the project's own.
       const key = i.labels.some((l) => ['task', 'needs-owner', 'decision'].includes(l.name)) ? keyOf(i.body) : null;
-      if (key) issues.set(key, { number: i.number, title: i.title, body: i.body, state: i.state, labels: i.labels.map((l) => l.name) });
+      if (key) withKeys.push({ key, number: i.number, title: i.title, body: i.body, state: i.state, labels: i.labels.map((l) => l.name) });
     }
+    // Anyone can open an issue on a public repository and put a key in it, and its label does not say who wrote it. Who
+    // did is looked up only for the keys this file names, so a large board does not slow a small import.
+    const named = new Set(entries.flatMap((e) => [e.key, ...(e.dependsOn ?? []).map(String)]));
+    const matching = withKeys.filter((i) => named.has(i.key));
+    const own = await ownIssueNumbers(ctx, matching.map((i) => i.number));
+    const notOurs = matching.filter((i) => !own.has(i.number)).map((i) => ({ key: i.key, issue: i.number }));
+    const issues = new Map(withKeys.filter((i) => !named.has(i.key) || own.has(i.number)).map(({ key, ...i }) => [key, i]));
     const existing = new Map([...issues].map(([key, i]) => [key, i.number]));
     const p = planImport(entries, existing);
     // Only what becomes startable must be a complete brief: a draft is allowed to be a stub. Checked before anything
@@ -756,12 +766,12 @@ const commands = {
     // so the newest issues are looked through for a while before the answer counts as no.
     const find = (key) => {
       let found = null;
-      waitUntil(() => (found = newestByKey(ctx).get(key) ?? null) != null, { timeoutMs: 15_000, stepMs: 3000 });
+      waitUntil(() => (found = newestWithKey(ctx, key)) != null, { timeoutMs: 15_000, stepMs: 3000 });
       return found;
     };
     const { created, failed } = dry ? { created: p.create.map((e) => ({ key: e.key })), failed: [] } : fileEntries(p.create, { file, find, numbers });
     if (dry) for (const e of p.create) numbers.set(e.key, 0);
-    const result = { created, alreadyOnBoard: p.skip.length };
+    const result = { created, alreadyOnBoard: p.skip.length, ...(notOurs.length ? { notOurs } : {}) };
     if (failed.length) {
       result.failed = failed;
       process.exitCode = 1;
@@ -819,6 +829,10 @@ const commands = {
       for (const m of after) viewIssue(ctx, m);
       body = setDependsOn(body, [...parseFields(body, ctx.slug).deps, ...after]);
     }
+    // Checked before the question is filed, so that a refusal leaves nothing behind. Writing the text of an issue back
+    // makes the project its last editor, so a stranger's text would become a task by it.
+    const blocks = flags.blocks === undefined ? null : number(flags.blocks, 'the number of the task this blocks');
+    if (blocks != null) refuseStranger(viewIssue(ctx, blocks));
     // The label goes on as the issue is made: a tick in between would otherwise see a question nobody was shown.
     const labels = flags.here ? 'needs-owner,asked' : 'needs-owner';
     const url = gh(['issue', 'create', ...ctx.R, '--title', flags.title, '--label', labels, '--body-file', '-'], { input: body }).trim();
@@ -828,9 +842,11 @@ const commands = {
       comment(ctx, 'issue', question, `Shown to the owner in the manager's chat. ${marker('asked', { here: true, at: now() })}`);
       out.asked = true;
     }
-    if (flags.blocks !== undefined) {
-      const n = number(flags.blocks, 'the number of the task this blocks');
+    if (blocks != null) {
+      const n = blocks;
+      // Read again: it may have changed while the question was filed, and what is written back is its whole text.
       const task = viewIssue(ctx, n);
+      refuseStranger(task);
       gh(['issue', 'edit', String(n), ...ctx.R, '--body-file', '-'], { input: setDependsOn(task.body ?? '', [...parseFields(task.body, ctx.slug).deps, question]) });
       // Back to `ready`: the dependency holds it until the answer comes, then the engine starts it again by itself.
       // An open pull request stays `in-review`; a question does not undo work already handed in.

@@ -80,9 +80,9 @@ else if (op === 'AfterMergeHistory') repository.ref = { target: { history: { nod
 else if (op === 'IssuesByNumber') for (const m of query.matchAll(/i(\\d+): issue\\(/g)) { const i = b.issues.find((x) => x.number === Number(m[1])); if (i) repository['i' + m[1]] = node(i); }
 else if (op === 'IssueView') repository.issueOrPullRequest = node(b.issues.find((x) => args.includes('number=' + x.number)));
 else if (op === 'RoundIssues') repository.issues = { nodes: b.issues.filter((i) => i.labels.includes('manager-rounds')).map(node) };
-else for (const m of query.matchAll(/(\\w+): issues\\(states: (\\w+)[^{]*(?:\\{[^}]*\\}[^{)]*(?:labels: (\\[[^\\]]*\\]))?)?\\)/g)) {
+else for (const m of query.matchAll(/(\\w+): issues\\(states: (\\w+|\\[OPEN, CLOSED\\])[^{]*(?:\\{[^}]*\\}[^{)]*(?:labels: (\\[[^\\]]*\\]))?)?\\)/g)) {
   const labels = m[3] ? JSON.parse(m[3]) : null;
-  repository[m[1]] = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: b.issues.filter((i) => i.state === m[2] && (!labels || i.labels.some((l) => labels.includes(l)))).map(node) };
+  repository[m[1]] = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: b.issues.filter((i) => m[2].includes(i.state) && (!labels || i.labels.some((l) => labels.includes(l)))).map(node) };
 }
 ok({ data: { repository } });
 `;
