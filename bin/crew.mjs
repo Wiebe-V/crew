@@ -14,7 +14,7 @@ import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
-import { RESTACK, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, hostInDate, hostIsDown, roundState, stackHold, stackOf, statusesToSet, waitsForWork } from '../lib/plan.mjs';
+import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, hostInDate, hostIsDown, roundState, runnerOf, stackHold, stackOf, standAside, statusesToSet, waitsForWork } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, editLabels, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
 import { authorsOf, markedIssue, markedLists, peopleOf } from '../lib/writers.mjs';
@@ -26,7 +26,7 @@ import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
 import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, signIn } from '../lib/identity.mjs';
-import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
+import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, forgetSnapshot, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { boardView, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
@@ -142,11 +142,12 @@ function newestWithKey(ctx, key) {
 const labelNames = (issue) => issue.labels.map((l) => l.name);
 const now = () => new Date().toISOString();
 
-// Local facts about this machine's T3 Code (thread and schedule ids). They mean nothing elsewhere, so they are not
-// on GitHub.
-function engineState(ctx) {
-  const { thread, schedule, project } = readProjectState(ctx.slug);
-  return { thread, schedule, project };
+// Local facts about who runs the project here: the engine thread or the program, and this machine's T3 Code ids (thread
+// and schedule). They mean nothing elsewhere, so they are not on GitHub.
+function engineState({ slug }) {
+  const record = readProjectState(slug);
+  const { thread, schedule, project } = record;
+  return { runBy: runnerOf(record), thread, schedule, project };
 }
 
 /**
@@ -576,10 +577,18 @@ function watchWorkflow(ctx) {
 const commands = {
   // ---- reading the board -------------------------------------------------------------------------------------
 
-  /** What the engine should do now. */
+  /**
+   * What the engine should do now. The program asks with `--as program`; anyone else is the engine thread. The one that
+   * does not run the project (`standAside` in lib/plan.mjs) is told so before GitHub is asked anything or anything is written in
+   * the machine's folder: a tick writes on both, and the two must never write over each other.
+   */
   async next({ flags }) {
+    const { slug } = repoContext(flags);
+    const always = { engine: engineState({ slug }), command: CREW, tickPrompt: TICK_PROMPT };
+    const aside = standAside({ runBy: always.engine.runBy, as: flags.as });
+    if (aside) return print({ repo: slug, ...aside, ...always });
+    await signIn('next', { pos: [], flags }, slug);
     const ctx = context(flags);
-    const always = { engine: engineState(ctx), command: CREW, tickPrompt: TICK_PROMPT };
     try {
       print(await tick(ctx, always));
     } catch (e) {
@@ -1668,14 +1677,21 @@ const commands = {
     print({ hosts: agentsOnMachine().hosts ?? [] });
   },
 
-  /** Local facts about the engine on this machine: `crew engine --thread <id> --schedule <id> --project <id>`. */
+  /**
+   * Local facts about the engine on this machine: `crew engine --thread <id> --schedule <id> --project <id>`, and who runs
+   * the project here, `--run-by thread|program`. That one also says what must happen to the schedule in T3 Code.
+   */
   engine({ flags }) {
+    const runBy = flags['run-by'];
+    if (runBy !== undefined && !RUNNERS.includes(runBy)) throw new CrewError(`--run-by takes ${RUNNERS.join(' or ')}; got "${runBy === true ? '' : runBy}".`);
     const { ctx } = load(flags);
-    const patch = {};
+    const patch = runBy ? { runBy } : {};
     for (const key of ['thread', 'schedule', 'project']) if (typeof flags[key] === 'string') patch[key] = flags[key];
     if (Object.keys(patch).length) writeState(ctx.slug, patch);
+    const state = engineState(ctx);
     print({
-      ...engineState(ctx),
+      ...state,
+      ...(runBy ? { next: scheduleStep(ctx.slug, runBy, state) } : {}),
       tickPrompt: TICK_PROMPT,
       // The first message for a new engine thread. It carries the command's full form, so it works in a shell that
       // does not have `crew` on its path.
@@ -2177,6 +2193,8 @@ const commands = {
       projects: listStates()
         .filter((r) => r.limits || r.paused)
         .map((r) => ({ repo: r.repo, limits: r.limits ?? null, paused: r.paused ?? null })),
+      // Who runs each project this machine has a record for: its engine thread or the program (`crew engine --run-by`).
+      runBy: Object.fromEntries(listStates().map((r) => [r.repo, runnerOf(r)])),
       agents: agentsOnMachine(),
       // crew's own GitHub App, by name, and the projects it is set up for.
       app: app && { slug: app.slug, key: Boolean(app.keyFile), projects: Object.keys(app.projects) },
@@ -2280,7 +2298,7 @@ const commands = {
     const books = openPlaybooks(ctx);
     if (books.length > 1) problems.push(`More than one open playbook: ${books.map((n) => `#${n}`).join(', ')}. crew uses #${books[0]}, the oldest; move anything the others say into it and close them.`);
     if (!isProtected(ctx)) problems.push('Merges are not gated. Run `crew protect`.');
-    if (!state.thread) problems.push('No engine registered on this machine. See roles/setup.md, "Start the engine".');
+    if (state.runBy === 'thread' && !state.thread) problems.push('No engine registered on this machine. See roles/setup.md, "Start the engine".');
     problems.push(...loadChores(ctx).problems);
     problems.push(...boardProblems());
     // crew's own GitHub App: what its installation may do, and what is missing or too wide (lib/app.mjs).
@@ -2300,7 +2318,8 @@ Read the board
   board [--json]                         the board in words
   overview [--json]                      every project on this machine: limits, what runs, what waits on the owner, and what is
                                          left of GitHub's hourly limits
-  next                                   what the engine should do now (JSON)
+  next [--as program]                    what the engine should do now (JSON); nothing for the one that does not run the
+                                         project (engine --run-by). --as program: the program asks, not the engine thread
   show <issue>                           a task or question with its dependencies and answers
   watch [--minutes N] [--tell [<login,...>]]
                                          whether tasks could start and nothing has moved for an hour; --tell: tell the owner
@@ -2360,6 +2379,8 @@ Engine
   stopped <issue> [--also 13,14]              the agents of a cancelled task are stopped: put it back, close its pull request
   steered <issue>                             the new directions were sent (the manager: drop them)
   engine [--thread T --schedule S --project P]
+  engine --run-by thread|program              who runs this project on this machine: the engine thread (unless set) or the
+                                              program, never both; says what to do with the engine's schedule in T3 Code
   host [down <name> | up <name>]              the other machines agents may run on; leave one out for 30 minutes, or not
 
 Worker and reviewer
@@ -2420,8 +2441,9 @@ try {
   else if (!commands[name]) throw new CrewError(`Unknown command "${name}". Run \`crew help\`.`);
   else {
     const given = { pos: pos.slice(1), flags };
-    // As crew's own GitHub App or as the login: lib/identity.mjs decides. `overview` signs in per project.
-    if (actsAsApp(name, given) && name !== 'overview' && machineApp()) await signIn(name, given, repoContext(flags).slug);
+    // As crew's own GitHub App or as the login: lib/identity.mjs decides. `overview` signs in per project, and `next`
+    // only for the one that runs the project.
+    if (actsAsApp(name, given) && !['overview', 'next'].includes(name) && machineApp()) await signIn(name, given, repoContext(flags).slug);
     await commands[name](given);
   }
 } catch (e) {

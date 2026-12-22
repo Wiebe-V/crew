@@ -9,6 +9,7 @@ Each of your turns is one **tick**. You remember nothing between ticks, and that
 ## A tick
 
 1. Run `crew next`. It returns JSON: `actions` in the order to do them, `running`, `heartbeat`, `engine` (your thread and schedule ids), `models`, `command` (this version of crew, see above), `tickPrompt`, and `playbook` (your rules: this machine's for every project, then this project's, each under its own heading).
+   When `engine.runBy` is `program`, a program runs this project and not you, whoever woke you: two engines on one board would do work twice. Do step 5, run no other `crew` command, also not for an agent whose result you were given, and end with `tick: the program runs this project`.
 2. Do every action as described under "Actions". If one fails, note it in a word and go on to the next; the board will show the leftover and the next tick will pick it up.
    One failure is different: a `crew` command that says a limit of GitHub's is used up. Nothing else will work before it resets, so leave the other actions, run `crew next` once more (it asks GitHub nothing then) and do the `come-back` it gives.
    Wait for every `crew` command in the foreground, however slow, and act only on the `crew next` this turn ran itself: another turn may be acting on the same board meanwhile.

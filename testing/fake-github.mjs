@@ -234,6 +234,7 @@ export function answer(b, args, input = '') {
   if (a === 'pr' && c === 'view') return out((b.prs ?? []).find((p) => String(p.number) === n) ?? null);
   if (a === 'issue' && c === 'list') return out(b.issues.filter((i) => ['all', (i.state ?? 'OPEN').toLowerCase()].includes(flag('--state')) && (!flag('--label') || i.labels.includes(flag('--label')))).map((i) => ({ ...i, state: i.state ?? 'OPEN', labels: i.labels.map((name) => ({ name })) })));
   if (a === 'issue' && c === 'create') return out(`https://example.test/${b.nextIssue ?? 99}`);
+  if (a === 'label' && c === 'list') return out([]);
   if (['issue', 'pr', 'label'].includes(a)) return out('');
   return out('', `unexpected request: ${args.join(' ')}`, 1);
 }

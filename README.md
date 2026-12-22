@@ -240,7 +240,7 @@ Every `crew next` writes how many agents its project runs, with the agents that 
 
 GitHub has limits of its own: a login may spend 5,000 points an hour on GraphQL and make 5,000 REST requests, and every agent on every machine that uses it shares them ([crew's own GitHub App](#a-github-identity-of-its-own) has limits of its own). crew reads the board over REST and sends along the tag of the answer it had before; GitHub then says "not modified" for whatever is as it was, which costs nothing. GitHub is still asked every time, so what someone else changed is seen at once. When a limit is used up all the same, no crew command on the machine asks anything of it until it resets. Each says so in one line with the time, the engine sets itself a wake for just after it, and workers and reviewers go on with what needs no GitHub and then wait. `crew overview` shows what is left. (If you sign `gh` in with another login meanwhile, delete `~/.crew/limits.json`: it holds for the login that was refused.)
 
-What belongs to your machine and not to a repository lives in `~/.crew`: your usual models, other machines and where the key of crew's own GitHub App lies (`defaults.json`), which of those did not answer (`hosts.json`), the versions of crew and which one is in use (`versions/`, `version.json`) and the secret behind their tags (`host-tags.key`), where each project's engine thread is, your private terms, the limits and pauses above, a copy of each project's board that crew commands use for at most 20 seconds (forgotten as soon as a crew command writes to GitHub; `crew next` always reads the board anew), GitHub's earlier answers (`answers/`), until when its limits are used up (`limits.json`), and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
+What belongs to your machine and not to a repository lives in `~/.crew`: your usual models, other machines and where the key of crew's own GitHub App lies (`defaults.json`), which of those did not answer (`hosts.json`), the versions of crew and which one is in use (`versions/`, `version.json`) and the secret behind their tags (`host-tags.key`), where each project's engine thread is and who runs the project (see [Who runs a project](#who-runs-a-project)), your private terms, the limits and pauses above, a copy of each project's board that crew commands use for at most 20 seconds (forgotten as soon as a crew command writes to GitHub; `crew next` always reads the board anew), GitHub's earlier answers (`answers/`), until when its limits are used up (`limits.json`), and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
 
 Each project also has a **playbook**, an issue holding its standing rules in sections per role. Agents get the sections that concern them in their brief. It is short on purpose and it is not a log.
 
@@ -253,6 +253,20 @@ Its **After a merge** section holds what must happen once a change has landed: a
 Steps are never skipped without a trace. If GitHub has not reported the merge commit yet, `crew merge` asks again for a few seconds and then queues the steps on the head of the default branch; if it cannot queue them at all, its output says `afterMerge: "not queued: <why>"` (`null` means the playbook has no steps). And when the head of the default branch has no `crew/after-merge` status while an earlier commit has one, as after a merge made without `crew merge`, the engine runs the head's steps as if they had been queued. So that this does not deploy what was already there when crew was set up, `crew protect` marks the head with a passing `baseline` status when the playbook has steps; `crew after-merge baseline` does the same when they are added later.
 
 `crew help` lists every command. Agents use them; you rarely will.
+
+### Who runs a project
+
+The engine is a thread in T3 Code. A program that does the same without a model is being built. For each project on a machine it is set which of the two runs it, so that a project can be switched over, and back, without two engines acting on one board:
+
+```sh
+crew engine                      # shows who runs it: runBy
+crew engine --run-by program     # the program does, from now on
+crew engine --run-by thread      # the engine thread does again; also when nothing was ever set
+```
+
+`crew next` gives actions only to the one that runs the project. The other gets none, with a note that says why, and it changes nothing: not on GitHub, and not in the machine's folder. That matters because agents an engine thread started keep waking it after a switch. Their work is not lost: every run is on the board, so the one that took over follows them and counts them. crew cannot change a schedule in T3 Code, so the command that switches prints what to do with the engine's: pause it, or start it again. `crew board`, `crew where` and `crew doctor` say who runs the project.
+
+The program is not finished. Until it is, leave projects with the thread: one that is set to the program stands still.
 
 ### A second machine
 
