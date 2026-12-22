@@ -1,0 +1,213 @@
+// Trying a version of crew on a sandbox project, and `crew upgrade` as a whole: a version that fails its trial is not
+// moved to. The version tried is a stand-in that answers what the trial asks, or this code with a broken planner; `gh`
+// is a stand-in too. Nothing here reaches GitHub.
+import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { after, test } from 'node:test';
+
+const dir = mkdtempSync(join(tmpdir(), 'crew-versions-'));
+after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+process.env.CREW_HOME = join(dir, 'home');
+
+const { KIT } = await import('../lib/briefs.mjs');
+const { runTrial } = await import('../lib/trial.mjs');
+
+const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const forward = (path) => path.replace(/\\/g, '/');
+
+// ---- the trial ----------------------------------------------------------------------------------------------------
+
+/** A version that does everything right, on a board of its own; `broken` replaces the answer to some commands. */
+function fakeVersion(broken = {}) {
+  const on = { task: null, job: null, question: null, pr: null, approved: false };
+  let next = 100;
+  const calls = [];
+  const crew = async (args, { input } = {}) => {
+    calls.push({ args, input });
+    const [cmd, a, b] = args;
+    if (broken[cmd]) return broken[cmd](args, on);
+    const ok = (v) => ({ code: 0, out: typeof v === 'string' ? v : JSON.stringify(v), err: '' });
+    if (cmd === 'task') return ok({ issue: (on[args.includes('--job') ? 'job' : 'task'] = next++) });
+    if (cmd === 'ask') return ok({ question: (on.question = next++) });
+    if (cmd === 'submit') return ok({ pr: `https://example.test/pull/${(on.pr = next++)}` });
+    if (cmd === 'verdict' && a !== '--job') on.approved = true;
+    if (cmd === 'review-start') return ok({ sha: 'a'.repeat(40) });
+    if (cmd === 'release') return ok({ released: Number(a) });
+    if (cmd === 'next') return ok({ actions: on.approved ? [{ do: 'merge', pr: on.pr }] : on.pr ? [{ do: 'review', pr: on.pr }] : [{ do: 'start', issue: on.task }] });
+    if (cmd === 'role') return ok('run crew next');
+    if (cmd === 'brief') {
+      if (args.includes('--start')) return ok(`node "/v/bin/crew.mjs" brief ${a}`);
+      return ok(`#${on.task} #${on.job} #${on.question} #${on.pr} #${b} RESULT: pr= RESULT: approved RESULT: report=done RESULT: ok crew round done`);
+    }
+    return ok({});
+  };
+  return { crew, calls, on };
+}
+const tryFake = async (broken) => {
+  const v = fakeVersion(broken);
+  const tidied = [];
+  const result = await runTrial({ tag: 'v0.1.1', folder: '/v', crew: v.crew, makeWork: async () => '/work', tidy: async (n) => tidied.push([...n]), sleep: async () => {} });
+  return { ...result, calls: v.calls, on: v.on, closed: tidied };
+};
+
+test('a version that works passes its trial: a plan, a brief of each kind, a start and a review', async () => {
+  const r = await tryFake();
+  assert.equal(r.failed, null);
+  assert.equal(r.ok, true);
+  const briefs = new Set(r.calls.filter((c) => c.args[0] === 'brief').map((c) => [c.args[1], c.args[2] === '--job' ? 'job' : ''].join(' ').trim()));
+  assert.deepEqual([...briefs].sort(), ['after-merge', 'inbox', 'reviewer', 'reviewer job', 'rework', 'rework job', 'round', 'worker']);
+  for (const c of ['next', 'claim', 'submit', 'review-start', 'verdict', 'release']) assert.ok(r.calls.some((x) => x.args[0] === c), c);
+  assert.equal(r.calls.some((c) => c.args[0] === 'merge'), false, 'a trial merges nothing');
+  // Tidied before, for what an earlier trial left, and after, with everything this one made.
+  assert.deepEqual(r.closed[0], []);
+  assert.deepEqual(r.closed[1].sort(), [r.on.task, r.on.job, r.on.question, r.on.pr].sort());
+});
+
+test('a version whose planner is broken fails its trial, and what the trial made is closed', async () => {
+  const cases = {
+    crashes: [() => ({ code: 1, out: '', err: 'TypeError: x is not a function' }), /ended with 1.*TypeError/s],
+    'plans nothing': [() => ({ code: 0, out: '{"actions":[]}', err: '' }), /does not plan to start task .* It plans: nothing/],
+    'prints no list': [() => ({ code: 0, out: '{}', err: '' }), /no list of actions/],
+    'prints no JSON': [() => ({ code: 0, out: 'hello', err: '' }), /did not print JSON/],
+    'starts a task twice': [(args, on) => ({ code: 0, out: JSON.stringify({ actions: [{ do: 'start', issue: on.task }, { do: 'review', pr: on.pr }] }), err: '' }), /still plans to start task/],
+  };
+  for (const [name, [next, why]] of Object.entries(cases)) {
+    const r = await tryFake({ next });
+    assert.equal(r.ok, false, name);
+    assert.match(r.failed.step, /^plan its (start|review)$/, name);
+    assert.match(r.failed.why, why, name);
+    assert.ok(r.closed.at(-1).includes(r.on.task), name);
+  }
+});
+
+test('a brief that fails, or names another crew than the version tried, fails the trial', async () => {
+  const wrong = await tryFake({ brief: (args) => ({ code: 0, out: args.includes('--start') ? 'node "/other/bin/crew.mjs" brief worker' : fullBrief, err: '' }) });
+  assert.match(wrong.failed.why, /does not name the command that prints its brief/);
+  const fails = await tryFake({ brief: () => ({ code: 1, out: '', err: 'crew: no' }) });
+  assert.equal(fails.ok, false);
+});
+const fullBrief = `${Array.from({ length: 20 }, (_, i) => `#${100 + i}`).join(' ')} RESULT: pr= RESULT: approved RESULT: report=done RESULT: ok crew round done`;
+
+test('a sandbox without after-merge steps does not fail a version, any other failure of that brief does', async () => {
+  const good = fakeVersion();
+  const answer = (err) => async (args, opts) => (args[1] === 'after-merge' ? { code: 1, out: '', err } : good.crew(args, opts));
+  const go = (crew) => runTrial({ tag: 'v0.1.1', folder: '/v', crew, makeWork: async () => '/work', tidy: async () => {}, sleep: async () => {} });
+  assert.equal((await go(answer('crew: The playbook has no "After a merge" section with steps in it, so there is nothing to run.'))).ok, true);
+  assert.equal((await go(answer('crew: boom'))).failed.step, 'brief of the after-merge steps');
+});
+
+// ---- crew upgrade, whole ------------------------------------------------------------------------------------------
+
+// `gh` for the tests that run `crew upgrade` whole: an empty sandbox, and a clone of it.
+const stub = join(dir, 'gh.mjs');
+writeFileSync(stub, `
+import { execFileSync } from 'node:child_process';
+const [a, b, , folder] = process.argv.slice(2);
+if (a === 'repo' && b === 'clone') execFileSync('git', ['init', '-q', folder]);
+else if (a === 'api') process.stdout.write(/issues\\/\\d+$/.test(b) ? '{"state":"closed","title":""}' : '[]');
+else { process.stderr.write('unexpected request: ' + process.argv.slice(2).join(' ')); process.exit(1); }
+`);
+const hook = join(dir, 'preload.mjs');
+writeFileSync(hook, `
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+for (const name of ['spawn', 'spawnSync']) {
+  const real = cp[name];
+  cp[name] = (cmd, args, opts) => (cmd === 'gh' ? real(process.execPath, [${JSON.stringify(stub)}, ...args], opts) : real(cmd, args, opts));
+}
+syncBuiltinESMExports();
+`);
+
+/** Runs the crew in folder `kit` with this machine's folder `home`. */
+const crewIn = (kit, home, ...args) =>
+  new Promise((resolve) => {
+    execFile(process.execPath, ['--import', pathToFileURL(hook).href, join(kit, 'bin', 'crew.mjs'), ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, CREW_HOME: home }, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, err: err.trim(), json: () => JSON.parse(out) }));
+  });
+
+// A version that answers the trial's questions as a good one would, from a board kept in its own crew folder.
+const answers = `
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+const args = process.argv.slice(2);
+const file = (k) => process.env.CREW_HOME + '/' + k;
+const get = (k) => (existsSync(file(k)) ? Number(readFileSync(file(k), 'utf8')) : null);
+const set = (k, n) => (writeFileSync(file(k), String(n)), n);
+const ok = (v) => { process.stdout.write(typeof v === 'string' ? v : JSON.stringify(v)); process.exit(0); };
+const [cmd, a] = args;
+const me = fileURLToPath(import.meta.url).replace(/\\\\/g, '/');
+if (cmd === 'task') ok({ issue: args.includes('--job') ? set('job', 2) : set('task', 1) });
+if (cmd === 'ask') ok({ question: set('question', 3) });
+if (cmd === 'submit') ok({ pr: 'https://example.test/pull/' + set('pr', 4) });
+if (cmd === 'review-start') ok({ sha: 'a'.repeat(40) });
+if (cmd === 'verdict' && a !== '--job') ok({ v: set('approved', 1) });
+if (cmd === 'next') ok({ actions: get('approved') ? [{ do: 'merge', pr: 4 }] : get('pr') ? [{ do: 'review', pr: 4 }] : [{ do: 'start', issue: 1 }] });
+if (cmd === 'release') ok({ released: Number(a) });
+if (cmd === 'role') ok('crew next');
+if (cmd === 'brief') ok(args.includes('--start') ? 'node "' + me + '" brief ' + a : '#1 #2 #3 #4 RESULT: pr= RESULT: approved RESULT: report=done RESULT: ok crew round done');
+ok({});
+`;
+
+/** Crew's own repository with version v1.0.0, a stand-in that passes its trial, and a checkout that runs this code. */
+const origin = join(dir, 'origin');
+mkdirSync(origin);
+for (const f of ['bin', 'lib', 'roles', 'package.json']) cpSync(join(KIT, f), join(origin, f), { recursive: true });
+const commit = (message) => {
+  git(origin, 'add', '-A');
+  git(origin, 'commit', '-q', '-m', message);
+};
+git(origin, 'init', '-q', '-b', 'main');
+commit('this code');
+const checkout = join(dir, 'a checkout');
+git(dir, 'clone', '-q', origin, checkout);
+writeFileSync(join(origin, 'bin', 'crew.mjs'), answers);
+commit('a version');
+git(origin, 'tag', 'v1.0.0');
+
+const machine = (name, settings) => {
+  const home = join(dir, name);
+  mkdirSync(home);
+  writeFileSync(join(home, 'defaults.json'), JSON.stringify({ machine: settings }));
+  const pointer = join(home, 'version.json');
+  return { home, inUse: () => (existsSync(pointer) ? JSON.parse(readFileSync(pointer, 'utf8')) : null) };
+};
+
+test('crew upgrade moves to a version that passed on the sandbox, and stays where it is when the next one has a broken planner', async () => {
+  const none = machine('no sandbox', {});
+  const careful = machine('careful', { sandbox: 'acme/sandbox' });
+  const automatic = machine('automatic', { sandbox: 'acme/sandbox', autoUpgrade: true });
+  const [unnamed, tried, moved] = await Promise.all([
+    crewIn(checkout, none.home, 'upgrade'),
+    crewIn(checkout, careful.home, 'upgrade', '--try'),
+    crewIn(checkout, automatic.home, 'upgrade', '--try'),
+  ]);
+  assert.equal(unnamed.code, 1);
+  assert.match(unnamed.err, /names no sandbox project/);
+  assert.equal(none.inUse(), null);
+
+  assert.equal(tried.code, 0, tried.err);
+  assert.equal(tried.json().moved, false);
+  assert.equal(tried.json().tried.version, 'v1.0.0');
+  assert.equal(careful.inUse(), null, '--try leaves the machine where it is');
+
+  assert.equal(moved.code, 0, moved.err);
+  assert.equal(moved.json().to, 'v1.0.0', 'unless its settings say to move');
+  const before = automatic.inUse();
+  assert.equal(before.current, 'v1.0.0');
+
+  // The next version is this code, with a planner that does not even load.
+  cpSync(join(KIT, 'bin', 'crew.mjs'), join(origin, 'bin', 'crew.mjs'));
+  writeFileSync(join(origin, 'lib', 'plan.mjs'), 'export const plan = (;\n');
+  commit('broken');
+  git(origin, 'tag', 'v1.0.1');
+  // By this code itself: the version in use here is only a stand-in, without an `upgrade` of its own.
+  const refused = await crewIn(KIT, automatic.home, 'upgrade');
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /Version v1\.0\.1 failed its trial on the sandbox project/);
+  assert.match(refused.err, /This machine still runs v1\.0\.0/);
+  assert.match(refused.err, /SyntaxError/);
+  assert.deepEqual(automatic.inUse(), before);
+});

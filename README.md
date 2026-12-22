@@ -224,7 +224,7 @@ Several projects on one machine each plan alone, so their limits add up: three p
 
 Every `crew next` writes how many agents its project runs, with the agents that tick starts, into the project's record on the machine. A project starts a new agent only while the machine has room: the limit, less what the other projects run, less what it runs itself. Its own limits still apply, merges never wait, and whoever ticks first takes the room. A count older than three of that project's heartbeats (and at least 30 minutes old) is ignored, because its engine is not ticking or it was written by a one-off run; the notes say so. `crew where` shows the limit and each project's count.
 
-What belongs to your machine and not to a repository lives in `~/.crew`: your usual models and other machines (`defaults.json`), which of those did not answer (`hosts.json`) and the secret behind their tags (`host-tags.key`), where each project's engine thread is, your private terms, the limits and pauses above, a copy of each project's board that crew commands use for at most 20 seconds (forgotten as soon as a crew command writes to GitHub; `crew next` always reads the board anew), and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
+What belongs to your machine and not to a repository lives in `~/.crew`: your usual models and other machines (`defaults.json`), which of those did not answer (`hosts.json`), the versions of crew and which one is in use (`versions/`, `version.json`) and the secret behind their tags (`host-tags.key`), where each project's engine thread is, your private terms, the limits and pauses above, a copy of each project's board that crew commands use for at most 20 seconds (forgotten as soon as a crew command writes to GitHub; `crew next` always reads the board anew), and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
 
 Each project also has a **playbook**, an issue holding its standing rules in sections per role. Agents get the sections that concern them in their brief. It is short on purpose and it is not a log.
 
@@ -248,6 +248,24 @@ One desk machine runs out of memory long before it runs out of work. Workers, re
 - **The board never names it.** A run's record holds a tag only this machine can read, since a repository may be public.
 
 Know what it means: that machine holds the project's code and a key that can write to its repository. Give it a token for that repository only. Such a token may not read GitHub's checks, so crew reads commit statuses and Actions jobs instead, and a check it cannot read counts as unknown, never as passed.
+
+### Versions of crew itself
+
+Every project on a machine runs the same crew, so a mistake in it would reach all of them at once. A machine therefore runs a version, and a new one is tried first. A version is a tag (`v0.1.4`) of the repository crew was cloned from, kept in a folder of its own, `~/.crew/versions/<tag>`, whose files never change. The folder you cloned stays the address everything uses (`npm link`, the engines' heartbeats) and hands each command to the version in use. Until the first `crew upgrade`, it runs its own code.
+
+- `crew version` shows the version this machine runs and the ones before it.
+- `crew upgrade` moves every project on the machine to the newest version, after trying that version on a **sandbox project**: a private repository that exists for this and has no engine of its own. The trial runs the version as an engine, a worker and a reviewer would, without starting an agent: it plans, prints a brief of each kind, starts a task, hands in a pull request and reviews it, and closes all of it again. It takes a few minutes. If anything in it fails, the machine stays on the version it runs, and the command says what failed.
+- `crew upgrade --back` returns to the version before, at once. It also works when the version in use does not start.
+
+Moving replaces one small file, so it can be done at any moment, also while engines tick: an engine's tick, and an agent at work, go on to their end with the version they started with. The next tick runs the other.
+
+Name the sandbox in the machine's `defaults.json`:
+
+```json
+{ "machine": { "sandbox": "you/crew-sandbox" } }
+```
+
+New versions are made by whoever maintains the repository crew was cloned from. `crew make-version --sha <commit>` tags a merged commit with the next number, and `crew upgrade --try` tries the newest version without moving to it. With `"autoUpgrade": true` beside `"sandbox"`, `--try` also moves the machine when the trial passes.
 
 ### Recurring chores
 
@@ -297,7 +315,7 @@ On the way:
 
 Issues are welcome, and so are pull requests to read. Because the reviewer executes what it reviews, crew does not build or merge code from forks by itself. [`CONTRIBUTING.md`](CONTRIBUTING.md) explains how outside changes land.
 
-To work on crew: plain Node, no dependencies, `npm test`. [`AGENTS.md`](AGENTS.md) has the rules. `lib/plan.mjs` is the part that decides what happens.
+To work on crew: plain Node, no dependencies, `npm test`, which GitHub also runs on Windows and Linux for every pull request. [`AGENTS.md`](AGENTS.md) has the rules. `lib/plan.mjs` is the part that decides what happens.
 
 ## A Xeek project
 
