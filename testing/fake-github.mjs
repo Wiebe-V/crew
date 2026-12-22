@@ -167,7 +167,7 @@ function graphql(b, args, input) {
     }
   } else if (op === 'BoardLists') {
     const closed = (label) => ({ nodes: b.issues.filter((i) => i.state === 'CLOSED' && i.labels.includes(label)).map(node) });
-    Object.assign(repository, { done: closed('task'), answered: closed('decision'), attention: { nodes: b.issues.filter((i) => i.labels.includes('attention')).map(node) } });
+    Object.assign(repository, { done: closed('task'), answered: closed('decision'), decided: closed('decided-by-crew'), attention: { nodes: b.issues.filter((i) => i.labels.includes('attention')).map(node) } });
   } else if (/projectV2\(number/.test(query)) {
     return { data: { repositoryOwner: { projectV2: { id: 'PVT_1', number: 1, title: 'Board', url: 'https://example.test/project', public: false, field: { id: 'F_1', options: ['Draft', 'Ready', 'In progress', 'In review', 'Blocked', 'Waiting on you', 'Done'].map((name, k) => ({ id: `o${k}`, name })) }, repositories: { nodes: [] } } } } };
   } else if (/ProjectV2 \{ items\(/.test(query)) {

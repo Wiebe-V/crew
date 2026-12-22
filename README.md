@@ -114,6 +114,16 @@ Ready (2)
 
 With several projects on one machine, `crew overview`, run from anywhere, shows them all at once: the limits in force, what runs, and what waits on you. It also shows what is left of GitHub's hourly limits, and when they reset.
 
+### When you do not answer
+
+A question waits for you, and what depends on it waits too. If you would rather not have a small one hold work up for days, give crew a number of hours: `"decideAfterHours": 24` in a project's `.crew/config.json`, or `{ "machine": { "decideAfterHours": 24 } }` in the machine's `defaults.json` for all its projects. It is off until you do.
+
+- **Only what can be undone.** A question says whether its recommended option can be undone, and how. One that does not say so always waits.
+- **Never by itself:** money, publishing or deploying, anything outward-facing, deleting, access and keys, a signature. `crew ask` refuses to mark such a question as one that can be undone when its text names one of these, the planner checks again, and the manager that decides leaves it to you in doubt. These are rules about words, in English, and broad on purpose: one too many only waits for you, as before. Nor is a question decided that a job waits for, since a job takes your answer as your approval.
+- **The hours count only while you could have seen it:** from when the question was last shown to you.
+- **You see it first.** The decision is recorded on the question as "Decided by crew after 26 hours: ..., to undo: ...", and stands at the top of the board and of the manager's next status for a week.
+- **Your answer still counts.** Give it later and it replaces the decision; every task that built on it gets a note for the manager, also one that is done.
+
 ### One board for every project
 
 To see it without a chat, give the machine a GitHub Project: `crew project create --title "My crew"` in one project folder, `crew project link` in the others. Every task and question of every project then sits on that one board, in a `Status` column: `Draft`, `Ready`, `In progress`, `In review`, `Blocked`, `Waiting on you`, `Done`.
@@ -210,6 +220,7 @@ Some work ends in a result, not in a change to the code: running something long 
 | `maxTasksPerArea` | 1 | How many tasks may be under way in one area at once, from their start until they merge. Tasks done together count as one |
 | `singleTaskAreas` | `[]` | Names of areas that stay at one task at a time whatever `maxTasksPerArea` says, such as `["migrations"]` |
 | `managerRoundTimeoutMinutes` | 60 | A manager round counts as an agent until it reports done, or until this long after it started |
+| `decideAfterHours` | the machine's, else never | After how many hours without an answer crew takes the recommended option of a question, if that can be undone (see [When you do not answer](#when-you-do-not-answer)). A whole number, 1 or more; `false` is never, also when the machine says otherwise |
 | `models` | this machine's defaults | `{ provider, model, effort }` for `engine`, `worker`, `reviewer`, and `manager` for a manager round (without it, the worker's) |
 
 The config is what the project intends, and changing it is a task with a review. What a machine can take today changes faster, so you can also hold a project back on the spot, on this machine only, from the engine's next tick:

@@ -161,7 +161,7 @@ A stuck agent is replaced, not nursed. Do not send it encouragement or wait anot
 ### `escalate` (the crew cannot get this done by itself)
 
 1. `crew block <issue> --reason "<the reason given>"`
-2. Write a question for the owner in a file: what was being attempted, what went wrong in plain words, and two or three options with the one you recommend. Then `crew ask --title "<the question>" --body-file <file>`.
+2. Write a question for the owner in a file, from the template `crew template question` prints: what was being attempted, what went wrong in plain words, and two or three options with the one you recommend. Leave "No." under "Can it be undone". Then `crew ask --title "<the question>" --body-file <file>`.
 
 ### `ask-owner` (questions the owner has not been shown)
 
@@ -174,6 +174,18 @@ These are questions nobody has put to the owner yet (a worker's, your own, or on
 5. `crew asked <question numbers...> --thread <new thread id>`
 
 If step 3 fails, run `crew asked --clear <question numbers...>`, so the next tick asks them.
+
+### `decide` (questions the owner has not answered for longer than they said crew should wait)
+
+The owner switched on that crew takes the recommended option of such a question, when it can be undone. A manager does that in a thread of its own; you never decide one yourself.
+
+1. `crew decide start <question numbers...>` reserves them. If it refuses, another turn has them or the owner has just answered: skip this action, do not retry.
+2. `crew brief decide <question numbers...> --start`
+3. `t3_thread_launch({ title: "Deciding for you · <repo name>", message: <what it printed, word for word>, modelSelection })`, with `modelSelection` as for a `round`.
+4. `t3_thread_group({ action: "ungroup", threadId: <new thread id> })`. If the call fails, go on.
+5. `crew decide start <question numbers...> --thread <new thread id>`
+
+If step 2 or 3 fails, do nothing else for it: the reservation frees itself after `startTimeoutMinutes`, and a later tick plans it again.
 
 ### `round` (workers stand idle while work waits, or soon will)
 
