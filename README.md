@@ -164,9 +164,12 @@ Invoices can be downloaded as PDF, so customers stop asking support for them.
 Depends on: #12, #45
 Area: billing
 Together with: #47
+Review: run
 ```
 
 A task starts only when everything it depends on is closed, questions for you included. Two tasks with the same area never run at the same time, which is how you keep agents out of each other's way. A project where that costs more than the odd merge conflict can allow more with `maxTasksPerArea`, and name the areas that must stay one at a time, such as migrations, in `singleTaskAreas`. `Together with` names small tasks in the same part of the code that one worker does in the same pull request: they start together when they are ready, the reviewer checks the change against every one of them, and all of them close when it merges. One that cannot start yet is left out, and the board says so.
+
+`Review` is only for a task whose review should differ from the project's setting (`review` under Configuration). In a project that reviews by reading, `Review: run` gives a risky change (sign-in, payments, permissions, a migration) a reviewer who runs the checks; in a project that runs them, `Review: read` gives a change a reviewer who only reads. With several tasks in one pull request, running wins: one task that is to be reviewed by running has the whole pull request reviewed so. Any value but `read` counts as `run`, so a typing error never makes a review lighter. The board shows the line on every task that has it, except drafts. It does nothing on a job.
 
 A project whose reviews wait long (a slow CI pipeline, say) can set `"stackOnReview": true`. A ready task whose only open dependency has its pull request in review then starts at once, on that pull request's branch, instead of waiting for the merge; its own pull request still goes into the base branch, and `crew merge` refuses it until that pull request has merged (its task's issue being closed is not enough). Once it has merged, the stacked branch merges the base branch and is reviewed again on the result. If the dependency goes back to work, the board says so, and the stacked branch merges the dependency's branch again once it is handed in. If the dependency is cancelled, or its pull request closes without merging, the stacked task waits and never merges, since its branch carries those unmerged commits: the board says so, and the way on is to cancel it and start it again. Stacks go one level deep: a task never starts on a branch that is itself stacked. Jobs and groups (`Together with`) are never stacked.
 
@@ -180,7 +183,7 @@ Some work ends in a result, not in a change to the code: running something long 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `checks` | from `package.json` | Commands a worker runs before handing in, and the reviewer runs again unless `review` is `"read"` |
+| `checks` | from `package.json` | Commands a worker runs before handing in, and the reviewer runs again unless the review is by reading (`review`) |
 | `requiredChecks` | `[]` | Names of CI checks on GitHub that must be green before review and merge. Without any, a change that fails its build or tests is found only by a reviewer; `crew doctor` says so |
 | `maxWorkers` / `maxReviewers` | 3 / 2 | How many run at once |
 | `maxAgents` | none | How many agents run at once in total: workers, reviewers, the after-merge agent and a manager round together. When it is reached, a free slot goes to a rework that needs a new agent first, then a review, then after-merge steps, then a new task, then a manager round. Merges never wait for it |
@@ -194,7 +197,7 @@ Some work ends in a result, not in a change to the code: running something long 
 | `heartbeatMinutes` | 30 | The safety net. The engine is woken at once when a worker or reviewer finishes or the manager changes the board; the heartbeat only catches what went silent, and pauses when the board is quiet |
 | `titlePattern` | none | Regular expression pull request titles must match |
 | `mergeMethod` | `squash` | How `crew merge` merges. `squash` makes the pull request one commit, its title the subject. `merge` keeps every commit of the branch, unchanged, under a merge commit, for a project that keeps one commit per task or checks every commit; workers and reviewers are then told that each commit must stand on its own. `crew doctor` reports any other value and `crew merge` refuses it |
-| `review` | `run` | How deep a review goes. `run`: the reviewer checks the pull request out and runs the checks again. `read`: it judges the change by reading it against the task, with the worker's pasted results as the evidence, and installs and runs nothing. With `read` a project gives up the second run of its checks, so something else should catch a break: after-merge steps that run them, or a scheduled run. `crew doctor` reports any other value, and reviewers then run the checks |
+| `review` | `run` | How deep a review goes. `run`: the reviewer checks the pull request out and runs the checks again. `read`: it judges the change by reading it against the task, with the worker's pasted results as the evidence, and installs and runs nothing. With `read` a project gives up the second run of its checks, so something else should catch a break: after-merge steps that run them, or a scheduled run. A task can ask for the other with a `Review:` line (see A task above). `crew doctor` reports any other value, and reviewers then run the checks |
 | `stackOnReview` | `false` | `true` lets a task whose only open dependency is a pull request in review start on that pull request's branch; it merges only after that pull request has merged (see Tasks above) |
 | `branchPrefix` | `t/` | Branches are `t/<issue>-<slug>` |
 | `managerRounds` | `true` | Whether the engine starts manager rounds: when workers stand idle while drafts or blocked tasks wait, and when the stock is low. `false` turns both off |
