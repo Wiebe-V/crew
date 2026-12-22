@@ -2,7 +2,7 @@
 // on, and the planner's choice. Every machine, project and board here is made up. CREW_HOME points at a throwaway folder
 // before crew's modules are loaded.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -295,6 +295,72 @@ test('a reading is kept for every project, no answer marks the host down, and th
   assert.equal(machineLoad().hosts[0].load, null);
 });
 
+/**
+ * A tick as roles/engine.md has the engine do it, with the real settings and the real record of readings: it plans, reads
+ * what `loadWanted` names (`answers`, by name; null: no answer) and plans again. Returns the last plan and what was read.
+ */
+function tick(answers, board, machine = {}) {
+  const read = [];
+  for (;;) {
+    // Planned on the clock of the readings, which are kept with the real time.
+    const p = plan({ ...snap(board), now: new Date().toISOString(), machine: { ...machineLoad(), ...machine } }, cfg());
+    if (!p.loadWanted) return { p, read };
+    const names = p.loadWanted.map((w) => w.host);
+    read.push(...names);
+    assert.equal(new Set(read).size, read.length, `no machine is asked for twice: ${read.join(', ')}`);
+    saveLoads(readLoads(JSON.stringify(Object.fromEntries(names.map((n) => [n, answers[n]]))), machineLoad().hosts ?? [], new Date().toISOString()));
+  }
+}
+const setMachines = (...hosts) => {
+  for (const f of ['load.json', 'hosts.json']) rmSync(join(home, f), { force: true });
+  writeFileSync(join(home, 'defaults.json'), JSON.stringify({ machine: { hosts: hosts.map(({ tag: _t, down: _d, load: _l, ...h }) => h) } }));
+};
+
+test('this machine, where crew cannot measure it, is asked for its load once: without an answer the numbers decide', () => {
+  setMachines();
+  // As `machineLoad` gives it on macOS, whatever system the test runs on.
+  const unmeasured = () => {
+    const file = join(home, 'load.json');
+    const kept = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+    return { askLoad: true, load: kept.readings?.here ?? null, unanswered: kept.unanswered?.here ?? null };
+  };
+  const machine = Object.defineProperties({}, Object.fromEntries(['askLoad', 'load', 'unanswered'].map((k) => [k, { enumerable: true, get: () => unmeasured()[k] }])));
+  const silent = tick({ 'main machine': null }, { issues: ready(1, 2) }, machine);
+  assert.deepEqual([silent.read, where(silent.p)], [['main machine'], ['start:1', 'start:2']]);
+  // Nor in a tick right after it, of this project or another.
+  assert.deepEqual(tick({}, { issues: ready(1) }, machine).read, []);
+  // It holds as long as a reading would, and then it is asked again.
+  const later = (minutes) => plan(snap({ issues: ready(1), hosts: [], machine: { askLoad: true, unanswered: ago(minutes) } }), cfg()).loadWanted;
+  assert.deepEqual([later(LOAD_FRESH_MINUTES - 1), later(LOAD_FRESH_MINUTES)], [undefined, [{ host: 'main machine' }]]);
+  // An answer ends it.
+  setMachines();
+  const full = tick({ 'main machine': { memoryAvailableGb: 1, memoryTotalGb: 40 } }, { issues: ready(1) }, machine);
+  assert.deepEqual([full.read, where(full.p)], [['main machine'], []]);
+});
+
+test('a second host that matters only once the first did not answer is asked too, and each only once', () => {
+  const second = host({ name: 'other', environmentId: 'env-other' }, { roles: ['worker'] });
+  setMachines(host({}, { roles: ['reviewer'] }), second);
+  const tag = machineLoad().hosts[0].tag;
+  // The rework goes on in its thread on the first host, so only that one's load is wanted at first.
+  const board = { issues: [task(2, 'in-review')], prs: [sentBack(20, 2)], runs: { 2: [worker(2, tag)] } };
+  const there = tick({ box: free(30) }, board);
+  assert.deepEqual([there.read, where(there.p)], [['box'], ['rework:20@box']]);
+  setMachines(host({}, { roles: ['reviewer'] }), second);
+  const moved = tick({ box: null, other: free(30) }, board, { load: free(9, { at: new Date().toISOString() }) });
+  assert.deepEqual([moved.read, where(moved.p), moved.p.actions[0].fresh], [['box', 'other'], ['rework:20@other'], true]);
+  // Neither answers: the work starts here, and nothing is asked a second time.
+  setMachines(host({}, { roles: ['reviewer'] }), second);
+  const none = tick({ box: null, other: null }, board, { load: free(30, { at: new Date().toISOString() }) });
+  assert.deepEqual([none.read, where(none.p)], [['box', 'other'], ['rework:20']]);
+});
+
+test('a host that did not answer is not asked again before a reading would have gone stale, though it has rested', () => {
+  const wanted = (minutes) => plan(snap({ issues: ready(1), hosts: [host({ down: ago(minutes), unanswered: ago(minutes) })], here: free(9) }), cfg()).loadWanted;
+  assert.ok(HOST_REST_MINUTES < LOAD_FRESH_MINUTES);
+  assert.deepEqual([wanted(LOAD_FRESH_MINUTES - 1), wanted(LOAD_FRESH_MINUTES)?.length], [undefined, 1]);
+});
+
 test('only an agent that really started is recorded with its reason', () => {
   const planned = { 'worker:1': { on: null, what: 'task #1', why: 'most room' }, 'worker:2': { on: 'env-box', what: 'task #2', why: 'most room' } };
   recordRunning(REPO, 1, NOW, 30, {}, { workers: 1, reviewers: 0, recent: [] }, planned);
@@ -326,6 +392,7 @@ test('a machine is three lines: its load, what runs there, and why the last agen
 test('the roles and the README describe it', () => {
   const read = (f) => readFileSync(`${KIT}/${f}`, 'utf8');
   assert.match(read('roles/engine.md'), /`loadWanted`.*\n?.*crew next --load/);
+  assert.match(read('roles/engine.md'), /\*\*Read no machine twice in one tick\.\*\*/);
   assert.match(read('roles/setup.md'), /## How much a machine may carry/);
   for (const name of ['maxWorkers', 'maxReviewers', 'minFreeGb', 'needGb', 'mainFirst']) assert.ok(read('roles/setup.md').includes(`\`${name}`), name);
   assert.ok(read('roles/setup.md').includes(`{ "worker": ${NEED_GB.worker}, "reviewer": ${NEED_GB.reviewer}, "round": ${NEED_GB.round} }`));
