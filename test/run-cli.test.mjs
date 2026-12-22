@@ -127,6 +127,9 @@ describe('crew run --dry-run', { concurrency: 3 }, () => {
 
   test('without --once it says when it looks again, and goes on', async () => {
     const m = machine({ ...board, config: { ...board.config, heartbeatMinutes: 0.02 } });
+    // It goes round the projects this machine has a record of.
+    mkdirSync(join(m.home, 'projects'));
+    writeFileSync(join(m.home, 'projects', 'acme__tools.json'), '{}');
     const child = m.start('run', '--dry-run');
     let out = '';
     const twice = new Promise((resolve, reject) => {
