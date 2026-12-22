@@ -1,0 +1,248 @@
+// `crew cleanup`, as it is run: real git, real worktrees and real processes in throwaway folders. Only `gh` is a
+// stand-in, and the process that empties the trash can be told to stop half-way, so that no test depends on timing.
+import assert from 'node:assert/strict';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { after, describe, test } from 'node:test';
+
+const CREW = fileURLToPath(new URL('../bin/crew.mjs', import.meta.url));
+const windowsOnly = process.platform === 'win32' ? false : 'only Windows refuses to rename a folder in use';
+const dir = mkdtempSync(join(tmpdir(), 'crew-trash-'));
+// Processes a failed test may have left; each is one this file started.
+const started = new Set();
+const stop = (pid) => {
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {} // already ended
+  started.delete(pid);
+};
+after(() => {
+  for (const pid of started) stop(pid);
+  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+});
+
+const put = (name, text) => {
+  writeFileSync(join(dir, name), text);
+  return join(dir, name);
+};
+// Every branch `t/<n>-...` has a merged pull request, and its task is closed.
+const fake = put('gh.mjs', `
+const args = process.argv.slice(2);
+const ok = (v) => { process.stdout.write(typeof v === 'string' ? v : JSON.stringify(v)); process.exit(0); };
+const all = args.join(' ');
+if (args[0] === 'repo') ok('PRIVATE');
+if (all.includes('pullRequests(headRefName')) {
+  const n = Number(/branch=t\\/(\\d+)/.exec(all)[1]);
+  ok({ data: { repository: { pullRequests: { nodes: [{ number: 100 + n, state: 'MERGED', isCrossRepository: false, closingIssuesReferences: { nodes: [] } }] }, task: { number: n, state: 'CLOSED' } } } });
+}
+if (args[1] === 'graphql') ok({ data: { repository: { defaultBranchRef: { name: 'main', target: { oid: 'd'.repeat(40), file: { object: { text: '{}' } } } } } } });
+process.stderr.write('unexpected request: ' + all);
+process.exit(1);
+`);
+// Loaded into crew and, through NODE_OPTIONS, into the process that empties the trash. With HOLD set, that process
+// deletes two files, writes its process id to the file HOLD names, and then stands still.
+const hook = put('preload.mjs', `
+import cp from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const spawnSync = cp.spawnSync;
+cp.spawnSync = (cmd, args, opts) => (cmd === 'gh' ? spawnSync(process.execPath, [process.env.FAKE_GH, ...args], opts) : spawnSync(cmd, args, opts));
+if (process.env.HOLD && /trash\\.mjs$/.test(process.argv[1] ?? '')) {
+  const unlinkSync = fs.unlinkSync;
+  let left = 2;
+  fs.unlinkSync = (p) => {
+    if (left === 0) {
+      fs.writeFileSync(process.env.HOLD + '.part', String(process.pid));
+      fs.renameSync(process.env.HOLD + '.part', process.env.HOLD);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
+    }
+    left -= 1;
+    unlinkSync(p);
+  };
+}
+syncBuiltinESMExports();
+`);
+
+async function until(what, fn) {
+  const end = Date.now() + 30_000;
+  while (!fn()) {
+    assert.ok(Date.now() < end, `waited 30 seconds for: ${what}`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+let made = 0;
+/** A project with an origin, a machine folder of its own, and the place its worktrees go. */
+function project() {
+  const home = join(dir, `machine ${(made += 1)}`);
+  const cwd = join(home, 'a checkout');
+  const origin = join(home, 'origin.git');
+  const trees = join(home, '.t3', 'worktrees', 'tools');
+  const trash = join(trees, '.crew-trash');
+  mkdirSync(cwd, { recursive: true });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  execFileSync('git', ['init', '-q', '--bare', origin]);
+  git('init', '-q', '-b', 'main');
+  git('remote', 'add', 'origin', origin);
+  writeFileSync(join(cwd, 'a.txt'), 'one\n');
+  writeFileSync(join(cwd, '.gitignore'), 'node_modules\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'Start');
+  git('push', '-q', 'origin', 'main');
+  /** A finished worktree on a branch of its own, with a few ignored files in it, as an install leaves. */
+  const tree = (branch) => {
+    const path = join(trees, branch.replace('/', '-'));
+    git('worktree', 'add', '-q', '-b', branch, path);
+    mkdirSync(join(path, 'node_modules', 'pkg'), { recursive: true });
+    for (let i = 0; i < 6; i += 1) writeFileSync(join(path, 'node_modules', 'pkg', `${i}.js`), 'x');
+    return path;
+  };
+  const cleanup = (env = {}) =>
+    new Promise((resolve, reject) => {
+      const all = { ...process.env, CREW_HOME: join(home, 'crew'), FAKE_GH: fake, NODE_OPTIONS: `--import=${pathToFileURL(hook).href}`, ...env };
+      execFile(process.execPath, [CREW, 'cleanup', '--min-age-minutes', '0', '--repo', 'acme/tools'], { cwd, encoding: 'utf8', env: all, windowsHide: true }, (e, out, err) => (e ? reject(new Error(err)) : resolve(JSON.parse(out))));
+    });
+  const inTrash = () => (existsSync(trash) ? readdirSync(trash) : []);
+  const saved = () => {
+    const folder = join(home, 'crew', 'leftovers', 'acme__tools');
+    return existsSync(folder) ? readdirSync(folder).map((f) => join(folder, f)) : [];
+  };
+  // Emptied, and the process that did it is done: its notes and its lock are gone too.
+  const emptied = () => until('the trash to be emptied', () => !inTrash().length && !readdirSync(join(home, 'crew', 'trash')).length);
+  return { home, git, tree, trash, cleanup, inTrash, saved, emptied };
+}
+
+/** Every file below a folder, so that "nothing is missing" can be said of all of them. */
+const filesIn = (path) => readdirSync(path, { recursive: true }).map(String).sort();
+
+/** Runs a node program and waits until it says it is ready. */
+async function running(code, cwd) {
+  const child = spawn(process.execPath, ['-e', `${code}; console.log('ready'); setInterval(() => {}, 1000)`], { cwd, stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+  started.add(child.pid);
+  await new Promise((resolve) => child.stdout.once('data', resolve));
+  return () => new Promise((resolve) => {
+    child.once('exit', resolve);
+    stop(child.pid);
+  });
+}
+
+describe('crew cleanup', { concurrency: 4 }, () => {
+  test('a worktree stays whole while a process works in it or holds a file in it open, and goes once that has ended', { skip: windowsOnly }, async () => {
+    const p = project();
+    const uses = {
+      't/1-works-in-it': (path) => running('', path),
+      't/2-works-deep-inside': (path) => running('', join(path, 'node_modules', 'pkg')),
+      't/3-holds-a-file': (path) => running(`require('fs').openSync(${JSON.stringify(join(path, 'node_modules', 'pkg', '3.js'))}, 'r')`, dir),
+    };
+    const trees = Object.keys(uses).map((branch) => ({ branch, path: p.tree(branch) }));
+    const before = trees.map((t) => filesIn(t.path));
+    const ends = await Promise.all(trees.map((t) => uses[t.branch](t.path)));
+    const out = await p.cleanup();
+    assert.deepEqual(out.removed, []);
+    for (const t of trees) {
+      assert.match(out.kept.find((k) => k.branch === t.branch).why, /It is in use/);
+      assert.ok(p.git('worktree', 'list').includes(t.branch), 'git still knows it');
+    }
+    assert.deepEqual(trees.map((t) => filesIn(t.path)), before);
+    assert.deepEqual(p.inTrash(), []);
+    await Promise.all(ends.map((end) => end()));
+    assert.equal((await p.cleanup()).removed.length, 3);
+    for (const t of trees) assert.equal(existsSync(t.path), false);
+    await p.emptied();
+  });
+
+  test('a worktree with links to a folder outside it is removed and emptied, and that folder is untouched', async () => {
+    const p = project();
+    const path = p.tree('t/5-links');
+    const outside = join(p.home, 'outside');
+    mkdirSync(join(outside, 'deep'), { recursive: true });
+    for (const f of ['keep.txt', join('deep', 'keep.txt')]) writeFileSync(join(outside, f), 'precious');
+    symlinkSync(outside, join(path, 'node_modules', 'linked'), 'junction');
+    symlinkSync(outside, join(path, 'node_modules', 'pkg', 'linked'), 'junction');
+    const out = await p.cleanup();
+    assert.equal(out.removed.length, 1);
+    assert.equal(out.removed[0].branchDeleted, true);
+    assert.equal(existsSync(path), false);
+    assert.doesNotMatch(p.git('worktree', 'list'), /t\/5-links/);
+    assert.equal(p.git('branch', '--list', 't/5-links'), '');
+    await p.emptied();
+    assert.deepEqual(filesIn(outside), ['deep', join('deep', 'keep.txt'), 'keep.txt'].sort());
+    for (const f of ['keep.txt', join('deep', 'keep.txt')]) assert.equal(readFileSync(join(outside, f), 'utf8'), 'precious');
+  });
+
+  test('it returns while the trash is being emptied, a later run finishes what was interrupted, and what crew did not put there stays', async () => {
+    const p = project();
+    const path = p.tree('t/6-many');
+    const files = filesIn(path).length;
+    const hold = join(p.home, 'hold');
+    const out = await p.cleanup({ HOLD: hold });
+    // The process that empties stands still until it is stopped below, so the command cannot have waited for it.
+    assert.equal(out.removed.length, 1);
+    assert.equal(out.deletingInBackground, 1);
+    assert.equal(existsSync(path), false);
+    await until('the emptying to be half-way', () => existsSync(hold));
+    const pid = Number(readFileSync(hold, 'utf8'));
+    started.add(pid);
+    process.kill(pid, 0); // throws when it is not running
+    assert.equal(p.inTrash().length, 1);
+    assert.equal(filesIn(join(p.trash, p.inTrash()[0])).length, files - 2, 'two files are gone, the rest is there');
+
+    // While it is at it, another run leaves the trash to it.
+    assert.equal((await p.cleanup()).deletingInBackground, 1);
+    process.kill(pid, 0);
+
+    stop(pid);
+    mkdirSync(join(p.trash, 'not-from-crew'));
+    writeFileSync(join(p.trash, 'not-from-crew', 'mine.txt'), 'mine');
+    await until('the stopped process to be gone', () => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    const later = await p.cleanup();
+    assert.deepEqual(later.removed, []);
+    assert.equal(later.deletingInBackground, 1);
+    await until('the rest to be deleted', () => p.inTrash().length === 1);
+    assert.equal(readFileSync(join(p.trash, 'not-from-crew', 'mine.txt'), 'utf8'), 'mine');
+    await until('its notes to be gone', () => !readdirSync(join(p.home, 'crew', 'trash')).length);
+    assert.equal((await p.cleanup()).deletingInBackground, undefined);
+  });
+
+  test('changes left in a worktree are saved before it goes', async () => {
+    const p = project();
+    const path = p.tree('t/7-changes');
+    writeFileSync(join(path, 'a.txt'), 'one changed\n');
+    writeFileSync(join(path, 'new.txt'), 'new\n');
+    const out = await p.cleanup();
+    assert.equal(out.removed.length, 1);
+    assert.equal(existsSync(path), false);
+    assert.equal(p.saved().length, 1);
+    assert.match(readFileSync(out.removed[0].patch, 'utf8'), /\+one changed/);
+    assert.equal(readFileSync(out.removed[0].untrackedList, 'utf8'), 'new.txt\n');
+    await p.emptied();
+  });
+
+  test('a worktree in use with changes left in it gains no saved copies, and is saved once when it goes', { skip: windowsOnly }, async () => {
+    const p = project();
+    const path = p.tree('t/8-both');
+    writeFileSync(join(path, 'a.txt'), 'one changed\n');
+    const end = await running('', path);
+    for (let i = 0; i < 2; i += 1) {
+      const out = await p.cleanup();
+      assert.match(out.kept.find((k) => k.branch === 't/8-both').why, /It is in use/);
+      assert.deepEqual(p.saved(), []);
+      assert.equal(readFileSync(join(path, 'a.txt'), 'utf8'), 'one changed\n');
+    }
+    await end();
+    const out = await p.cleanup();
+    assert.match(readFileSync(out.removed[0].patch, 'utf8'), /\+one changed/);
+    assert.equal(p.saved().length, 1);
+    await p.emptied();
+  });
+});
