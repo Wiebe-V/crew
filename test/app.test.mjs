@@ -52,7 +52,7 @@ test('a version being tried reads the App\'s settings from another folder, with 
   const copied = trialDefaults({ machine: { maxAgents: 3, app: settings } }, readApp(settings, 'defaults.json', home));
   assert.equal(copied.machine.maxAgents, undefined);
   assert.deepEqual(readApp(copied.machine.app, 'defaults.json', join(home, 'elsewhere')), readApp(settings, 'defaults.json', home));
-  assert.deepEqual(trialDefaults({ machine: { maxAgents: 3 } }, null), { machine: {} });
+  assert.deepEqual(trialDefaults({ machine: { maxAgents: 3 } }, null), { machine: { minFreeGb: 0 } });
 });
 
 // ---- signing in ----------------------------------------------------------------------------------------------------
