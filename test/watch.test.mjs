@@ -85,6 +85,9 @@ test('a limit is no standing still while the engine keeps coming back, and is on
   const { sign } = plan(snap({ ...board, machine: { maxAgents: 4, others } }), cfg());
   // Only that there is a limit: nothing of the machine or of the other project.
   assert.deepEqual(sign, { back: true, held: ['limit'] });
+  // So are the machine's limit on workers, and a machine without the memory for another agent.
+  const full = { at: NOW, memoryAvailableGb: 1, memoryTotalGb: 32 };
+  for (const machine of [{ maxWorkers: 4, others }, { load: full }]) assert.deepEqual(plan(snap({ ...board, machine }), cfg()).sign, sign, JSON.stringify(machine));
   const slow = cfg({ heartbeatMinutes: 60 });
   // Its sign is from before the task became ready, which without the limit would be standing still.
   assert.equal(still(board, { signs: signed(100, sign), since: 90, config: slow }), false);

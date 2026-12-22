@@ -44,7 +44,7 @@ test('a key file is read whatever ends its line, and a file that holds something
 
 test('a trial of a new version finds the keys where they are', () => {
   const settings = { machine: { maxAgents: 3, workerKeys: { 'acme/tools': 'k.txt' } } };
-  assert.deepEqual(trialDefaults(settings, null, readWorkerKeys(settings.machine.workerKeys, 'x', dir)), { machine: { workerKeys: { 'acme/tools': forward(join(dir, 'k.txt')) } } });
+  assert.deepEqual(trialDefaults(settings, null, readWorkerKeys(settings.machine.workerKeys, 'x', dir)), { machine: { minFreeGb: 0, workerKeys: { 'acme/tools': forward(join(dir, 'k.txt')) } } });
 });
 
 // ---- every call through lib/sh.mjs -----------------------------------------------------------------------------------

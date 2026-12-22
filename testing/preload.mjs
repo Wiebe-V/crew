@@ -1,5 +1,6 @@
 // Loaded before crew in a test (`node --import`): every `gh` it starts becomes testing/fake-github.mjs. `git` stays the
-// real one.
+// real one. The machine is a roomy one (testing/roomy.mjs).
+import './roomy.mjs';
 import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
