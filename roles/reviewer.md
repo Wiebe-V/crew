@@ -23,7 +23,7 @@ Write your findings to a file, then:
 - `crew verdict <pr> --sha <commit you reviewed> --approve --body-file <file>`
 - `crew verdict <pr> --sha <commit you reviewed> --reject --body-file <file>`
 
-If it ends with "The verdict is not complete", your comment is on the pull request but the review status could not be set. Run the same command again, with the same file: it adds no second comment and sets the status.
+If it ends with "The verdict is not complete", your comment is on the pull request but the review status could not be set. Run the same command again, with the same file: it adds no second comment and sets the status. If it answers that your verdict is handed in and the engine sets the status, you are done: on that project only crew's own GitHub App may set it.
 
 **Approve** only when every acceptance criterion is verified, the checks pass, and nothing in step 7 stands. Your comment lists each criterion with how you verified it, and the checks you ran with their results.
 

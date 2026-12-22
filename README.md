@@ -41,7 +41,7 @@ crew removes the conversation as a place where anything is kept. Every agent sta
 | A task and its acceptance criteria | A GitHub issue |
 | Whether it is ready, being worked on, in review, blocked | A label on that issue |
 | The work | A pull request that closes the issue |
-| Whether the work passed review | A commit status, `crew/review`, on the exact commit that was reviewed, set beside the reviewer's verdict comment. If setting the status fails, the comment counts: `crew merge` sets the status from it |
+| Whether the work passed review | A commit status, `crew/review`, on the exact commit that was reviewed, set beside the reviewer's verdict comment. If setting the status fails, the comment counts: `crew merge` sets the status from it. With [a GitHub identity of its own](#a-github-identity-of-its-own), only crew's App sets it |
 | When a manager round ran, and what it did | Comments on one issue labelled `manager-rounds` |
 | A question for you | An issue labelled `needs-owner` |
 | A decision | That issue, closed, with your answer |
@@ -224,7 +224,7 @@ Several projects on one machine each plan alone, so their limits add up: three p
 
 Every `crew next` writes how many agents its project runs, with the agents that tick starts, into the project's record on the machine. A project starts a new agent only while the machine has room: the limit, less what the other projects run, less what it runs itself. Its own limits still apply, merges never wait, and whoever ticks first takes the room. A count older than three of that project's heartbeats (and at least 30 minutes old) is ignored, because its engine is not ticking or it was written by a one-off run; the notes say so. `crew where` shows the limit and each project's count.
 
-What belongs to your machine and not to a repository lives in `~/.crew`: your usual models and other machines (`defaults.json`), which of those did not answer (`hosts.json`) and the secret behind their tags (`host-tags.key`), where each project's engine thread is, your private terms, the limits and pauses above, a copy of each project's board that crew commands use for at most 20 seconds (forgotten as soon as a crew command writes to GitHub; `crew next` always reads the board anew), and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
+What belongs to your machine and not to a repository lives in `~/.crew`: your usual models, other machines and where the key of crew's own GitHub App lies (`defaults.json`), which of those did not answer (`hosts.json`) and the secret behind their tags (`host-tags.key`), where each project's engine thread is, your private terms, the limits and pauses above, a copy of each project's board that crew commands use for at most 20 seconds (forgotten as soon as a crew command writes to GitHub; `crew next` always reads the board anew), and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
 
 Each project also has a **playbook**, an issue holding its standing rules in sections per role. Agents get the sections that concern them in their brief. It is short on purpose and it is not a log.
 
@@ -248,6 +248,15 @@ One desk machine runs out of memory long before it runs out of work. Workers, re
 - **The board never names it.** A run's record holds a tag only this machine can read, since a repository may be public.
 
 Know what it means: that machine holds the project's code and a key that can write to its repository. Give it a token for that repository only. Such a token may not read GitHub's checks, so crew reads commit statuses and Actions jobs instead, and a check it cannot read counts as unknown, never as passed.
+
+### A GitHub identity of its own
+
+By default crew does everything with your `gh` login. That has two costs: all your projects share one hourly limit, and the `crew/review` status can be set by anyone who can write, so also by a worker. A **GitHub App** of your own solves both. It is optional, and set up per project: name it under `machine.app` in `defaults.json`, with where its private key lies. [`roles/setup.md`](roles/setup.md), "A GitHub identity of its own", has the steps and the exact permissions.
+
+- **Who acts as whom is one table** (`lib/identity.mjs`). The engine's commands and the readings of the board act as the App; your manager's writing and everything workers and reviewers run stay with the login.
+- **Only the App's review status counts.** A reviewer hands its verdict in as a comment. The engine checks that it answers a review the engine itself started, on that commit, by someone with write access, and then sets the status. One set by anyone else counts for nothing in crew, and after `crew protect --app` not for GitHub either.
+- **crew believes its own App, and no other.** What it writes counts as the project's; GitHub must say the author is that App, since a person could carry its name.
+- **The key stays where you put it.** crew asks for a token of an hour, for one repository, each time a command needs one, and keeps it in memory. `crew doctor` says what the installation may do and what is more than crew needs.
 
 ### Recurring chores
 
@@ -280,7 +289,7 @@ Do not switch a private crew project to public. Start a new repository from its 
 ## What it does not do
 
 - **It does not replace CI.** A reviewer runs the project's checks on the pull request's own commit. Two pull requests that each pass can still break each other once both are merged. A CI run on the default branch catches that; when it fails, file a task.
-- **It is not a security boundary between agents.** They all act as you on GitHub, so the review status is a process rule that GitHub enforces on merges, not a wall an agent could not climb.
+- **It is not a security boundary between agents.** They run as you on your machine. Without an App of its own they also all act as you on GitHub, so any of them could set the review status. With one, a status set with your login no longer merges anything, but an agent that set out to could still post a verdict in a reviewer's place, run the engine's commands, or read the key file. It guards against mistakes, not against a hostile agent on the same machine.
 - **It runs where T3 Code runs.** The board is on GitHub, but each project's engine thread is on one machine. While that machine is off, nothing new starts and nothing merges, also with a second machine.
 - **It is not cheap per task.** Every task costs at least a worker and a reviewer. What you save is the coordinator: no conversation that grows for days, and no work redone because something was forgotten.
 

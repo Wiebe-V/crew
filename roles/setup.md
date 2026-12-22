@@ -132,6 +132,56 @@ These settings never go into a repository. A wrong one is refused by name on the
 
 To stop using a machine, set `until` to today, wait until `crew host` shows no agents on it, and then take it out of the list. Taken out sooner, its agents can no longer be reached.
 
+## A GitHub identity of its own
+
+Without this, everything crew does on GitHub is done with the owner's `gh` login. All projects then share that login's limits (5,000 requests and 5,000 GraphQL points an hour), and the review status that lets a pull request merge is one that anyone who can write may set, a worker included. A **GitHub App** of the owner's gives crew its own limits per account it is installed on, and makes the review status the App's alone. It is optional; projects without it work as before.
+
+Tell the owner first what they are asked for: about five minutes in the browser, once. **Whoever has the App's private key can do everything the App may do**, so it gets only the permissions below, only on the crew's repositories, and its key stays in one file on this machine. It never goes through a chat, a task or a repository.
+
+**The owner, in the browser:**
+
+1. **Make the App:** GitHub, Settings, Developer settings, GitHub Apps, New GitHub App. Any free name (it shows as the author of the engine's comments) and any homepage address. Turn *Webhook, Active* off. Under *Repository permissions* set exactly these, and nothing under *Organization* or *Account*:
+
+   | Permission | Access | For |
+   |---|---|---|
+   | Contents | Read and write | merging, and deleting a merged branch |
+   | Issues | Read and write | labels, comments, closing tasks |
+   | Pull requests | Read and write | comments and merging |
+   | Commit statuses | Read and write | `crew/review` and `crew/after-merge` |
+   | Checks | Read | the CI checks that must be green |
+   | Metadata | Read | GitHub sets this one itself |
+   | Workflows | Read and write | only when pull requests here change files in `.github/workflows`; GitHub refuses to merge those without it |
+
+   Choose *Only on this account*, unless projects of another account will use it too. The page it then shows has the **App ID**; the App's address ends in its **slug** (`github.com/apps/<slug>`).
+2. **Make a private key** on that same page (*Generate a private key*). The browser downloads a `.pem` file. Have the owner move it to `~/.crew/app-key.pem`, so that no copy stays in the downloads folder.
+3. **Install it** (*Install App*) on the account, with *Only select repositories* and the crew's repositories picked. The address of the page after that ends in the **installation's number** (`.../installations/<number>`). An App on several accounts has a number for each.
+
+**You, on this machine:** add it to `~/.crew/defaults.json`. A `keyFile` without a folder is looked for in `~/.crew`.
+
+```json
+{
+  "machine": {
+    "app": {
+      "slug": "<slug>",
+      "id": 123456,
+      "keyFile": "app-key.pem",
+      "projects": { "<owner>/<repository>": { "installation": 7890123 } }
+    }
+  }
+}
+```
+
+A project not listed goes on as before, so projects can move over one at a time. **Move one while nothing of it is in review:** a review started before the change was not recorded by the App, so its verdict does not count and the commit is reviewed again.
+
+1. Add the project to `projects` and run `crew doctor` in it. `app` in its output says what the installation may do; `problems` names what is missing, what is too wide, and a key that does not work. Do not go on before the App's problems are gone, except the one that names `crew protect --app`.
+2. Run `crew next`. When it prints a plan, the App can read the board.
+3. `crew protect --app`. From now on GitHub merges only what carries a `crew/review` status set by the App. `crew protect --no-app` takes that back; `crew protect` alone leaves it as it is.
+4. Any other machine whose agents work on this project (see "Add a second machine") must believe what the App writes, or its workers miss what the engine recorded. Give it the same `app` entry **without `id` and `keyFile`**, and with `{}` for each project. Never copy the key there.
+
+What changes then: the engine's commands and the reading of the board (`crew next`, `claim`, `review-start`, `merge`, `board` and the like) act as the App. What the manager writes for the owner, set-up, and everything a worker or reviewer runs stay with the login. `crew verdict` posts its comment only, and the engine sets the status on its next tick, after checking that the verdict answers a review it started itself and was given by someone with write access.
+
+If the key may have leaked, the owner deletes it on the App's page and makes a new one. Everything signed with the old one stops working within the hour.
+
 ## Changing things later
 
 - **Limits and checks** (`maxWorkers`, `checks`, `titlePattern`, ...) are in the project's `.crew/config.json`. Change them through a task, like any other change to the repository.
