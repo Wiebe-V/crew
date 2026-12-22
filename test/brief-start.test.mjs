@@ -37,6 +37,7 @@ const board = {
     issue(20, 'Move the data', ['task', 'job', 'in-review'], { comments: [said(jobReportComment('done', 'Moved.', AT))] }),
     issue(30, 'Which colour?', ['needs-owner'], { body: 'Red or blue?' }),
     issue(31, 'Which size?', ['needs-owner'], { body: 'Large or small?' }),
+    issue(32, 'Which word?', ['needs-owner', 'asked'], { body: '## Recommended\n\nOption 1.\n\n## Can it be undone\n\nYes: change it back.\n', comments: [said(`Shown. ${marker('asked', { thread: 'th-32', at: AT })}`)] }),
     issue(99, 'Finished', ['task'], { state: 'CLOSED' }),
   ],
   prs: [{ number: 40, title: LONG, url: 'https://example.test/pr/40', body: 'Closes #15', headRefName: 't/15-add-the-footer', headRefOid: 'f'.repeat(40), isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', updatedAt: AT, closingIssuesReferences: [{ number: 15 }], statusCheckRollup: [], comments: [], state: 'OPEN' }],
@@ -97,7 +98,8 @@ const FORMS = [
   // Left to the head: the message pins the commit, so a merge in between does not move it.
   { ask: ['after-merge'], names: ['after-merge', '--sha', SHA], who: `You are the crew after-merge agent on acme/tools, for commit ${SHA} on main.`, ends: ['RESULT: ok', 'RESULT: broken=<one-line reason>', 'RESULT: blocked=<one-line reason>'] },
   { ask: ['round'], who: 'You are the crew manager for acme/tools, for one manager round.', ends: [] },
-  { ask: ['inbox'], who: 'You are the crew manager for acme/tools, for the open questions that work is waiting on: #31 and #30.', ends: [] },
+  { ask: ['inbox'], who: 'You are the crew manager for acme/tools, for the open questions that work is waiting on: #32, #31 and #30.', ends: [] },
+  { ask: ['decide', '32'], who: 'You are the crew manager for acme/tools, to decide what the owner left unanswered: #32.', ends: [] },
 ];
 
 // Each form runs the command three times, so a few forms go side by side.
@@ -131,7 +133,7 @@ test('--start may come before the words, and --repo goes into the command', asyn
 });
 
 test('a start message is refused for the reasons the brief is', async () => {
-  const held = { ...board, issues: board.issues.filter((i) => i.number !== 31).map((i) => (i.number === 30 ? { ...i, body: 'Depends on: #13\n\nRed or blue?' } : i)) };
+  const held = { ...board, issues: board.issues.filter((i) => ![31, 32].includes(i.number)).map((i) => (i.number === 30 ? { ...i, body: 'Depends on: #13\n\nRed or blue?' } : i)) };
   const waits = { from: file('waits.json', JSON.stringify(held)) };
   const cases = [
     [['worker', '99'], /#99 is not an open task\./],
@@ -162,12 +164,12 @@ test('the engine starts every agent and thread from a start message, never from 
   // Every command it is told to run, that is every one with an argument or a form of its own.
   const commands = [...engine.matchAll(/`crew brief ([^`]*)`/g)].map((m) => m[1]).filter((c) => c !== 'worker');
   assert.deepEqual(commands.filter((c) => !c.endsWith('--start')), []);
-  for (const form of ['worker <issue>', 'reviewer <pr>', 'reviewer --job <issue>', 'rework <pr>', 'rework --job <issue>', 'after-merge --sha <sha>', 'inbox', 'round']) {
+  for (const form of ['worker <issue>', 'reviewer <pr>', 'reviewer --job <issue>', 'rework <pr>', 'rework --job <issue>', 'after-merge --sha <sha>', 'inbox', 'decide <question numbers...>', 'round']) {
     assert.ok(commands.some((c) => c.startsWith(form)), form);
   }
   assert.doesNotMatch(engine, /that text|the text it prints|rework text/);
   // Every call that starts an agent or a thread, and the rework sent to a worker's own thread.
-  assert.equal(engine.match(/(task|message): <what it printed, word for word>/g).length, 6);
+  assert.equal(engine.match(/(task|message): <what it printed, word for word>/g).length, 7);
 });
 
 test('the worker role leaves where the branch starts to the brief', () => {

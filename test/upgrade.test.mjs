@@ -23,7 +23,7 @@ const forward = (path) => path.replace(/\\/g, '/');
 
 /** A version that does everything right, on a board of its own; `broken` replaces the answer to some commands. */
 function fakeVersion(broken = {}) {
-  const on = { task: null, job: null, question: null, pr: null, approved: false };
+  const on = { task: null, job: null, question: null, undoable: null, pr: null, approved: false };
   let next = 100;
   const calls = [];
   const crew = async (args, { input } = {}) => {
@@ -32,7 +32,8 @@ function fakeVersion(broken = {}) {
     if (broken[cmd]) return broken[cmd](args, on);
     const ok = (v) => ({ code: 0, out: typeof v === 'string' ? v : JSON.stringify(v), err: '' });
     if (cmd === 'task') return ok({ issue: (on[args.includes('--job') ? 'job' : 'task'] = next++) });
-    if (cmd === 'ask') return ok({ question: (on.question = next++) });
+    if (cmd === 'ask') return ok({ question: (on[args.includes('--undo') ? 'undoable' : 'question'] = next++) });
+    if (cmd === 'decide') return ok({ left: Number(a) });
     if (cmd === 'submit') return ok({ pr: `https://example.test/pull/${(on.pr = next++)}` });
     if (cmd === 'verdict' && a !== '--job') on.approved = true;
     if (cmd === 'review-start') return ok({ sha: 'a'.repeat(40) });
@@ -42,7 +43,7 @@ function fakeVersion(broken = {}) {
     if (cmd === 'role') return ok('run crew next');
     if (cmd === 'brief') {
       if (args.includes('--start')) return ok(`node "/v/bin/crew.mjs" brief ${a}`);
-      return ok(`#${on.task} #${on.job} #${on.question} #${on.pr} #${b} RESULT: pr= RESULT: approved RESULT: report=done RESULT: ok crew round done`);
+      return ok(`#${on.task} #${on.job} #${on.question} #${on.pr} #${b} RESULT: pr= RESULT: approved RESULT: report=done RESULT: ok crew round done crew decide`);
     }
     return ok({});
   };
@@ -60,12 +61,12 @@ test('a version that works passes its trial: a plan, a brief of each kind, a sta
   assert.equal(r.failed, null);
   assert.equal(r.ok, true);
   const briefs = new Set(r.calls.filter((c) => c.args[0] === 'brief').map((c) => [c.args[1], c.args[2] === '--job' ? 'job' : ''].join(' ').trim()));
-  assert.deepEqual([...briefs].sort(), ['after-merge', 'inbox', 'reviewer', 'reviewer job', 'rework', 'rework job', 'round', 'worker']);
+  assert.deepEqual([...briefs].sort(), ['after-merge', 'decide', 'inbox', 'reviewer', 'reviewer job', 'rework', 'rework job', 'round', 'worker']);
   for (const c of ['next', 'claim', 'submit', 'review-start', 'verdict', 'wait', 'release']) assert.ok(r.calls.some((x) => x.args[0] === c), c);
   assert.equal(r.calls.some((c) => c.args[0] === 'merge'), false, 'a trial merges nothing');
   // Tidied before, for what an earlier trial left, and after, with everything this one made.
   assert.deepEqual(r.closed[0], []);
-  assert.deepEqual(r.closed[1].sort(), [r.on.task, r.on.job, r.on.question, r.on.pr].sort());
+  assert.deepEqual(r.closed[1].sort(), [r.on.task, r.on.job, r.on.question, r.on.undoable, r.on.pr].sort());
 });
 
 test('a version whose planner is broken fails its trial, and what the trial made is closed', async () => {
@@ -147,9 +148,10 @@ if (cmd === 'review-start') ok({ sha: 'a'.repeat(40) });
 if (cmd === 'verdict' && a !== '--job') ok({ v: set('approved', 1) });
 if (cmd === 'next') ok({ actions: get('approved') ? [{ do: 'merge', pr: 4 }] : get('pr') ? [{ do: 'review', pr: 4 }] : [{ do: 'start', issue: 1 }] });
 if (cmd === 'release') ok({ released: Number(a) });
+if (cmd === 'decide') ok({ left: Number(a) });
 if (cmd === 'wait') ok({ waiting: Number(a), state: 'blocked' });
 if (cmd === 'role') ok('crew next');
-if (cmd === 'brief') ok(args.includes('--start') ? 'node "' + me + '" brief ' + a : '#1 #2 #3 #4 RESULT: pr= RESULT: approved RESULT: report=done RESULT: ok crew round done');
+if (cmd === 'brief') ok(args.includes('--start') ? 'node "' + me + '" brief ' + a : '#1 #2 #3 #4 RESULT: pr= RESULT: approved RESULT: report=done RESULT: ok crew round done crew decide');
 ok({});
 `;
 
