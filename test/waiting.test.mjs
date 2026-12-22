@@ -68,11 +68,13 @@ test('the recorded board: no place is held by an ended worker, no rework starts,
 test('the recorded board, once the fix is closed: each goes on as a rework of its own pull request, in its own thread', () => {
   // The fix has merged: the base branch has a new commit, whose checks may still be running or have passed.
   for (const base of [main('pending', 2), main('green', 10)]) {
-    const p = plan(recorded({ fixed: true, base }), cfg());
+    const p = plan(recorded({ fixed: true, base }), cfg({ maxWorkers: 5 }));
     const reworks = of(p, 'rework');
     assert.deepEqual(reworks.map((r) => [r.issue, r.pr, r.reason, r.thread]), WAITING.map((n) => [n, n + 40, 'waited', `T${n}`]));
     assert.match(reworks[0].detail, /waited for #45, which is closed: merge main, run the checks and hand in/);
     assert.ok(!of(p, 'start').some((a) => WAITING.includes(a.issue)), 'none starts anew');
+    // Each is a worker at work, so no more go on at once than the project allows workers.
+    assert.deepEqual(of(plan(recorded({ fixed: true, base }), cfg({ maxWorkers: 2 })), 'rework').map((r) => r.issue), WAITING.slice(0, 2));
   }
 });
 
@@ -93,7 +95,7 @@ test('no rework starts for a check the base branch fails too, said once, whether
   assert.equal(said.length, 1);
   assert.match(said[0], /fails on main itself \(bbbbbbb\), so no rework starts for it on #61, #62, #63, #64, #65\. #45 passes it/);
   // Mended on the base branch: the pull requests that still show the old failure go back to their workers.
-  const mended = plan({ ...b, base: main('green', 10) }, cfg());
+  const mended = plan({ ...b, base: main('green', 10) }, cfg({ maxWorkers: 5 }));
   assert.deepEqual(of(mended, 'rework').map((r) => [r.issue, r.reason]), WAITING.map((n) => [n, 'checks']));
 });
 
@@ -180,7 +182,7 @@ test('a wait ends with the next worker, does not count as a failed attempt, and 
   assert.equal(silent.actions[0].fresh, true);
 });
 
-test('waiting after-merge steps get the next free place, before reworks, reviews and new tasks', () => {
+test('waiting after-merge steps get the next free place, before priority tasks, reworks, reviews and new tasks', () => {
   const afterMerge = { sha: 'a'.repeat(40), state: 'queued', at: ago(5), ref: null, earlier: null };
   const b = board({
     issues: [task(1, 'in-progress'), task(2, 'in-review'), task(3, 'in-review'), task(4, 'ready', { priority: true })],
@@ -192,7 +194,8 @@ test('waiting after-merge steps get the next free place, before reworks, reviews
   const next = (maxAgents) => kinds(plan(b, cfg({ maxAgents })));
   assert.deepEqual(next(1), []);
   assert.deepEqual(next(2), ['after-merge:']);
-  assert.deepEqual(next(3), ['rework:2', 'after-merge:']);
+  assert.deepEqual(next(3), ['after-merge:', 'start:4']);
+  assert.deepEqual(next(4), ['rework:2', 'after-merge:', 'start:4']);
 });
 
 test('a brief names the check it fixes, also one with a comma in its name', () => {

@@ -11,6 +11,7 @@ const home = mkdtempSync(join(tmpdir(), 'crew-snapshot-'));
 process.env.CREW_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
+await import('../testing/roomy.mjs');
 const { answer } = await import('../testing/fake-github.mjs');
 const { fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, SNAPSHOT_REUSE_MS } = await import('../lib/snapshot.mjs');
 const { limiter, MAX_AT_ONCE, setAfterWrite, sh } = await import('../lib/sh.mjs');

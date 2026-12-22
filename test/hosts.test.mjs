@@ -204,7 +204,8 @@ test('a start, a review, a rework by a new agent and a round on a host carry a c
   const rejected = (n, issue) => pr(n, issue, { review: { state: 'FAILURE', at: ago(5) }, verdicts: [{ result: 'reject', sha: `sha${n}`, at: ago(5) }] });
   const s = snap({ issues: [task(1, 'ready', { together: [2] }), task(2, 'ready'), task(3, 'in-review'), task(4, 'in-review'), task(5, 'draft')], prs: [pr(30, 3), rejected(40, 4)], hosts: [host({ minFreeGb: 4 })] });
   const [rework, review, start, round] = messaged(s, cfg());
-  assert.deepEqual([start.host, start.minFreeGb, start.target], ['box', 4, target]);
+  // How full the host is was weighed by the planner: the engine reads nothing more before it starts one.
+  assert.deepEqual([start.host, start.minFreeGb, start.target], ['box', undefined, target]);
   assert.match(start.message, /^You are a crew worker on acme\/tools, for task #1 "task 1", together with #2\./);
   assert.ok(start.message.includes(`\n${THERE} brief worker 1 --also 2\n`), start.message);
   assert.deepEqual(review.target, { ...target, model: 'small' });
@@ -296,7 +297,7 @@ test('crew board and crew overview show what runs here and on each host apart', 
   const row = projectRow({ record: { repo: REPO }, cfg: c, snap: s, p, needsALook: 0 });
   const machine = { maxAgents: null, running: 1, stale: [], hosts: [{ name: 'box', inDate: true, until: null, down: true, downSince: ago(5), agents: 5, maxAgents: 10 }, { name: 'old', inDate: false, until: '2025-12-31', down: false, agents: 0, maxAgents: 2 }] };
   const out = overviewText({ machine, projects: [row], now: NOW });
-  assert.match(out, /^ {2}On box: 5\/10 agents · marked down since 2026-01-01 11:55 UTC$/m);
+  assert.match(out, /^ {2}On box: 5\/10 agents · left out since 2026-01-01 11:55 UTC: it did not answer$/m);
   assert.match(out, /^ {2}On old: 0\/2 agents · past its date \(2025-12-31\): nothing new starts there$/m);
   assert.match(out, /^ {2}Running here: workers 1\/3,.*\n {2}Running on box: workers 2, reviewers 0; 2 agents in total$/m);
 });
@@ -331,7 +332,8 @@ test('a run keeps its machine when a later call about it names none', () => {
 test('crew host lists the hosts, and marks one down and up again', () => {
   defaults({ hosts: [setting(host({ until: '2020-01-01' })), setting(host({ name: 'my other', environmentId: 'env-2', maxAgents: 3 }))] });
   recordRunning('acme/tools', 1, new Date().toISOString(), 30, { 'env-2': 2 });
-  const [box, other] = crewHost('down', 'My', 'Other');
+  const [box, other] = crewHost('down', 'My', 'Other', '--reason', 'no answer');
+  assert.equal(other.downWhy, 'no answer');
   assert.deepEqual([box.name, box.inDate, box.down, box.agents], ['box', false, false, 0]);
   assert.deepEqual([other.name, other.inDate, other.down, other.agents, other.maxAgents, other.projects], ['my other', true, true, 2, 3, [REPO]]);
   assert.equal(crewHost()[1].down, true);
