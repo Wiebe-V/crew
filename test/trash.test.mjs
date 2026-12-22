@@ -43,13 +43,15 @@ process.stderr.write('unexpected request: ' + all);
 process.exit(1);
 `);
 // Loaded into crew and, through NODE_OPTIONS, into the process that empties the trash. With HOLD set, that process
-// deletes two files, writes its process id to the file HOLD names, and then stands still.
+// deletes two files, writes its process id to the file HOLD names, and then stands still. With DONE set, it writes
+// the file DONE names when it ends.
 const hook = put('preload.mjs', `
 import cp from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 const spawnSync = cp.spawnSync;
 cp.spawnSync = (cmd, args, opts) => (cmd === 'gh' ? spawnSync(process.execPath, [process.env.FAKE_GH, ...args], opts) : spawnSync(cmd, args, opts));
+if (process.env.DONE && /trash\\.mjs$/.test(process.argv[1] ?? '')) process.on('exit', () => fs.writeFileSync(process.env.DONE, ''));
 if (process.env.HOLD && /trash\\.mjs$/.test(process.argv[1] ?? '')) {
   const unlinkSync = fs.unlinkSync;
   let left = 2;
@@ -190,9 +192,13 @@ describe('crew cleanup', { concurrency: 4 }, () => {
     assert.equal(p.inTrash().length, 1);
     assert.equal(filesIn(join(p.trash, p.inTrash()[0])).length, files - 2, 'two files are gone, the rest is there');
 
-    // While it is at it, another run leaves the trash to it.
-    assert.equal((await p.cleanup()).deletingInBackground, 1);
+    // While it is at it, another run leaves the trash to it. That run's own process must have ended before the first is
+    // stopped, or it would take over and finish the trash before the later run below.
+    const done = join(p.home, 'done');
+    assert.equal((await p.cleanup({ DONE: done })).deletingInBackground, 1);
+    await until('the second process to give up', () => existsSync(done));
     process.kill(pid, 0);
+    assert.equal(filesIn(join(p.trash, p.inTrash()[0])).length, files - 2, 'the second process deleted nothing');
 
     stop(pid);
     mkdirSync(join(p.trash, 'not-from-crew'));
