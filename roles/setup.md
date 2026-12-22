@@ -71,7 +71,7 @@ Agents write nearly everything a crew project publishes: issues, comments, pull 
 
 - **Private terms (set this up).** `~/.crew/private-terms.txt` lists what must never appear in a public repository: one term per line, either plain text or a regular expression between slashes, `#` for comments. Put in it the names of the owner's private projects and products, host and server names, account names, and a pattern for local paths (for example `/[A-Za-z]:[\\/]+Users[\\/]/` and `/\/home\/[a-z]/`). crew refuses to send any text that matches to a public repository, and refuses to push commits that do. `crew doctor` complains when a public repository has no such list. Ask the owner what belongs on it if you are not sure; a term too many costs a reworded sentence, a term too few costs a leak.
 - **Code from outside is never run.** A pull request from a fork is not reviewed, checked out or merged by crew. It is listed in the board's notes for a person.
-- **Strangers are not believed.** Comments by people without write access are not shown to agents and cannot change what the engine does.
+- **Strangers are not believed.** Comments by people without write access are not shown to agents and cannot change what the engine does, and an issue such a person opened or edited last is never a task, also with the `task` label.
 
 **Never switch a private crew project to public.** Its issues, pull requests and comments were written when nobody outside could read them, and pull requests cannot be deleted. To publish a project, create a new repository from its current files and start its board fresh.
 

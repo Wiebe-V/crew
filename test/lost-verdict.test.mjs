@@ -60,7 +60,7 @@ test('a status call that keeps failing ends in an error, and a second run adds n
   assert.throws(() => verdict(first), (e) => e instanceof CrewError && /The verdict is not complete/.test(e.message) && /Run the same command again/.test(e.message));
   assert.equal(first.calls.filter((c) => c.comment).length, 1);
   // The comment is now on the pull request: the second run reads it back as a marker.
-  const posted = readMarkers([{ body: first.calls[0].comment, createdAt: ago(1), authorAssociation: 'MEMBER' }], 'verdict');
+  const posted = readMarkers([{ body: first.calls[0].comment, createdAt: ago(1), authorAssociation: 'MEMBER', canWrite: true }], 'verdict');
   const second = github(0);
   assert.deepEqual(verdict(second, prAt({ verdicts: posted })), { commented: false });
   assert.deepEqual(second.calls, [{ status: 'success' }]);
@@ -133,7 +133,7 @@ test('a marker for an older commit, older than the review\'s start, or by an aut
   assert.deepEqual(stranger.verdicts, []);
   still(stranger);
   // The same comment by someone with write access counts.
-  const member = normalisePr({ ...raw, comments: raw.comments.map((c) => ({ ...c, authorAssociation: 'MEMBER' })) }, cfg(), new Set([4]));
+  const member = normalisePr({ ...raw, comments: raw.comments.map((c) => ({ ...c, authorAssociation: 'MEMBER', canWrite: true })) }, cfg(), new Set([4]));
   assert.deepEqual(kinds(planFor(member)), ['merge']);
 });
 
