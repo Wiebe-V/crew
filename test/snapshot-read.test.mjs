@@ -339,3 +339,47 @@ test('crew next reads the board anew, and every command forgets the kept copy wh
   assert.doesNotMatch(next, /loadSnapshot\(ctx, \w+\)/);
   assert.match(source, /setAfterWrite\(\(\) => forgetSnapshot\(ctx\.slug\)\)/);
 });
+
+// ---- a check that may fail everywhere, and work that waits ---------------------------------------------------------
+
+const checked = { ...cfg, requiredChecks: ['audit'] };
+const failing = (over = {}) => {
+  const b = board();
+  b.prs[0].statusCheckRollup = [{ __typename: 'CheckRun', name: 'audit', status: 'COMPLETED', conclusion: 'FAILURE', completedAt: at(15) }];
+  b.base = { oid: 'b'.repeat(40), committedDate: at(90), statusCheckRollup: { contexts: { nodes: [{ __typename: 'CheckRun', name: 'audit', status: 'COMPLETED', conclusion: 'FAILURE', completedAt: at(80) }, { __typename: 'StatusContext', context: 'lint', state: 'SUCCESS', createdAt: at(81) }] } } };
+  return { ...b, ...over };
+};
+
+test('the base branch\'s checks are read only when a pull request fails a required one, with when each finished', async () => {
+  const quiet = fakeGitHub(board());
+  assert.equal((await fetchSnapshot(ctx, checked, io(quiet))).base, null);
+  assert.ok(!quiet.calls.some((c) => c.op === 'BaseChecks'));
+  const snap = await fetchSnapshot(ctx, checked, io(fakeGitHub(failing())));
+  assert.deepEqual(snap.base, { sha: 'b'.repeat(40), at: at(90), checks: [{ name: 'audit', state: 'failed', at: at(80) }, { name: 'lint', state: 'green', at: at(81) }] });
+  assert.deepEqual(snap.prs[0].checks, [{ name: 'audit', state: 'failed', at: at(15) }]);
+  assert.ok(!plan({ ...snap, now: NOW }, checked).actions.some((a) => a.do === 'rework'));
+});
+
+test('with a key that may not read checks, the base branch\'s come from its statuses and its Actions jobs', async () => {
+  const audit = (minutesAgo) => [{ name: 'audit', status: 'completed', conclusion: 'failure', completed_at: at(minutesAgo) }];
+  const b = failing({ limited: true, sha: 'b'.repeat(40), jobs: audit(15), baseJobs: audit(80) });
+  const snap = await fetchSnapshot(ctx, checked, io(fakeGitHub(b)));
+  assert.deepEqual(snap.base, { sha: 'b'.repeat(40), at: at(90), checks: [{ name: 'audit', state: 'failed', at: at(80) }] });
+});
+
+test('a worker\'s wait and the check a brief fixes are read from the board', async () => {
+  const b = board();
+  const waits = b.issues.find((i) => i.number === 10);
+  waits.comments = [said(`Waiting for #14. ${marker('wait', { on: [14], pr: 40 })}`, 3)];
+  waits.body = brief('Fixes check: audit');
+  const snap = await fetchSnapshot(ctx, cfg, io(fakeGitHub(b)));
+  assert.deepEqual(snap.waits[10], [{ at: at(3), on: [14], pr: 40 }]);
+  assert.equal(snap.issues.find((i) => i.number === 10).fixesCheck, 'audit');
+});
+
+test('a draft that names the check it fixes is found while a pull request fails that check', async () => {
+  const b = failing();
+  b.issues.find((i) => i.number === 22).body = brief('Fixes check: audit');
+  const p = plan({ ...(await fetchSnapshot(ctx, checked, io(fakeGitHub(b)))), now: NOW }, checked);
+  assert.match(p.notes.join('\n'), /audit fails on main itself.*#22 fixes it and goes before everything else, but #22 is still a draft/);
+});

@@ -6,8 +6,9 @@
 // lastEditedAt?, createdAt, updatedAt, closedAt? }`; a comment: `{ body, createdAt, updatedAt?, id?, authorAssociation,
 // author? }`. A pull request as GraphQL gives it, with `comments` and `statusCheckRollup` as plain lists. What was left
 // out is by the owner. Also: `config` (the settings on the default branch), `files` (other files there, by path), `sha`
-// (its head), `statuses` (of a commit of it), `rights` (login to permission), `compared`, `visibility`, `limited` (a key
-// that may not read checks) with `prStatuses`, `jobs` and `actions`, `cards` (of the GitHub Project), and
+// (its head), `base` (that commit with its checks, as GraphQL gives it), `statuses` (of a commit of it), `rights` (login to permission), `compared`, `visibility`, `limited` (a key
+// that may not read checks) with `prStatuses`, `jobs` and `actions` of the pull requests' commits and `baseJobs` of the
+// default branch's, `cards` (of the GitHub Project), and
 // `refuse(args)`, which makes a call fail with what it returns, and `elsewhere`, the boards of other repositories by
 // `owner/name`.
 import { createHash } from 'node:crypto';
@@ -96,16 +97,19 @@ function rest(b, path) {
     return text == null ? none : ok({ content: Buffer.from(text).toString('base64') });
   }
   if ((m = /^commits\/([^/]+)\/statuses$/.exec(p))) return ok(((b.prs ?? []).some((x) => x.headRefOid === m[1]) ? b.prStatuses : b.statuses)?.map((s) => ({ ...s, creator: user(actor(s.creator)) })) ?? []);
-  if (/^commits\/[^/]+\/status$/.test(p)) return ok({ state: 'pending', statuses: b.prStatuses ?? [] });
-  if (/^commits\/[^/]+$/.test(p)) return ok({ sha });
+  const isHead = (ref) => (b.prs ?? []).some((x) => x.headRefOid === ref);
+  if ((m = /^commits\/([^/]+)\/status$/.exec(p))) return ok({ state: 'pending', statuses: (isHead(m[1]) && b.prStatuses) || [] });
+  if (/^commits\/[^/]+$/.test(p)) return ok({ sha, commit: { committer: { date: b.base?.committedDate ?? null } } });
   // What `--jq` leaves of a comparison (lib/outdated.mjs): not behind, unless the board says which files each side changed.
   if ((m = /^compare\/(.+)$/.exec(p))) return ok(b.compared?.[m[1]] ?? { ahead_by: 0, files: [] });
   if (p === 'rulesets') return ok([]);
   if (p === 'actions/runs') {
+    if (!isHead(get('head_sha'))) return ok({ workflow_runs: b.baseJobs ? [{ id: 9, workflow_id: 1, event: 'push', run_number: 9 }] : [] });
     // The older run of the same workflow failed, and does not count.
     return b.actions === false ? { status: 403, value: { message: 'Resource not accessible by personal access token' } } : ok({ workflow_runs: [8, 7].map((id) => ({ id, workflow_id: 1, event: 'pull_request', run_number: id })) });
   }
   if (p === 'actions/runs/7/jobs') return ok({ jobs: [{ name: 'ci / test', status: 'completed', conclusion: 'failure' }] });
+  if (p === 'actions/runs/9/jobs') return ok({ jobs: b.baseJobs });
   if (p === 'actions/runs/8/jobs') return ok({ jobs: b.jobs ?? [] });
   if ((m = /^collaborators\/(.+)\/permission$/.exec(p))) return b.rights?.[m[1]] ? ok({ permission: b.rights[m[1]] }) : none;
   return null;
@@ -124,7 +128,7 @@ function graphql(b, args, input) {
   const pull = (p) => {
     const rollup = p.statusCheckRollup ?? [
       ...(b.prStatuses ?? []).map((s) => ({ __typename: 'StatusContext', context: s.context, state: s.state.toUpperCase(), createdAt: s.created_at, creator: actor(s.creator) })),
-      ...(b.jobs ?? []).map((j) => ({ __typename: 'CheckRun', name: j.name, status: j.status.toUpperCase(), conclusion: (j.conclusion ?? '').toUpperCase() })),
+      ...(b.jobs ?? []).map((j) => ({ __typename: 'CheckRun', name: j.name, status: j.status.toUpperCase(), conclusion: (j.conclusion ?? '').toUpperCase(), completedAt: j.completed_at ?? null })),
     ];
     // GitHub gives the rest of the answer, and null for each check it refuses.
     if (b.limited) errors.push({ type: 'FORBIDDEN', path: ['repository', 'pullRequests', 'nodes', 0, 'statusCheckRollup', 'contexts', 'nodes', 0], message: 'Resource not accessible by personal access token' });
@@ -149,6 +153,9 @@ function graphql(b, args, input) {
       repository[`i${n}`] = i ? node(i) : null;
       if (!i) errors.push({ type: 'NOT_FOUND', path: ['repository', `i${n}`], message: 'Could not resolve to an issue.' });
     }
+  } else if (op === 'BaseChecks') {
+    repository.ref = b.base && !b.limited ? { target: b.base } : null;
+    if (b.limited) errors.push({ type: 'FORBIDDEN', path: ['repository', 'ref', 'target', 'statusCheckRollup', 'contexts', 'nodes', 0], message: 'Resource not accessible by personal access token' });
   } else if (op === 'AfterMergeHistory') repository.ref = { target: { history: { nodes: b.history ?? [{ oid: sha, messageHeadline: 'x', status: null }] } } };
   else if (op === 'RoundIssues') repository.issues = { nodes: b.issues.filter((i) => (i.state ?? 'OPEN') === 'OPEN' && i.labels.includes('manager-rounds')).map(node) };
   else if (op === 'BoardLists') {

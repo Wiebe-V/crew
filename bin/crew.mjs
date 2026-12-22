@@ -663,7 +663,7 @@ const commands = {
     const role = pos[0];
     // A brief about one task or one pull request reads only those, the playbook and the counters; that of the
     // after-merge steps the last two; the inbox and a manager round read the board.
-    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|outdated|checks|restack|stack-merged] | rework --job <issue> | inbox | after-merge [--sha S] | round; with --start, the short message that starts the agent instead of its brief';
+    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|outdated|checks|waited|restack|stack-merged] | rework --job <issue> | inbox | after-merge [--sha S] | round; with --start, the short message that starts the agent instead of its brief';
     if (!['worker', 'reviewer', 'rework', 'inbox', 'after-merge', 'round'].includes(role)) throw new CrewError(usage);
     const jobN = jobFlag(flags);
     const onJob = jobN != null && (role === 'reviewer' || role === 'rework');
@@ -1124,6 +1124,46 @@ const commands = {
       comment(ctx, m, `${flags.block ? 'Blocked' : 'Released'}: ${reason} ${marker('release', data)}`);
     }
     print({ released: n, ...(also.length ? { also } : {}), state: flags.block ? 'blocked' : 'ready' });
+  },
+
+  /**
+   * A worker on a pull request that can only wait gives its place back: `crew wait <issue> [--on 45] --reason "..."`.
+   * What it waits for becomes a dependency of the task, which goes back to `ready`; the `wait` marker says that its open
+   * pull request goes on once that is closed (`waited` in lib/plan.mjs), instead of the task starting anew. Without
+   * --on nobody can see when the wait is over, so the task is blocked, for the manager. The pull request and its branch
+   * are not touched. Run by the worker itself, or by the engine for one that ended without it.
+   */
+  wait({ pos, flags }) {
+    const { ctx } = load(flags);
+    const n = number(pos[0], 'the task number');
+    const reason = typeof flags.reason === 'string' ? inertMarkers(flags.reason).trim() : '';
+    if (!reason) throw new CrewError('Say with --reason "..." why it can only wait: it goes on the task.');
+    const on = flags.on === undefined ? [] : typeof flags.on === 'string' ? numberList(flags.on) : null;
+    if (!on || (flags.on !== undefined && !on.length)) throw new CrewError(`--on takes the numbers of the issues or pull requests it waits for, like --on 45; got "${flags.on === true ? '' : flags.on}".`);
+    const issue = viewIssue(ctx, n);
+    const labels = labelNames(issue);
+    if (issue.state !== 'OPEN' || !labels.includes('task')) throw new CrewError(`#${n} is not an open task.`);
+    refuseStranger(issue);
+    if (!labels.includes('in-progress')) throw new CrewError(`#${n} is not in progress, so no worker holds a place for it: there is nothing to give back.`);
+    const open = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,isCrossRepository,closingIssuesReferences']);
+    const pr = open.find((p) => !p.isCrossRepository && (p.closingIssuesReferences ?? []).some((i) => i.number === n));
+    if (!pr) throw new CrewError(`#${n} has no open pull request that could wait. \`crew release ${n} --block --reason "..."\` gives a task without one back.`);
+    // Checked before anything is written: a wait that can never end, or has ended, would leave the task lying.
+    for (const m of on) {
+      if (m === n || m === pr.number) throw new CrewError(`#${m} is this work itself; it cannot wait for that.`);
+      const target = viewIssue(ctx, m);
+      if (target.state !== 'OPEN') throw new CrewError(`#${m} is closed already, so there is nothing to wait for. Merge the base branch into yours, run the checks again and hand in.`);
+      if (parseFields(target.body, ctx.slug).deps.some((d) => d === n || d === pr.number)) throw new CrewError(`#${m} itself depends on #${n}, so the two would wait for each other for ever.`);
+    }
+    if (on.length) gh(['issue', 'edit', String(n), ...ctx.R, '--body-file', '-'], { input: setDependsOn(issue.body ?? '', [...parseFields(issue.body, ctx.slug).deps, ...on]) });
+    const list = on.map((m) => `#${m}`).join(', ');
+    const words = on.length
+      ? `Waiting for ${list}: ${reason}\n\nIts worker gave its place back. Pull request #${pr.number} and its branch stay as they are, and work on it goes on by itself once ${list} ${on.length > 1 ? 'are' : 'is'} closed.`
+      : `Blocked: ${reason}\n\nIts worker gave its place back and named nothing it waits for. Pull request #${pr.number} and its branch stay as they are; \`crew ready ${n}\` has work on it go on.`;
+    // The marker first, the label second, as `crew claim` does: the label alone would say nothing about why.
+    comment(ctx, n, `${words} ${marker('wait', { at: now(), on, pr: pr.number, sha: pr.headRefOid })}`);
+    setState(ctx, n, on.length ? 'ready' : 'blocked');
+    print({ waiting: n, on, pr: pr.number, state: on.length ? 'ready' : 'blocked' });
   },
 
   block({ pos, flags }) {
@@ -2114,6 +2154,8 @@ Engine
   host [down <name> | up <name>]              the other machines agents may run on; leave one out for 30 minutes, or not
 
 Worker and reviewer
+  wait <task> [--on 45] --reason "..."        a rework that can only wait: give the place back; the same pull request goes on
+                                              once the issue or pull request named is closed
   submit <task> [--also 13,14] --title T --body-file F   (again after rework: submit <task> [--also 13,14] --comment-file F)
   verdict <pr> --sha S --approve|--reject --body-file F
   report <job> --result done|failed --body-file F        hand a job in

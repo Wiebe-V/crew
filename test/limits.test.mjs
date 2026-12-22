@@ -137,6 +137,7 @@ test('of reads made side by side, those still in the queue are not sent once one
   assert.equal(MAX_AT_ONCE, 4);
   assert.ok(most <= 4, `${most} at once`);
   assert.equal(m.calls.filter((c) => !c.includes('RateLimit')).length, 4);
+  assert.equal(m.calls.length, 5, 'and one question, for all four, when it resets');
 });
 
 test('when GitHub does not say when it resets, the message says so and names when to try again', async () => {
