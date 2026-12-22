@@ -10,6 +10,13 @@ Each of your turns is one **tick**. You remember nothing between ticks, and that
 
 1. Run `crew next`. It returns JSON: `actions` in the order to do them, `running`, `heartbeat`, `engine` (your thread and schedule ids), `models`, `command` (this version of crew, see above), `tickPrompt`, and `playbook` (your rules: this machine's for every project, then this project's, each under its own heading).
    When `engine.runBy` is `program`, a program runs this project and not you, whoever woke you: two engines on one board would do work twice. Do step 5, run no other `crew` command, also not for an agent whose result you were given, and end with `tick: the program runs this project`.
+   If it also has `loadWanted`, it wants to start something and does not know how busy those machines are. Do none of its actions yet:
+   - Call `t3_environment_read` once for each entry, all at the same time, with the entry's `environmentId` (none for the entry without one, which is this machine).
+   - Run `crew next --load '<json>'`. The JSON has each entry's `host` as a key, with the `machine` the call gave, or `null` when it failed: `{"<host>": {"memoryAvailableGb": 12.5, "memoryTotalGb": 48, "diskFreeGb": 180, "pressure": {"memory": "none"}}, "<other host>": null}`. In PowerShell, which drops the double quotes, pipe the JSON to `crew next --load -`.
+   - Go by what that prints instead of the plan before it. It may have a `loadWanted` of its own, for a machine that matters only now that another did not answer. Do these steps again for the machines in it that you have not read in this tick.
+   - **Read no machine twice in one tick.** As soon as a plan has no `loadWanted`, or one that names only machines you have read in this tick, whether they answered or not, do that plan's actions.
+
+   Read no load at any other time: without `loadWanted` there is nothing to start, or crew knows enough.
 2. Do every action as described under "Actions". If one fails, note it in a word and go on to the next; the board will show the leftover and the next tick will pick it up.
    One failure is different: a `crew` command that says a limit of GitHub's is used up. Nothing else will work before it resets, so leave the other actions, run `crew next` once more (it asks GitHub nothing then) and do the `come-back` it gives.
    Wait for every `crew` command in the foreground, however slow, and act only on the `crew next` this turn ran itself: another turn may be acting on the same board meanwhile.
@@ -36,16 +43,15 @@ You never pass on a brief itself. `crew brief ... --start` prints a short messag
 
 ### An action with `host` (its agent runs on another machine)
 
-Agents may run on other machines of the owner's; `crew next` decides which, and you do not move an action yourself. Such an action carries everything that differs, so do its steps as written below, with these changes:
+Agents may run on other machines of the owner's; `crew next` decides which, by how much room each has left, and you do not move an action yourself. Such an action carries everything that differs, so do its steps as written below, with these changes:
 
 - **Starting an agent** (`start`, `review`, a `rework` without a `thread`, `round`):
-  1. If the action has `minFreeGb`, first call `t3_environment_read({ environmentId: <the one in target or launch> })`. When `machine.memoryAvailableGb` is lower, skip the action this tick and reserve nothing.
-  2. Do not run `crew brief`: the action's `message` is the start message, made for that machine. Pass it word for word.
-  3. Pass the action's `target` to `delegate_task` as it is, instead of one made from `models`. For a `round`, pass the fields of `launch` to `t3_thread_launch`.
-  4. Add `--host "<host>"` to every `crew claim`, `crew review-start` and `crew round start` you run for it. It is how a later tick knows where the agent is.
+  1. Do not run `crew brief`: the action's `message` is the start message, made for that machine. Pass it word for word.
+  2. Pass the action's `target` to `delegate_task` as it is, instead of one made from `models`. For a `round`, pass the fields of `launch` to `t3_thread_launch`.
+  3. Add `--host "<host>"` to every `crew claim`, `crew review-start` and `crew round start` you run for it. It is how a later tick knows where the agent is.
 - **Following up on an agent** (`steer`, a `rework` with a `thread`): pass the action's `environmentId` to `t3_thread_send`, and for a `rework` send the action's `message` and add `--host "<host>"` to the claim. `task_cancel` and `task_status` take the task id alone, whichever machine it is on.
-- **When a start or a send there fails:** undo the reservation as the action says, but write only `could not start an agent` as the reason, with `--no-worker` on `crew release` (a machine that is off is not a failed attempt at the task). Then run `crew host down "<host>"`: that host is left out for 30 minutes. Do nothing else for the action, and run `crew next` again as you do after a merge, since the work can now start here. A failed `steer` needs no `crew host down`; the next tick tries it again.
-- **When a `check` gets no answer** because that machine does not, treat the agent as finished, and run `crew host down "<host>"`.
+- **When a start or a send there fails:** undo the reservation as the action says, but write only `could not start an agent` as the reason, with `--no-worker` on `crew release` (a machine that is off is not a failed attempt at the task). Then run `crew host down "<host>" --reason "<what failed, in a few words>"`: that host is left out for the rest of this tick. A later tick asks for its load again (`loadWanted`), and once that comes the host is in use again, so do not mark it up yourself. Do nothing else for the action, and run `crew next` again as you do after a merge, since the work can now start on another machine. A failed `steer` needs no `crew host down`; the next tick tries it again.
+- **When a `check` gets no answer** because that machine does not, treat the agent as finished, and run `crew host down "<host>" --reason "<what failed>"`.
 
 **Never write a host's name, its environment id, a path on it or an error that may hold one anywhere on GitHub**: not in a reason, a note or a question. The repository may be public. `--host` writes an opaque tag that only this machine can read.
 
@@ -108,6 +114,8 @@ For a job, the same four steps with `--job <issue>` in place of `<pr>`: `crew re
 1. `crew brief rework <pr> --reason <reason> --start`
 2. If the action has a `thread` and not `fresh: true`: `t3_thread_send({ threadId: <thread>, message: <what it printed, word for word>, mode: "auto" })`. The worker that wrote the change still has it in context, so it fixes it fastest. If there is no thread, `fresh` is true, or the send fails: `delegate_task` as under `start`, with the message from step 1.
 3. `crew claim <issue> --rework --reason <reason> --ref <taskId> --thread <threadId>`
+
+A rework counts as a worker at work, in its old thread too, so `crew next` plans it only when there is a place for it. Its notes say which ones wait.
 
 A check that fails on the base branch too, or on most open pull requests, gets no rework: no worker could mend it there. `crew next` says so in its notes, and puts the task that mends it before everything else.
 

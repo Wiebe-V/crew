@@ -16,6 +16,7 @@ process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
 const { KIT, scheduleStep } = await import('../lib/briefs.mjs');
+const { MAIN } = await import('../lib/load.mjs');
 const { marker } = await import('../lib/model.mjs');
 const { runnerOf, standAside } = await import('../lib/plan.mjs');
 const { isWrite } = await import('../lib/writes.mjs');
@@ -114,6 +115,8 @@ const contents = (root) => readdirSync(root, { recursive: true, withFileTypes: t
 const does = (p) => p.actions.map((a) => `${a.do} #${a.pr ?? a.issue}`).sort();
 const PLANNED = ['check #13', 'start #12', 'steer #14'];
 const ENGINE = { thread: 'thread-1', schedule: 'schedule-1' };
+// What the engine passes on of a machine's load is kept in the machine's folder too, by the one that runs the project.
+const LOAD = JSON.stringify({ [MAIN]: { memoryAvailableGb: 20, memoryTotalGb: 64 } });
 const COUNT = { agents: 7, at: ago(1), heartbeatMinutes: 30 };
 
 describe('who runs a project, end to end', { concurrency: 3 }, () => {
@@ -144,7 +147,7 @@ describe('who runs a project, end to end', { concurrency: 3 }, () => {
   });
 
   test('the one that does not run the project asks GitHub to change nothing and leaves the machine\'s folder as it was', async () => {
-    for (const [runBy, args] of [['program', ['next']], ['thread', ['next', '--as', 'program']]]) {
+    for (const [runBy, args] of [['program', ['next']], ['program', ['next', '--load', LOAD]], ['thread', ['next', '--as', 'program']], ['thread', ['next', '--as', 'program', '--load', LOAD]]]) {
       const m = machine({ ...ENGINE, runBy, running: COUNT }, { app: true });
       const before = contents(m.home);
       assert.deepEqual((await m.json(...args)).actions, []);
@@ -155,7 +158,8 @@ describe('who runs a project, end to end', { concurrency: 3 }, () => {
     }
     // The one that runs it does write, on the same board: its sign of life, as the App, and its count.
     const m = machine({ ...ENGINE, runBy: 'program', running: COUNT }, { app: true });
-    await m.json('next', '--as', 'program');
+    await m.json('next', '--as', 'program', '--load', LOAD);
+    assert.ok(existsSync(join(m.home, 'load.json')));
     assert.ok(m.calls().some((c) => isWrite(c.args, c.input)));
     assert.equal(m.signed().length, 1);
     assert.equal(m.record().running.agents, 4);
@@ -218,7 +222,7 @@ describe('who runs a project, end to end', { concurrency: 3 }, () => {
   test('the README and crew help describe the setting', async () => {
     const help = (await machine().crew('help')).out;
     assert.match(help, /engine --run-by thread\|program/);
-    assert.match(help, /next \[--as program\]/);
+    assert.match(help, /next \[--load <json>\] \[--as program\]/);
     assert.match(readFileSync(`${KIT}/README.md`, 'utf8'), /### Who runs a project[\s\S]*crew engine --run-by program/);
   });
 });

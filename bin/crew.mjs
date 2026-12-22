@@ -14,8 +14,9 @@ import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
-import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, hostInDate, hostIsDown, roundState, runnerOf, stackHold, stackOf, standAside, statusesToSet, waitsForWork } from '../lib/plan.mjs';
+import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, runnerOf, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
+import { MAIN, readLoads } from '../lib/load.mjs';
 import { NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, editLabels, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
 import { authorsOf, markedIssue, markedLists, peopleOf } from '../lib/writers.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
@@ -28,8 +29,8 @@ import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, signIn } from '../lib/identity.mjs';
 import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, forgetSnapshot, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readMachinePlaybook, readRecords, readState as readProjectState, recordRunning, recordStart, writeMachinePlaybook, writeState } from '../lib/state.mjs';
-import { boardView, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
+import { HOME, forgetSnapshot, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, writeState } from '../lib/state.mjs';
+import { boardView, machineLines, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { DIRTY, decide, leftoversFolder, parseWorktrees, samePath, taskOfBranch } from '../lib/cleanup.mjs';
@@ -242,17 +243,27 @@ function limitsReport(ctx, cfg) {
 }
 
 /**
- * The machine's limit on agents across its projects, and each project's last written count: `stale` when it is too
- * old to be counted (its engine is not ticking).
+ * What runs on this machine and on the other ones agents may run on, over all projects: the limits, each project's last
+ * written count (`stale` when it is too old to be counted: its engine is not ticking), and per machine its load, how
+ * full it is, and the last agents that went there with why (`lines` says it in words).
  */
 function agentsOnMachine() {
-  const { maxAgents, others, hosts = [] } = machineLoad();
+  const { maxAgents, others, hosts = [], ...here } = machineLoad();
   const load = othersRunning(others, null, Date.now());
   const rows = [...load.counted.map((r) => ({ ...r, stale: false })), ...load.stale.map((r) => ({ ...r, stale: true }))];
   const at = Date.now();
+  // The agents `crew claim` and the like recorded as started, newest first (`recordPlaced` in lib/state.mjs).
+  const placed = readRecords().flatMap((r) => (r.placed ?? []).map((x) => ({ repo: r.repo, ...x }))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const show = (m, of, on) => {
+    const reading = freshLoad(of.load, at);
+    const room = reading && roomOf({ reading, minFreeGb: of.minFreeGb, main: on === null, soon: soonTaken(load.recent, on, reading, here.needGb) });
+    const row = { ...m, load: of.load ?? null, full: room?.full ?? null, lastAgents: placed.filter((x) => x.on === on).slice(0, 3).map(({ on: _, ...x }) => x) };
+    return { ...row, lines: machineLines(row, room, new Date(at).toISOString()) };
+  };
+  const main = show({ name: MAIN, agents: load.agents, maxAgents, workers: load.workers ?? 0, maxWorkers: here.maxWorkers, reviewers: load.reviewers ?? 0, maxReviewers: here.maxReviewers }, here, null);
   // The other machines agents may run on, each with what all projects together last counted there.
-  const elsewhere = hosts.map((h) => ({ name: h.name, inDate: hostInDate(h, at), until: h.until ?? null, down: hostIsDown(h, at), downSince: hostIsDown(h, at) ? h.down : null, agents: load.hosts?.[h.environmentId] ?? 0, maxAgents: h.maxAgents, projects: Object.keys(h.projects) }));
-  return { maxAgents, running: load.agents, projects: rows.sort((a, b) => a.repo.localeCompare(b.repo)), ...(hosts.length ? { hosts: elsewhere } : {}) };
+  const elsewhere = hosts.map((h) => show({ name: h.name, inDate: hostInDate(h, at), until: h.until ?? null, down: hostIsDown(h, at), downSince: hostIsDown(h, at) ? h.down : null, downWhy: hostIsDown(h, at) ? h.downWhy : null, agents: load.hosts?.[h.environmentId] ?? 0, maxAgents: h.maxAgents, projects: Object.keys(h.projects) }, h, h.environmentId));
+  return { maxAgents, running: load.agents, main, projects: rows.sort((a, b) => a.repo.localeCompare(b.repo)), ...(hosts.length ? { hosts: elsewhere } : {}) };
 }
 
 /**
@@ -525,11 +536,16 @@ async function tick(ctx, always) {
   // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
   // Its heartbeat says how soon they may take the count for a dead engine's (`othersRunning` in lib/plan.mjs).
   const onHosts = (p.running.hosts ?? []).filter((h) => h.environmentId && h.agents + h.starting > 0);
-  recordRunning(ctx.slug, p.running.agents + p.running.starting, snap.now, cfg.heartbeatMinutes, Object.fromEntries(onHosts.map((h) => [h.environmentId, h.agents + h.starting])));
+  recordRunning(ctx.slug, p.running.agents + p.running.starting, snap.now, cfg.heartbeatMinutes, Object.fromEntries(onHosts.map((h) => [h.environmentId, h.agents + h.starting])), p.running.counts, p.placing);
+  // What was only for that record. The machines to read come first: they are read before any action is done.
+  const { placing: _placing, loadWanted, ...shown } = p;
+  const { counts: _counts, ...running } = p.running;
   const book = sections(snap.playbook?.body ?? '');
   return {
     repo: ctx.slug,
-    ...p,
+    ...(loadWanted ? { loadWanted } : {}),
+    ...shown,
+    running,
     actions: withHostMessages(p.actions, ctx, snap, snap.machine.hosts),
     signOfLife,
     models: cfg.models,
@@ -579,8 +595,9 @@ const commands = {
 
   /**
    * What the engine should do now. The program asks with `--as program`; anyone else is the engine thread. The one that
-   * does not run the project (`standAside` in lib/plan.mjs) is told so before GitHub is asked anything or anything is written in
-   * the machine's folder: a tick writes on both, and the two must never write over each other.
+   * does not run the project (`standAside` in lib/plan.mjs) is told so before GitHub is asked anything or anything is
+   * written in the machine's folder: a tick writes on both, and the two must never write over each other. --load: the
+   * load of the machines it asked for (`loadWanted`), lib/load.mjs.
    */
   async next({ flags }) {
     const { slug } = repoContext(flags);
@@ -589,6 +606,7 @@ const commands = {
     if (aside) return print({ repo: slug, ...aside, ...always });
     await signIn('next', { pos: [], flags }, slug);
     const ctx = context(flags);
+    if (flags.load !== undefined) saveLoads(readLoads(flags.load === '-' ? readFileSync(0, 'utf8') : flags.load, machineHosts(), now()));
     try {
       print(await tick(ctx, always));
     } catch (e) {
@@ -630,7 +648,7 @@ const commands = {
    */
   async overview({ flags }) {
     const agents = agentsOnMachine();
-    const machine = { maxAgents: agents.maxAgents, running: agents.running, stale: agents.projects.filter((r) => r.stale).map(({ repo, agents: n, at }) => ({ repo, agents: n, at })), ...(agents.hosts ? { hosts: agents.hosts } : {}) };
+    const machine = { maxAgents: agents.maxAgents, running: agents.running, lines: agents.main.lines, stale: agents.projects.filter((r) => r.stale).map(({ repo, agents: n, at }) => ({ repo, agents: n, at })), ...(agents.hosts ? { hosts: agents.hosts } : {}) };
     const projects = [];
     for (const record of readRecords().sort((a, b) => a.repo.localeCompare(b.repo))) projects.push(await overviewRow(record));
     // Last, so that it counts what reading the projects took.
@@ -1291,6 +1309,8 @@ const commands = {
     });
     // A task reserved for a new worker counts against the daily cap. Reworks and the second call (with --ref) do not.
     if (!attach && !flags.rework) recordStart(ctx.slug, data.at);
+    // A rework is claimed once, with its agent; a start twice, and counted when it is reserved.
+    if (!attach || flags.rework) recordPlaced(ctx.slug, `worker:${n}`, data.at);
     print({ claimed: n, ...(also.length ? { also } : {}), role, ref: data.ref ?? null, ...(data.numbers ? { numbers: data.numbers, took } : {}), ...(data.stackOn ? { stackOn: data.stackOn } : {}) });
   },
 
@@ -1456,6 +1476,7 @@ const commands = {
       if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the review of job #${jobN}'s report of ${report.at}`, holder);
       const words = ref ? 'Review started.' : 'Review reserved: a reviewer is being started.';
       comment(ctx, jobN, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, report: report.at, at: now() })}`);
+      if (!ref) recordPlaced(ctx.slug, `reviewer:job-${jobN}`);
       return print({ reviewing: jobN, job: true, report: report.at, reserved: !ref });
     }
     const prN = number(pos[0], 'a pull request number');
@@ -1471,6 +1492,7 @@ const commands = {
     ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, { state: 'pending', context: REVIEW_CONTEXT, description: 'A crew reviewer is on it' });
     const words = ref ? 'Review started.' : 'Review reserved: a reviewer is being started.';
     comment(ctx, pr.number, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, sha, at: now(), ...onHost })}`);
+    if (!ref) recordPlaced(ctx.slug, `reviewer:${pr.number}`);
     // Every task it covers is in review, also one whose pull request was opened by hand.
     for (const t of [task, ...others]) if (t.state !== 'in-review') setState(ctx, t.number, 'in-review');
     print({ reviewing: pr.number, sha, reserved: !ref });
@@ -1568,6 +1590,7 @@ const commands = {
       setAfterMerge(ctx, sha, 'pending', AFTER_MERGE_RUNNING);
       // A T3 Code task id does not fit in a status description, and means nothing on another machine.
       writeState(ctx.slug, { afterMerge: { sha, ref, thread: typeof flags.thread === 'string' ? flags.thread : null, at: now() } });
+      if (!ref) recordPlaced(ctx.slug, 'after-merge');
       return print({ afterMerge: AFTER_MERGE_RUNNING, commit: sha, ref, reserved: !ref });
     }
     if (sub === 'done') {
@@ -1609,6 +1632,7 @@ const commands = {
       const at = now();
       if (completing) comment(ctx, n, `Manager round started. ${marker('round', { begun: holder.at, ref, thread, at, ...(holder.host ? { host: holder.host } : {}), ...named })}`);
       else comment(ctx, n, `Manager round reserved: its thread is being opened. ${marker('round', { reserved: true, at, ...named })}`);
+      if (!completing) recordPlaced(ctx.slug, 'round', at);
       return print({ round: completing ? 'started' : 'reserved', issue: n, at, ...(completing ? { thread, ref } : {}) });
     }
     if (sub === 'done') {
@@ -1664,17 +1688,21 @@ const commands = {
   },
 
   /**
-   * The other machines the crew's agents may run on (`machine.hosts` in this machine's defaults.json). Needs no
-   * repository, and nothing of it goes to GitHub.
-   *   crew host                 each host: in date, down, agents running of its maximum, its projects
-   *   crew host down <name>     it did not answer: the planner leaves it out for a while (HOST_DOWN_MINUTES)
+   * This machine and the other ones the crew's agents may run on (`machine.hosts` in this machine's defaults.json).
+   * Needs no repository, and nothing of it goes to GitHub.
+   *   crew host                 each machine: its load, the agents it runs of its maximum, why the last ones went there,
+   *                             and for another one whether it is in date or left out, and its projects
+   *   crew host down <name> [--reason "..."]   it did not answer: the planner leaves it out (HOST_DOWN_MINUTES) until a
+   *                             later tick can read its load
    *   crew host up <name>       it answers again
    */
-  host({ pos }) {
+  host({ pos, flags }) {
     const [sub, ...rest] = pos;
-    if (sub !== undefined && sub !== 'down' && sub !== 'up') throw new CrewError('Usage: crew host | crew host down <name> | crew host up <name>');
-    if (sub) markHost(hostNamed(machineHosts(), rest.join(' ')), sub === 'down' ? now() : null);
-    print({ hosts: agentsOnMachine().hosts ?? [] });
+    if (sub !== undefined && sub !== 'down' && sub !== 'up') throw new CrewError('Usage: crew host | crew host down <name> [--reason "..."] | crew host up <name>');
+    const reason = typeof flags.reason === 'string' ? flags.reason.replace(/\s+/g, ' ').trim() : null;
+    if (sub) markHost(hostNamed(machineHosts(), rest.join(' ')), sub === 'down' ? now() : null, reason);
+    const { main, hosts = [] } = agentsOnMachine();
+    print({ main, hosts });
   },
 
   /**
@@ -2318,8 +2346,9 @@ Read the board
   board [--json]                         the board in words
   overview [--json]                      every project on this machine: limits, what runs, what waits on the owner, and what is
                                          left of GitHub's hourly limits
-  next [--as program]                    what the engine should do now (JSON); nothing for the one that does not run the
-                                         project (engine --run-by). --as program: the program asks, not the engine thread
+  next [--load <json>] [--as program]    what the engine should do now (JSON); nothing for the one that does not run the
+                                         project (engine --run-by). --load: the load of the machines it asked for;
+                                         --as program: the program asks, not the engine thread
   show <issue>                           a task or question with its dependencies and answers
   watch [--minutes N] [--tell [<login,...>]]
                                          whether tasks could start and nothing has moved for an hour; --tell: tell the owner
@@ -2381,7 +2410,9 @@ Engine
   engine [--thread T --schedule S --project P]
   engine --run-by thread|program              who runs this project on this machine: the engine thread (unless set) or the
                                               program, never both; says what to do with the engine's schedule in T3 Code
-  host [down <name> | up <name>]              the other machines agents may run on; leave one out for 30 minutes, or not
+  host [down <name> --reason "..." | up <name>]
+                                              the machines agents run on: load, agents, why the last ones went there;
+                                              leave one out until its load can be read again, or not
 
 Worker and reviewer
   wait <task> [--on 45] --reason "..."        a rework that can only wait: give the place back; the same pull request goes on

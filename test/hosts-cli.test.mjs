@@ -46,7 +46,7 @@ const HOST = { name: 'attic-box', environmentId: 'env-1234-secret', crew: '/srv/
 
 /** A machine of its own (its crew folder), on which each run of the command sees board `b` and is logged. */
 let machines = 0;
-function machine(b, { hosts = null } = {}) {
+function machine(b, { hosts = null, freeGb = 32 } = {}) {
   const id = (machines += 1);
   const home = join(dir, `machine ${id}`);
   mkdirSync(home);
@@ -57,7 +57,7 @@ function machine(b, { hosts = null } = {}) {
   set(b);
   const run = (...args) =>
     new Promise((resolve) => {
-      const env = { ...process.env, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log };
+      const env = { ...process.env, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log, FAKE_FREE_GB: String(freeGb) };
       execFile(process.execPath, ['--import', PRELOAD, `${KIT}/bin/crew.mjs`, ...args], { cwd: folder, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out: out.trimEnd(), err: err.trim() }));
     });
   const calls = () => logged(log);
@@ -126,6 +126,42 @@ describe('the command, end to end', { concurrency: 3 }, () => {
     assert.equal(refused.code, 1);
     assert.match(refused.err, /No host is called "nowhere"/);
     assert.equal(m.comments().length, before);
+  });
+
+  // ---- the load of the machines ---------------------------------------------------------------------------------------
+
+  test('crew next asks for a load once, sends the work where there is room, and crew host says why', async () => {
+    const m = machine(board(), { hosts: [HOST], freeGb: 20 });
+    const next = async (...args) => JSON.parse(okay(await m.run('next', ...args)).out);
+    const startOf = (p) => p.actions.find((a) => a.do === 'start');
+    assert.deepEqual((await next()).loadWanted, [{ host: 'attic-box', environmentId: HOST.environmentId }]);
+    const load = (memoryAvailableGb) => JSON.stringify({ 'attic-box': { memoryAvailableGb, memoryTotalGb: 48, diskFreeGb: 100, pressure: { memory: 'none' } } });
+    const full = await next('--load', load(5));
+    assert.deepEqual([full.loadWanted, startOf(full).host], [undefined, undefined]);
+    assert.ok(!('placing' in full) && !('counts' in full.running), 'what is only for the record is not printed');
+    assert.equal(startOf(await next()).host, undefined, 'the reading is still fresh, so none is asked again');
+    assert.equal(startOf(await next('--load', load(40))).host, 'attic-box');
+
+    okay(await m.run('claim', '12', '--host', 'attic-box'));
+    const { main, hosts } = JSON.parse(okay(await m.run('host')).out);
+    assert.match(hosts[0].lines[0], /^Load: 40 of 48 GB of memory free \(3\.8 is to stay free\) · 100 GB of disk free · read just now$/);
+    assert.match(hosts[0].lines[2], /^Last: acme\/tools task #12, just now \(most room: \d+\.\d GB to spare, this machine \d+\.\d GB\)$/);
+    assert.equal(main.lines[2], 'Last: no agent recorded here');
+    // Why an agent went somewhere names machines, so it stays on this one.
+    assert.equal(m.calls().some((c) => `${c.args.join(' ')} ${c.input}`.includes('to spare')), false);
+
+    const silent = await next('--load', '{"attic-box": null}');
+    assert.deepEqual([silent.loadWanted, startOf(silent).host], [undefined, undefined]);
+    assert.match(okay(await m.run('board')).out, /attic-box is left out since .* UTC: its load could not be read\./);
+    const refused = await m.run('next', '--load', '{attic-box: null}');
+    assert.deepEqual([refused.code, /--load takes JSON/.test(refused.err)], [1, true]);
+  });
+
+  test('a main machine under its reserve starts nothing itself', async () => {
+    const m = machine(board(), { freeGb: 2 });
+    const p = JSON.parse(okay(await m.run('next')).out);
+    assert.equal(p.actions.some((a) => a.do === 'start' || a.do === 'review'), false);
+    assert.match(p.notes.join(' '), /Nothing new starts on this machine for now: 2\.0 GB of memory is free, and 6\.0 GB is to stay free\. Held back: .*task #12/);
   });
 
   // ---- a key that may not read checks -------------------------------------------------------------------------------
