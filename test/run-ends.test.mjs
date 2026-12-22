@@ -84,13 +84,40 @@ test('an end nobody is certain of counts only after the longest time an agent ma
 });
 
 test('what another run of the same work did says nothing about this one', () => {
-  // The first reviewer was given up; the verdict is the second one's.
-  const board = (first) => ({ items: { 40: pull([...first, ...reserved('reviewer', 50), said('verdict', 5, { result: 'approve' })]) } });
-  goes(one(tree([reviewer()]), board(reserved('reviewer', 300))), /50 minutes ago: the review was given to another reviewer/);
-  stays(one(tree([reviewer({ run: ago(50) })]), board(reserved('reviewer', 300))), /5 minutes ago: its verdict/);
+  // The first reviewer was given up, and the same commit given to another; the verdict is the second one's.
+  const board = { items: { 40: pull([...reserved('reviewer', 300, { sha: 'A' }), ...reserved('reviewer', 50, { sha: 'A' }), said('verdict', 5, { result: 'approve', sha: 'A' })]) } };
+  goes(one(tree([reviewer()]), board), /50 minutes ago: the review was given to another reviewer/);
+  stays(one(tree([reviewer({ run: ago(50) })]), board), /5 minutes ago: its verdict is given.*until 10 minutes/);
+  // A second worker on a task nobody released: the first was not looked at.
+  const twice = { items: { 12: task([...reserved('worker', 300), ...reserved('worker', 50)]) } };
+  stays(one(tree([worker()]), twice), /given to another worker.*until 120 minutes after/);
   // A verdict from before it started is not its own, and neither is one by somebody who may not write.
   stays(one(tree([reviewer({ run: ago(50) })]), { items: { 40: pull([said('verdict', 90, { result: 'reject' }), ...reserved('reviewer', 50)]) } }), /no verdict yet/);
   stays(one(tree([reviewer()]), { items: { 40: pull([...reserved('reviewer', 300), said('verdict', 60, { result: 'approve' }, false)]) } }), /no verdict yet/);
+});
+
+test('a reviewer whose pull request gets a new commit goes on: its folder and the next reviewer\'s stay', () => {
+  const [first, second] = [reserved('reviewer', 30, { sha: 'A' }), reserved('reviewer', 25, { sha: 'B' })];
+  const at = (began, comments) => one(tree([reviewer({ run: ago(began) })]), { items: { 40: pull([...first, ...second, ...comments]) } });
+  const verdict = (minutes) => said('verdict', minutes, { result: 'approve', sha: 'B' });
+  // Nobody looked at the first when the second was started, 25 minutes ago.
+  stays(at(30, []), /25 minutes ago: a review of a newer commit was started.*until 120 minutes after/);
+  stays(at(25, []), /no verdict yet/);
+  // One verdict on the new commit: either may have given it, and the other is still at work.
+  stays(at(30, [verdict(12)]), /until 120 minutes after/);
+  stays(at(25, [verdict(12)]), /12 minutes ago: a verdict is given, by it or by an earlier reviewer.*until 120 minutes after/);
+  // With the second verdict both have spoken.
+  stays(at(25, [verdict(20), verdict(5)]), /5 minutes ago: its verdict is given.*until 10 minutes after/);
+  goes(at(25, [verdict(20), verdict(12)]), /12 minutes ago: its verdict is given/);
+  // A first reviewer that gave its verdict before the new commit leaves no doubt about the second.
+  const settled = [...first, said('verdict', 28, { result: 'reject', sha: 'A' }), ...second, verdict(12)];
+  goes(one(tree([reviewer({ run: ago(25) })]), { items: { 40: pull(settled) } }), /12 minutes ago: its verdict is given/);
+  goes(one(tree([reviewer({ run: ago(30) })]), { items: { 40: pull(settled) } }), /28 minutes ago: its verdict is given/);
+  // In the end the longest limit has passed since, and the folder goes.
+  goes(one(tree([reviewer()]), { items: { 40: pull([...reserved('reviewer', 300, { sha: 'A' }), ...reserved('reviewer', 121, { sha: 'B' })]) } }), /121 minutes ago: a review of a newer commit/);
+  // The same for a job, where a report stands in the place of the commit.
+  const reports = [...reserved('reviewer', 30, { report: 'one' }), ...reserved('reviewer', 25, { report: 'two' })];
+  stays(one(tree([{ role: 'reviewer', issue: 20, job: true, at: ago(30), run: ago(30) }]), { items: { 20: task(reports) } }), /newer report was started.*until 120 minutes/);
 });
 
 test('a run on another machine is never decided here', () => {
