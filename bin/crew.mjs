@@ -563,7 +563,7 @@ const commands = {
       // otherwise give it another commit than the one its start message names.
       return give(starts.afterMerge(ctx, cfg, sha), afterMergeBrief(ctx, cfg, snap, sha, steps, sinceLastRun(afterMergeHistory(ctx, cfg.baseBranch), sha)), { sha });
     }
-    if (role === 'round') return give(starts.round(ctx), roundBrief(ctx, snap));
+    if (role === 'round') return give(starts.round(ctx), roundBrief(ctx, snap, plan(snap, cfg).stock));
     if (role === 'inbox') {
       // A question that waits for work is not the owner's yet; the tick after that work closes asks it.
       const open = snap.issues.filter((i) => i.labels.includes('needs-owner') && !waitsForWork(i, snap));
@@ -1208,7 +1208,7 @@ const commands = {
 
   /**
    * Manager rounds (lib/plan.mjs): an agent with the manager's role, started when workers stand idle while drafts or
-   * blocked tasks wait. Recorded as markers on an issue of their own, so a second engine or machine starts no second.
+   * blocked tasks wait, or when little is left that can start side by side. Recorded as markers on an issue of their own, so a second engine or machine starts no second.
    *   start                         reserve a round (refused while one runs or is reserved)
    *   start --thread <id>           record the round's thread, completing the reservation made a moment ago
    *   done --note "<one line>"      the round reports what it did; it stops counting as an agent
