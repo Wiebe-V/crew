@@ -20,7 +20,8 @@ const { CrewError, setIdentity, sh, shAsync } = await import('../lib/sh.mjs');
 const { normalisePr } = await import('../lib/snapshot.mjs');
 const { trialDefaults } = await import('../lib/trial.mjs');
 const { mergeIfApproved, giveVerdict } = await import('../lib/verdict.mjs');
-const { authorFields, authorsById, markComments, peopleOf, unknownAuthors, withAuthors } = await import('../lib/writers.mjs');
+const { markComments, peopleOf } = await import('../lib/writers.mjs');
+const shape = await import('../lib/shapes.mjs');
 
 const APP = 'acme-crew';
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
@@ -169,14 +170,13 @@ test('an issue by crew\'s own App counts, unless someone without access edited i
   assert.deepEqual(writtenOutside({ author: bot(APP) }, () => false), { did: 'opened', who: null });
 });
 
-test('for comments gh names no kind of author on, GitHub is asked by their ids', () => {
-  const list = [said({ login: APP }, RUN, 'NONE', 'IC_a'), said({ login: APP }, RUN, 'NONE', 'IC_b'), said({ login: 'eve' }, RUN, 'NONE', 'IC_c'), said(bot(APP), RUN, 'NONE', 'IC_d')];
-  assert.deepEqual(unknownAuthors(list, APP), ['IC_a', 'IC_b']);
-  assert.deepEqual(unknownAuthors(list, undefined), []);
-  assert.equal(authorFields(Array.from({ length: 150 }, (_, i) => `IC_${i}`)).match(/nodes\(ids:/g).length, 2);
-  // IC_b turns out to be by a person who took the name.
-  const named = withAuthors(list, authorsById({ repository: { id: 'x' }, by0: [{ id: 'IC_a', author: bot(APP) }, { id: 'IC_b', author: user(APP) }, null] }));
-  assert.deepEqual(markComments(named, people()).map(trusted), [true, false, false, true]);
+test('a comment read over REST is by the App only when GitHub says an app of that name wrote it', () => {
+  const rest = (login, type) => ({ id: 1, body: RUN, created_at: NOW, updated_at: NOW, author_association: 'NONE', user: { login, type } });
+  const list = shape.comments([rest(`${APP}[bot]`, 'Bot'), rest(APP, 'User'), rest('other-app[bot]', 'Bot'), { ...rest('x', 'User'), user: null }]);
+  assert.deepEqual(list.map((c) => c.author), [bot(APP), user(APP), bot('other-app'), null]);
+  assert.deepEqual(markComments(list, people()).map(trusted), [true, false, false, false]);
+  // Who set a status, named the same way.
+  assert.deepEqual(shape.statuses([{ context: 'crew/review', state: 'success', creator: { login: `${APP}[bot]`, type: 'Bot' } }])[0].creator, bot(APP));
 });
 
 // ---- the review status ---------------------------------------------------------------------------------------------

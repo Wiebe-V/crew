@@ -1,18 +1,18 @@
 // `crew brief ... --start`: the short message an agent starts from, which names the command that prints its brief. The
-// real command runs here, in a git worktree of a made-up project, as an agent runs it. Only `gh` is a stand-in: a small
-// program that answers from a made-up board. Everything lives in a throwaway folder.
+// real command runs here, in a git worktree of a made-up project, as an agent runs it. Only `gh` is a stand-in
+// (testing/fake-github.mjs) that answers from a made-up board. Everything lives in a throwaway folder.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { after, describe, test } from 'node:test';
 
 const dir = mkdtempSync(join(tmpdir(), 'crew-start-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.CREW_HOME = join(dir, 'home');
 
+const { PRELOAD } = await import('../testing/fake-github.mjs');
 const { CREW, KIT, briefCommand, startMessage, starts } = await import('../lib/briefs.mjs');
 const { jobReportComment, marker } = await import('../lib/model.mjs');
 
@@ -27,6 +27,7 @@ const issue = (number, title, labels, { body = '## Goal\n\nSomething small.\n', 
 
 const board = {
   sha: SHA,
+  config: { checks: ['npm test'] },
   issues: [
     issue(1, 'Playbook', ['playbook'], { body: '## Everyone\n\nBe kind to the build.\n\n## After a merge\n\n1. Run the tests.\n2. Clear the old folders.\n' }),
     issue(12, LONG, ['task', 'in-progress'], { comments: [said(`Reserved. ${marker('run', { role: 'worker', at: AT })}`)] }),
@@ -41,53 +42,10 @@ const board = {
   prs: [{ number: 40, title: LONG, url: 'https://example.test/pr/40', body: 'Closes #15', headRefName: 't/15-add-the-footer', headRefOid: 'f'.repeat(40), isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', updatedAt: AT, closingIssuesReferences: [{ number: 15 }], statusCheckRollup: [], comments: [], state: 'OPEN' }],
 };
 
-const fakeGh = `
-import { readFileSync } from 'node:fs';
-const args = process.argv.slice(2);
-const b = JSON.parse(readFileSync(process.env.FAKE_BOARD, 'utf8'));
-const ok = (value) => { process.stdout.write(typeof value === 'string' ? value : JSON.stringify(value)); process.exit(0); };
-const no = (why) => { process.stderr.write(why); process.exit(1); };
-const node = (i) => ({ ...i, labels: { nodes: i.labels.map((name) => ({ name })) }, comments: { totalCount: i.comments.length, nodes: i.comments } });
-const [a, c, n] = args;
-if (a === 'repo') ok('PRIVATE');
-if (a === 'pr' && c === 'list') ok(b.prs);
-if (a === 'pr' && c === 'view') { const p = b.prs.find((x) => String(x.number) === n); p ? ok(p) : no('no such pull request'); }
-if (a === 'issue' && c === 'view') ok({ comments: b.issues.find((i) => String(i.number) === n).comments });
-if (a === 'api' && c.includes('/statuses')) ok([]);
-if (a === 'api' && c.includes('/compare/')) ok({ ahead_by: 0, files: [] });
-if (a === 'api' && c.includes('/git/ref/heads/')) ok({ object: { sha: b.sha } });
-if (a === 'api' && c.includes('/commits/')) ok(b.sha);
-if (c !== 'graphql') no('unexpected request: ' + args.join(' '));
-const query = args.find((x) => x.startsWith('query=')).slice(6);
-const op = /^query (\\w+)/.exec(query)[1];
-const repository = {};
-if (op === 'DefaultBranchFile') repository.defaultBranchRef = { name: 'main', target: { oid: b.sha, file: { object: { text: '{"checks":["npm test"]}' } } } };
-else if (op === 'AfterMergeHistory') repository.ref = { target: { history: { nodes: [{ oid: b.sha, messageHeadline: 'Add the footer', status: null }] } } };
-else if (op === 'IssuesByNumber') for (const m of query.matchAll(/i(\\d+): issue\\(/g)) { const i = b.issues.find((x) => x.number === Number(m[1])); if (i) repository['i' + m[1]] = node(i); }
-else for (const m of query.matchAll(/(\\w+): issues\\(states: (\\w+)[^{]*(?:\\{[^}]*\\}[^{)]*(?:labels: (\\[[^\\]]*\\]))?)?\\)/g)) {
-  const labels = m[3] ? JSON.parse(m[3]) : null;
-  repository[m[1]] = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: b.issues.filter((i) => i.state === m[2] && (!labels || i.labels.some((l) => labels.includes(l)))).map(node) };
-}
-ok({ data: { repository } });
-`;
-
-// Loaded before crew: every \`gh\` it starts becomes the program above. \`git\` stays the real one.
-const preload = `
-import cp from 'node:child_process';
-import { syncBuiltinESMExports } from 'node:module';
-for (const name of ['spawn', 'spawnSync']) {
-  const real = cp[name];
-  cp[name] = (cmd, args, opts) => (cmd === 'gh' ? real(process.execPath, [process.env.FAKE_GH, ...args], opts) : real(cmd, args, opts));
-}
-syncBuiltinESMExports();
-`;
-
 const file = (name, text) => {
   writeFileSync(join(dir, name), text);
   return join(dir, name);
 };
-const gh = file('gh.mjs', fakeGh);
-const hook = file('preload.mjs', preload);
 const boardFile = file('board.json', JSON.stringify(board));
 
 // A folder with a space in its name, and a worktree of it: where an agent stands when it runs the command.
@@ -104,9 +62,9 @@ git(['worktree', 'add', '-q', '--detach', tree]);
 let runs = 0;
 function crew(args, { cwd = tree, from = boardFile } = {}) {
   runs += 1;
-  const env = { ...process.env, CREW_HOME: join(dir, `home ${runs}`), FAKE_GH: gh, FAKE_BOARD: from };
+  const env = { ...process.env, CREW_HOME: join(dir, `home ${runs}`), FAKE_BOARD: from };
   return new Promise((resolve) => {
-    execFile(process.execPath, ['--import', pathToFileURL(hook).href, `${KIT}/bin/crew.mjs`, ...args], { cwd, encoding: 'utf8', env, windowsHide: true }, (e, stdout, stderr) =>
+    execFile(process.execPath, ['--import', PRELOAD, `${KIT}/bin/crew.mjs`, ...args], { cwd, encoding: 'utf8', env, windowsHide: true }, (e, stdout, stderr) =>
       resolve({ code: e ? e.code : 0, out: stdout.trimEnd(), err: stderr.trim() }));
   });
 }
@@ -139,7 +97,7 @@ const FORMS = [
   // Left to the head: the message pins the commit, so a merge in between does not move it.
   { ask: ['after-merge'], names: ['after-merge', '--sha', SHA], who: `You are the crew after-merge agent on acme/tools, for commit ${SHA} on main.`, ends: ['RESULT: ok', 'RESULT: broken=<one-line reason>', 'RESULT: blocked=<one-line reason>'] },
   { ask: ['round'], who: 'You are the crew manager for acme/tools, for one manager round.', ends: [] },
-  { ask: ['inbox'], who: 'You are the crew manager for acme/tools, for the open questions that work is waiting on: #30 and #31.', ends: [] },
+  { ask: ['inbox'], who: 'You are the crew manager for acme/tools, for the open questions that work is waiting on: #31 and #30.', ends: [] },
 ];
 
 // Each form runs the command three times, so a few forms go side by side.

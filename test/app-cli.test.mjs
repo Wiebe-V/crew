@@ -13,6 +13,7 @@ const dir = mkdtempSync(join(tmpdir(), 'crew-app-cli-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.CREW_HOME = join(dir, 'home');
 
+const { PRELOAD, logged, written } = await import('../testing/fake-github.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { marker } = await import('../lib/model.mjs');
 
@@ -32,64 +33,16 @@ const verdict = (author, association, result = 'approve') => said(author, associ
 
 /** A board with a task whose pull request is in review: `status` is `{ state, creator }` on its head, `comments` on it. */
 const board = (status, comments, more = []) => ({
+  config: { managerRounds: false },
   issues: [issue(4, ['task', 'in-review'], { comments: [said(bot('acme-crew'), 'NONE', 60, 'run', { role: 'worker', ref: 'w1', thread: 't1' })] }), ...more],
-  status: { ...status, createdAt: ago(30) },
-  pr: { number: 40, title: 'pr 40', url: 'https://example.test/40', body: 'Closes #4', headRefName: 't/4-x', headRefOid: SHA, isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', updatedAt: ago(20), state: 'OPEN', closingIssuesReferences: [{ number: 4 }], comments },
+  prs: [{ number: 40, title: 'pr 40', url: 'https://example.test/40', body: 'Closes #4', headRefName: 't/4-x', headRefOid: SHA, isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', updatedAt: ago(20), state: 'OPEN', closingIssuesReferences: [{ number: 4 }], comments, statusCheckRollup: [{ __typename: 'StatusContext', context: 'crew/review', createdAt: ago(30), ...status }], mergeCommit: { oid: 'e'.repeat(40) } }],
+  elsewhere: { 'other/place': { issues: [issue(3, [], { state: 'CLOSED' })] } },
 });
 
-const fakeGh = `
-import { appendFileSync, readFileSync } from 'node:fs';
-const args = process.argv.slice(2);
-const input = args.includes('-') ? readFileSync(0, 'utf8') : '';
-const b = JSON.parse(readFileSync(process.env.FAKE_BOARD, 'utf8'));
-const token = process.env.GH_TOKEN ?? '';
-appendFileSync(process.env.FAKE_LOG, JSON.stringify({ as: token ? 'app' : 'login', args, input }) + '\\n');
-const ok = (value) => { process.stdout.write(typeof value === 'string' ? value : JSON.stringify(value)); process.exit(0); };
-const no = (why) => { process.stderr.write(why); process.exit(1); };
-const [a, c, n] = args;
-// gh does not do this; if it, or anything it calls, ever repeats its token, crew must not pass it on.
-if (process.env.FAKE_LEAK && a === 'pr') no('bad credentials: ' + token + ' ' + token);
-const node = (i) => ({ ...i, labels: { nodes: i.labels.map((name) => ({ name })) }, comments: { totalCount: i.comments.length, nodes: i.comments } });
-if (a === 'repo') ok('PRIVATE');
-// As gh gives them: a comment's author by name only, and a status without who set it.
-const pr = { ...b.pr, comments: b.pr.comments.map((x) => ({ ...x, author: { login: x.author.login } })), statusCheckRollup: [{ __typename: 'StatusContext', context: 'crew/review', state: b.status.state, startedAt: b.status.createdAt }], mergeCommit: { oid: 'e'.repeat(40) } };
-if (a === 'pr' && c === 'list') ok(args.includes('--base') ? [] : [pr]);
-if (a === 'pr' && c === 'view') ok(pr);
-if (a === 'issue' && c === 'view') ok({ comments: b.issues.find((i) => String(i.number) === n).comments });
-if (a === 'issue' && c === 'list') ok([]);
-if (a !== 'api') ok('');
-if (args.includes('POST') || args.includes('DELETE')) ok({});
-if (c.includes('/statuses') || c.includes('/rulesets')) ok([]);
-if (c.includes('/compare/')) ok({ ahead_by: 0, files: [] });
-if (c !== 'graphql') no('unexpected request: ' + args.join(' '));
-const query = args.find((x) => x.startsWith('query='))?.slice(6);
-const op = /^query (\\w+)/.exec(query)[1];
-const data = { repository: { id: 'R_1' } };
-const { repository } = data;
-const comments = [...b.pr.comments, ...b.issues.flatMap((i) => i.comments)];
-for (const m of query.matchAll(/(by\\d+): nodes\\(ids: (\\[[^\\]]*\\])\\)/g)) data[m[1]] = JSON.parse(m[2]).map((id) => comments.find((x) => x.id === id));
-if (op === 'Origins') { if (query.includes('s0: object')) repository.s0 = { status: { context: b.status } }; }
-else if (op === 'OutsideIssues') { data.r0 = { i3: { __typename: 'Issue', state: 'CLOSED', title: 'Elsewhere' } }; }
-else if (op === 'DefaultBranchFile') repository.defaultBranchRef = { name: 'main', target: { oid: 'd'.repeat(40), file: { object: { text: '{"managerRounds":false}' } } } };
-else if (op === 'IssueView') repository.issueOrPullRequest = node(b.issues.find((i) => args.includes('number=' + i.number)));
-else if (op === 'IssuesByNumber') { for (const m of query.matchAll(/i(\\d+): issue\\(/g)) { const i = b.issues.find((x) => x.number === Number(m[1])); if (i) repository['i' + m[1]] = node(i); } }
-else for (const m of query.matchAll(/(\\w+): issues\\(states: (\\w+|\\[OPEN, CLOSED\\])[^{]*(?:\\{[^}]*\\}[^{)]*?(?:labels: (\\[[^\\]]*\\]))?)?\\)/g)) {
-  const labels = m[3] ? JSON.parse(m[3]) : null;
-  repository[m[1]] = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: b.issues.filter((i) => m[2].includes(i.state) && (!labels || i.labels.some((l) => labels.includes(l)))).map(node) };
-}
-ok({ data });
-`;
-// Stands in for gh and for GitHub's answer to the App's own requests. What the App shows GitHub is logged, so that the
+// Stands in for GitHub's answer to the App's own requests, beside testing/fake-github.mjs for `gh`. What the App shows GitHub is logged, so that the
 // tests can look for it everywhere else.
 const preload = `
-import cp from 'node:child_process';
 import { appendFileSync } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
-for (const name of ['spawn', 'spawnSync']) {
-  const real = cp[name];
-  cp[name] = (cmd, args, opts) => (cmd === 'gh' ? real(process.execPath, [process.env.FAKE_GH, ...args], opts) : real(cmd, args, opts));
-}
-syncBuiltinESMExports();
 globalThis.fetch = async (url, opts) => {
   appendFileSync(process.env.FAKE_SIGNED, opts.headers.Authorization.slice(7) + '\\n');
   if (process.env.FAKE_REFUSE) return { ok: false, status: 401, json: async () => ({ message: 'Bad credentials' }) };
@@ -100,7 +53,6 @@ const file = (name, text) => {
   writeFileSync(join(dir, name), text);
   return join(dir, name);
 };
-const gh = file('gh.mjs', fakeGh);
 const hook = file('preload.mjs', preload);
 const keyFile = file('app-key.pem', privateKey);
 const verdictFile = file('verdict.md', 'Every criterion holds.');
@@ -118,17 +70,21 @@ function machine(from, { app = true, env: more = {} } = {}) {
   const log = join(dir, `${name}.log`);
   const signed = join(dir, `${name}.signed`);
   const { GH_TOKEN: _own, GITHUB_TOKEN: _too, ...clean } = process.env;
-  const env = { ...clean, CREW_HOME: home, FAKE_GH: gh, FAKE_BOARD: file(`${name}.json`, JSON.stringify(from)), FAKE_LOG: log, FAKE_SIGNED: signed, ...more };
+  const env = { ...clean, CREW_HOME: home, FAKE_BOARD: file(`${name}.json`, JSON.stringify(from)), FAKE_LOG: log, FAKE_SIGNED: signed, ...more };
   const lines = (path) => (existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n') : []);
-  const calls = () => lines(log).map((l) => JSON.parse(l));
+  const calls = () => logged(log);
+  const what = (x) => {
+    const w = written(x);
+    return w?.comment ? 'comment' : /\/statuses\//.test(w?.did ?? '') ? `status ${JSON.parse(x.input).state}` : w?.did;
+  };
   const m = {
     calls,
     signed: () => lines(signed),
     // Writes, as `<who> <what>`, in order.
-    writes: () => calls().filter((x) => x.args.includes('POST') || ['comment', 'merge', 'edit', 'close', 'create'].includes(x.args[1])).map((x) => `${x.as} ${x.args.includes('POST') ? `status ${JSON.parse(x.input).state}` : x.args.slice(0, 2).join(' ')}`),
+    writes: () => calls().filter(written).map((x) => `${x.as} ${what(x)}`),
     run: (...args) =>
       new Promise((resolve) => {
-        execFile(process.execPath, ['--import', pathToFileURL(hook).href, `${KIT}/bin/crew.mjs`, ...args], { cwd: folder, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => {
+        execFile(process.execPath, ['--import', PRELOAD, '--import', pathToFileURL(hook).href, `${KIT}/bin/crew.mjs`, ...args], { cwd: folder, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => {
           every.push({ args, out, err, home, log, signed });
           resolve({ code: e ? e.code : 0, out: out.trimEnd(), err: err.trim() });
         });
@@ -154,7 +110,7 @@ describe('a project with crew\'s own App, end to end', { concurrency: 3 }, () =>
     // Another repository is not the App's: that one question is the login's.
     const asLogin = m.calls().filter((x) => x.as === 'login');
     assert.equal(asLogin.length, 1);
-    assert.match(asLogin[0].args.join(' '), /OutsideIssues/);
+    assert.match(asLogin[0].args.join(' '), /repos\/other\/place\/issues\/3/);
   });
 
   test('crew merge sets the status as the App before it merges', async () => {
@@ -189,7 +145,7 @@ describe('a project with crew\'s own App, end to end', { concurrency: 3 }, () =>
     const m = machine(board({ state: 'PENDING', creator: OWN }, [reviewer(OWN)]));
     const out = okay(await m.run('verdict', '40', '--sha', SHA, '--approve', '--body-file', verdictFile));
     assert.match(out.status, /the engine sets it/);
-    assert.deepEqual(m.writes(), ['login pr comment']);
+    assert.deepEqual(m.writes(), ['login comment']);
     assert.deepEqual(m.signed(), []);
     assert.ok(m.calls().every((x) => x.as === 'login'));
   });
@@ -198,9 +154,43 @@ describe('a project with crew\'s own App, end to end', { concurrency: 3 }, () =>
     const m = machine(board({ state: 'PENDING', creator: LOGIN }, [reviewer(LOGIN, 'OWNER')]), { app: false });
     okay(await m.run('verdict', '40', '--sha', SHA, '--approve', '--body-file', verdictFile));
     okay(await m.run('next'));
-    assert.deepEqual(m.writes(), ['login pr comment', 'login status success']);
-    assert.ok(m.calls().every((x) => x.as === 'login' && !x.args.join(' ').includes('Origins')));
+    assert.deepEqual(m.writes(), ['login comment', 'login status success']);
+    assert.ok(m.calls().every((x) => x.as === 'login'));
     assert.deepEqual(m.signed(), []);
+  });
+
+  test('a key that may not read checks still says who set the review status', async () => {
+    const seen = async (creator, comments) => {
+      const b = board({}, comments);
+      delete b.prs[0].statusCheckRollup;
+      const m = machine({ ...b, limited: true, actions: false, prStatuses: [{ context: 'crew/review', state: 'success', description: 'x', created_at: ago(5), creator }] });
+      return okay(await m.run('merge', '40')).merged;
+    };
+    assert.deepEqual(await Promise.all([seen(OWN, [reviewer(OWN), verdict(LOGIN, 'OWNER')]), seen(LOGIN, [])]), [true, false]);
+  });
+
+  test('a limit used up for the login does not hold the App back, and the other way round', async () => {
+    const stderr = 'gh: API rate limit already exceeded for user ID 1.';
+    const next = async (as) => {
+      const m = machine({ ...board({ state: 'PENDING', creator: OWN }, [reviewer(OWN)]), refusals: [{ as, match: 'graphql', except: 'query RateLimit', stderr }] });
+      const p = okay(await m.run('next'));
+      return { m, does: p.actions.map((a) => a.do) };
+    };
+    const [login, app] = await Promise.all([next('login'), next('app')]);
+    assert.equal(login.does.includes('come-back'), false);
+    assert.deepEqual(app.does, ['come-back']);
+    // When it resets was asked as the App: the login's answer is about other limits.
+    assert.deepEqual(app.m.calls().filter((x) => x.args.join(' ').includes('query RateLimit')).map((x) => x.as), ['app']);
+    // A reviewer's own command, run as the login, goes on.
+    okay(await app.m.run('verdict', '40', '--sha', SHA, '--approve', '--body-file', verdictFile));
+  });
+
+  test('crew overview shows the App\'s limits beside the login\'s', async () => {
+    const m = machine(board({ state: 'PENDING', creator: OWN }, [reviewer(OWN)]));
+    okay(await m.run('next'));
+    const data = okay(await m.run('overview', '--json'));
+    assert.deepEqual(data.limits.map((l) => [l.of, l.limits.map((x) => x.limit)]), [['login', ['graphql', 'core']], ['acme-crew on acme', ['graphql', 'core']]]);
+    assert.match((await m.run('overview')).out, /GitHub's hourly limits for crew's own App, acme-crew on acme\n {2}GraphQL: 4000 of 5000 left/);
   });
 
   test('a sign-in that fails stops the command and never falls back to the login', async () => {

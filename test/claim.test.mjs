@@ -10,15 +10,15 @@ const ctx = { slug: 'someone/project', R: ['-R', 'someone/project'] };
 const TEXT = 'Reserved for a worker. <!-- crew:run {"role":"worker","at":"2026-01-01T12:00:00.000Z"} -->';
 
 // What a call does, in words: `comment #12` or `label #12`.
-const what = (args) => `${args[1] === 'comment' ? 'comment' : 'label'} #${args[2]}`;
+const what = (path) => `${path.endsWith('/comments') ? 'comment' : 'label'} #${/issues\/(\d+)\//.exec(path)[1]}`;
 
-/** A runner like `gh` that fails every call named in `fails`, as GitHub out of reach would. */
+/** A runner like `ghApi` that fails every call named in `fails`, as GitHub out of reach would. */
 function runner(fails = []) {
   const calls = [];
-  const run = (args, opts) => {
-    calls.push({ what: what(args), args, input: opts?.input });
-    if (fails.includes(what(args))) throw new CrewError(`gh ${args.join(' ')}\nerror connecting to api.github.com`);
-    return '';
+  const run = (method, path, body) => {
+    calls.push({ what: what(path), call: `${method} ${path}`, body });
+    if (fails.includes(what(path))) throw new CrewError(`gh api -X ${method} ${path}\nerror connecting to api.github.com`);
+    return [];
   };
   return { run, calls };
 }
@@ -27,8 +27,8 @@ test('the run marker is posted before the label is set', () => {
   const { run, calls } = runner();
   const done = writeClaim(ctx, { n: 12, text: TEXT, label: true }, run);
   assert.deepEqual(calls.map((c) => c.what), ['comment #12', 'label #12']);
-  assert.equal(calls[0].input, TEXT);
-  assert.deepEqual(calls[1].args, ['issue', 'edit', '12', '-R', 'someone/project', '--remove-label', 'ready,in-review,blocked', '--add-label', 'in-progress']);
+  assert.deepEqual([calls[0].call, calls[0].body], ['POST repos/someone/project/issues/12/comments', { body: TEXT }]);
+  assert.deepEqual([calls[1].call, calls[1].body], ['POST repos/someone/project/issues/12/labels', { labels: ['in-progress'] }]);
   assert.deepEqual(done, ['posted the run marker on #12', 'set the in-progress label on #12']);
 });
 
