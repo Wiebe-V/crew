@@ -213,7 +213,7 @@ Several projects on one machine each plan alone, so their limits add up: three p
 
 Every `crew next` writes how many agents its project runs, with the agents that tick starts, into the project's record on the machine. A project starts a new agent only while the machine has room: the limit, less what the other projects run, less what it runs itself. Its own limits still apply, merges never wait, and whoever ticks first takes the room. A count older than three of that project's heartbeats (and at least 30 minutes old) is ignored, because its engine is not ticking or it was written by a one-off run; the notes say so. `crew where` shows the limit and each project's count.
 
-What belongs to your machine and not to a repository lives in `~/.crew`: your usual models (`defaults.json`), where each project's engine thread is, your private terms, the limits and pauses above, a copy of each project's board that crew commands use for at most 20 seconds (forgotten as soon as a crew command writes to GitHub; `crew next` always reads the board anew), and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
+What belongs to your machine and not to a repository lives in `~/.crew`: your usual models and other machines (`defaults.json`), which of those did not answer (`hosts.json`) and the secret behind their tags (`host-tags.key`), where each project's engine thread is, your private terms, the limits and pauses above, a copy of each project's board that crew commands use for at most 20 seconds (forgotten as soon as a crew command writes to GitHub; `crew next` always reads the board anew), and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
 
 Each project also has a **playbook**, an issue holding its standing rules in sections per role. Agents get the sections that concern them in their brief. It is short on purpose and it is not a log.
 
@@ -226,6 +226,17 @@ Its **After a merge** section holds what must happen once a change has landed: a
 Steps are never skipped without a trace. If GitHub has not reported the merge commit yet, `crew merge` asks again for a few seconds and then queues the steps on the head of the default branch; if it cannot queue them at all, its output says `afterMerge: "not queued: <why>"` (`null` means the playbook has no steps). And when the head of the default branch has no `crew/after-merge` status while an earlier commit has one, as after a merge made without `crew merge`, the engine runs the head's steps as if they had been queued. So that this does not deploy what was already there when crew was set up, `crew protect` marks the head with a passing `baseline` status when the playbook has steps; `crew after-merge baseline` does the same when they are added later.
 
 `crew help` lists every command. Agents use them; you rarely will.
+
+### A second machine
+
+One desk machine runs out of memory long before it runs out of work. Workers, reviewers and manager rounds can also run on another machine of yours that T3 Code is linked to, while the engine, the board, merges, jobs and after-merge steps stay where they are. You list such machines under `machine.hosts` in `defaults.json`; [`roles/setup.md`](roles/setup.md), "Add a second machine", has every setting and the steps.
+
+- **Where an agent goes is a rule**, like everything `crew next` plans: a host that is in date, serves this project and role, is not marked down and has room comes before this machine. A task with the line `Runs on: main machine` stays here.
+- **It comes on top.** The limits above and `machine.maxAgents` count only the agents here; a host has a `maxAgents` of its own over all projects, and each project may have limits there. `maxStartsPerDay`, `crew pause` and `crew limit` are about what the project spends, so they hold for all machines together. `crew board` and `crew overview` show them apart: `Working 4/4 here, 5 on <host>`.
+- **When it does not answer**, the engine marks it down (`crew host down <name>`) and the work starts here, if there is room, for the next 30 minutes. `crew host` lists the machines; `crew host up <name>` clears the mark.
+- **The board never names it.** A run's record holds a tag only this machine can read, since a repository may be public.
+
+Know what it means: that machine holds the project's code and a key that can write to its repository. Give it a token for that repository only. Such a token may not read GitHub's checks, so crew reads commit statuses and Actions jobs instead, and a check it cannot read counts as unknown, never as passed.
 
 ### Recurring chores
 
@@ -259,7 +270,7 @@ Do not switch a private crew project to public. Start a new repository from its 
 
 - **It does not replace CI.** A reviewer runs the project's checks on the pull request's own commit. Two pull requests that each pass can still break each other once both are merged. A CI run on the default branch catches that; when it fails, file a task.
 - **It is not a security boundary between agents.** They all act as you on GitHub, so the review status is a process rule that GitHub enforces on merges, not a wall an agent could not climb.
-- **It runs where T3 Code runs.** The board is on GitHub, but each project's engine thread is on one machine. While that machine is off, nothing moves.
+- **It runs where T3 Code runs.** The board is on GitHub, but each project's engine thread is on one machine. While that machine is off, nothing new starts and nothing merges, also with a second machine.
 - **It is not cheap per task.** Every task costs at least a worker and a reviewer. What you save is the coordinator: no conversation that grows for days, and no work redone because something was forgotten.
 
 ## Status
