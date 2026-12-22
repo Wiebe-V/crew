@@ -264,7 +264,7 @@ The engine is a model that carries out what `crew next` decided. Whether a progr
 
 - **Set it up** with `crew autostart on --dry-run --repo owner/name`. What stands after `on` is what `crew run` is started with; `--repo` names the project, since at sign-in it is started in your home folder. Running it again replaces what was set, so there is never a second entry.
 - **See it** with `crew autostart`: whether it is set, and the exact command. The system shows it too: on Windows the task `crew run` in Task Scheduler, on Linux `systemctl --user status crew-run`.
-- **Undo it** with `crew autostart off`. It removes that entry and nothing else. A `crew run` that is up stays up.
+- **Undo it** with `crew autostart off`. It removes that entry and nothing else. A `crew run` that is up stays up until you sign out or end its `node` process; on Windows, "End" in Task Scheduler does not end it.
 
 It needs no administrator rights and opens no window. On Windows it starts half a minute after you sign in, so that the network is there; on Linux it needs systemd. In both it ends when you sign out. The entry names the folder you cloned crew into and the Node it was set up with, so it goes on working after `crew upgrade`; run `crew autostart on` again after moving that folder or replacing Node.
 
