@@ -7,11 +7,12 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CrewError, GH_TIME_LIMIT_MS, gh, ghApi, ghJson, git, setAfterWrite, setLimitGate, setOutgoingGuard, setTiming, sh, shAsync } from '../lib/sh.mjs';
 import { LimitError, limitGate, limitsLeft } from '../lib/limits.mjs';
+import { isWrite } from '../lib/writes.mjs';
 import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
 import { RESTACK, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, soonTaken, stackHold, stackOf, statusesToSet, waitsForWork } from '../lib/plan.mjs';
@@ -25,11 +26,12 @@ import { outdatedHere, someFiles } from '../lib/outdated.mjs';
 import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
+import { tickText } from '../lib/run.mjs';
 import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, signIn } from '../lib/identity.mjs';
 import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, forgetSnapshot, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, writeState } from '../lib/state.mjs';
+import { HOME, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { boardView, machineLines, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
@@ -43,7 +45,7 @@ import { tryVersion } from '../lib/trial.mjs';
 import { lastSign, leaveSign, signsNow, watch } from '../lib/watch.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -475,18 +477,20 @@ function createRoundIssue(ctx) {
   return Number(url.split('/').pop());
 }
 
+/** The review statuses this machine sets for verdicts handed in: none without crew's own App and its key. */
+const statusesHandedIn = (ctx, snap) => (projectApp(ctx.slug)?.keyFile ? statusesToSet(snap.prs) : []);
+
 /**
  * Sets the review statuses that verdicts handed in still wait for, as crew's own App (`statusesToSet` in lib/plan.mjs),
  * and shows them in `snap`. Returns a note per one that failed: its verdict counts all the same, and `crew merge` sets
- * the status before it merges.
+ * the status before it merges. `dry`: only in `snap`, so that the plan is the same and nothing is set.
  */
-function setHandedInStatuses(ctx, snap) {
+function setHandedInStatuses(ctx, snap, { dry = false } = {}) {
   const notes = [];
-  if (!projectApp(ctx.slug)?.keyFile) return notes;
-  for (const { pr: n, sha, result } of statusesToSet(snap.prs)) {
+  for (const { pr: n, sha, result } of statusesHandedIn(ctx, snap)) {
     const status = verdictStatus(result);
     try {
-      ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, status);
+      if (!dry) ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, status);
       const pr = snap.prs.find((p) => p.number === n);
       pr.review = { state: status.state.toUpperCase(), at: now() };
       delete pr.foreignStatus;
@@ -496,6 +500,31 @@ function setHandedInStatuses(ctx, snap) {
     }
   }
   return notes;
+}
+
+/**
+ * One look of `crew run --dry-run`: the board is read and planned as `tick` does, without what `tick` changes, and the steps are
+ * printed. Returns when to look again, in milliseconds: at the next heartbeat, or when a limit of GitHub's has reset.
+ */
+async function dryTick(ctx) {
+  // A refusal for a limit is remembered as always, or the reads beside the refused one would all still ask; only not in
+  // the machine's folder, and only for this look.
+  let held = null;
+  setLimitGate(limitGate({ read: () => held ?? readLimits(), save: (limits) => (held = limits) }));
+  try {
+    const cfgP = loadConfigFresh(ctx);
+    const [cfg, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { fresh: true })]);
+    const statuses = statusesHandedIn(ctx, snap);
+    setHandedInStatuses(ctx, snap, { dry: true });
+    const p = plan(snap, cfg);
+    print(tickText({ repo: ctx.slug, at: snap.now, p: { ...p, actions: withHostMessages(p.actions, ctx, snap, snap.machine.hosts) }, models: cfg.models, statuses }));
+    return Date.now() + cfg.heartbeatMinutes * 60_000;
+  } catch (e) {
+    if (!(e instanceof LimitError)) throw e;
+    const p = planRefused({ repo: ctx.slug, limit: e.limit, until: e.until, why: e.message });
+    print(tickText({ repo: ctx.slug, at: now(), p }));
+    return Date.parse(p.actions[0].at);
+  }
 }
 
 /**
@@ -605,6 +634,34 @@ const commands = {
       print({ repo: ctx.slug, ...planRefused({ repo: ctx.slug, limit: e.limit, until: e.until, why: e.message }), ...always });
     }
     pruneAnswers(ctx.slug);
+  },
+
+  /**
+   * The engine as a program: `crew run --dry-run [--once]` prints each step it would take (lib/run.mjs), beside the engine
+   * that takes them, so the two can be compared before anything depends on it. It changes nothing, on GitHub or in this
+   * machine's folder. Without --once it looks again at every heartbeat, until it is stopped. It reads as the `gh` login,
+   * also where crew has its own App: signing in as that is a request to GitHub for a token that may write.
+   */
+  async run({ flags }) {
+    if (!flags['dry-run']) throw new CrewError('`crew run` can only print what it would do: the part that starts, stops and messages agents does not exist yet. Run `crew run --dry-run`, with --once for one look.');
+    keepFolderAsIs();
+    const ctx = context(flags);
+    setOutgoingGuard((args, input) => {
+      if (isWrite(args, input)) throw new CrewError(`Not sent: a dry run changes nothing on GitHub (gh ${args.slice(0, 4).join(' ')}).`);
+    });
+    if (flags.once) return void (await dryTick(ctx));
+    for (;;) {
+      let again = Date.now() + DEFAULT_CONFIG.heartbeatMinutes * 60_000;
+      try {
+        again = await dryTick(ctx);
+      } catch (e) {
+        // GitHub that cannot be reached now may answer at the next heartbeat.
+        if (!(e instanceof CrewError)) throw e;
+        process.stderr.write(`crew: ${e.message}\n`);
+      }
+      print(`\nNext look at ${new Date(again).toISOString().slice(0, 16).replace('T', ' ')} UTC.\n`);
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, again - Date.now())));
+    }
   },
 
   /** The board in words, for the manager and the owner. */
@@ -2328,6 +2385,8 @@ Read the board
   overview [--json]                      every project on this machine: limits, what runs, what waits on the owner, and what is
                                          left of GitHub's hourly limits
   next [--load <json>]                   what the engine should do now (JSON); --load: the load of the machines it asked for
+  run --dry-run [--once]                 only prints: each step the engine would take for that, now and at every heartbeat
+                                         (--once: now). It starts no agent and changes nothing
   show <issue>                           a task or question with its dependencies and answers
   watch [--minutes N] [--tell [<login,...>]]
                                          whether tasks could start and nothing has moved for an hour; --tell: tell the owner
