@@ -96,7 +96,7 @@ On the other machine (through a thread there once it is linked, or by the owner'
 
 1. **Link it.** `t3_environment_links` lists the machines T3 Code here is linked to. If it is not there, `t3_environment_link` asks the owner to link it. Take its `environmentId`.
 2. **git, Node 20 or later, and the `gh` command**, and an agent T3 Code can start there.
-3. **A limited key.** The owner makes a fine-grained personal access token on GitHub for the project's repositories only, with *Contents*, *Issues*, *Pull requests* and *Commit statuses* to read and write and *Actions* to read. Sign in with it (`gh auth login --with-token`, then `gh auth setup-git`). Never pass the token through a chat, a task or a file in a repository. GitHub has no "Checks" permission for such a token, so crew reads the checks from commit statuses and Actions jobs there. A check by another app cannot be read and counts as unknown, never as passed.
+3. **A limited key.** The owner makes a fine-grained personal access token on GitHub for the project's repositories only, with *Contents*, *Issues*, *Pull requests* and *Commit statuses* to read and write and *Actions* to read. (*Commit statuses* is for reviewers, who set the review status; leave it off where only workers run.) Sign in with it (`gh auth login --with-token`, then `gh auth setup-git`). Never pass the token through a chat, a task or a file in a repository. GitHub has no "Checks" permission for such a token, so crew reads the checks from commit statuses and Actions jobs there. A check by another app cannot be read and counts as unknown, never as passed.
 4. **crew**: clone it and do "Once per machine" steps 1 and 2. In that machine's `~/.crew/defaults.json` set `{ "machine": { "cleanupOnStart": true } }`: no engine clears the worktrees there, so each agent is asked to run `crew cleanup` before it begins. For a public repository, copy `private-terms.txt` too, and add the machine's name to it on both machines.
 5. **The project**: clone its repository and register the folder in that machine's T3 Code (`t3_project_clone` and `t3_project_create`, both with its `environmentId`). Take the `projectId`. Do not start an engine there: one project has one engine.
 
@@ -199,6 +199,41 @@ A project not listed goes on as before, so projects can move over one at a time.
 What changes then: the engine's commands and the reading of the board (`crew next`, `claim`, `review-start`, `merge`, `board` and the like) act as the App. What the manager writes for the owner, set-up, and everything a worker or reviewer runs stay with the login. `crew verdict` posts its comment only, and the engine sets the status on its next tick, after checking that the verdict answers a review it started itself and was given by someone with write access.
 
 If the key may have leaked, the owner deletes it on the App's page and makes a new one. Everything signed with the old one stops working within the hour.
+
+## A limited key for the workers
+
+Without this, workers act on GitHub with the owner's `gh` login, which can do far more than they need: change settings and workflows, and set the review status that lets a pull request merge. With it, a project's workers use a key that can do none of that. It is optional and set up per project; projects without it work as before. The engine, the reviewers and the manager keep the login.
+
+Tell the owner what it does and does not do: a worker that follows its brief no longer uses the login. The login stays on the machine, so this does not stop a program that goes looking for it.
+
+**The owner, in the browser, once per project:** GitHub, Settings, Developer settings, Personal access tokens, Fine-grained tokens, Generate new token.
+
+1. *Resource owner*: the account the repository belongs to. *Repository access*: *Only select repositories*, and pick this one. *Expiration*: a date they will remember; workers stop on it.
+2. *Repository permissions*, exactly these, and nothing under *Account permissions*:
+
+   | Permission | Access | For |
+   |---|---|---|
+   | Contents | Read and write | fetching, and pushing the task's branch |
+   | Issues | Read and write | labels, comments, questions for the owner |
+   | Pull requests | Read and write | opening and updating the pull request |
+   | Metadata | Read | GitHub sets this one itself |
+
+   Leave *Commit statuses*, *Administration* and *Workflows* off: they are what this key is for keeping away. One may be added, *Actions*, **Read**, when the project's checks run in GitHub Actions: without it a worker sent back for a failed check cannot read its log.
+3. Save the token, alone on one line, as a plain text file in `~/.crew`, for example `~/.crew/worker-key.txt`. The owner does this themselves, in an editor: the token never goes through a chat, a task or a repository.
+
+**You, on this machine:** name the file in `~/.crew/defaults.json`, beside what is already under `machine`. A path without a folder is looked for in `~/.crew`.
+
+```json
+{ "machine": { "workerKeys": { "<owner>/<repository>": "worker-key.txt" } } }
+```
+
+**Check it:** run `crew doctor` in the project. `keys.workers.may` lists what the key may do, `problems` names what it lacks and what is too wide, and `notes` what GitHub does not tell. For a key like this one that is always *Workflows*, other repositories and the permissions crew does not ask about: have the owner compare those with the token's page. To find out, crew sends GitHub a few requests that cannot succeed (an issue without a title, say); nothing is made. Then run `crew as-worker git ls-remote origin` in the project folder: it lists the branches when `git` works with the key.
+
+From then on the brief of every new worker tells it to run `crew`, `gh` and `git` as `crew as-worker ...`. A worker already at work goes on with the login.
+
+- **A task that changes a file in `.github/workflows` cannot be handed in with this key:** GitHub refuses the push, and the worker ends as blocked. The manager then has it done another way, or the owner takes the project out of `workerKeys` for that task.
+- **On another machine** the key is set in that machine's own `defaults.json`. Where only workers run, the key it is signed in with (see "Add a second machine") can simply be this narrow one.
+- **When the key expires or may have leaked,** the owner makes a new one on the same page, puts it in the same file and deletes the old one.
 
 ## Hear it when the crew stands still
 

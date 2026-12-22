@@ -28,10 +28,12 @@ import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
 import { tickText } from '../lib/run.mjs';
 import { examineApp } from '../lib/app.mjs';
-import { actsAsApp, signIn } from '../lib/identity.mjs';
+import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
 import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, writeState } from '../lib/state.mjs';
+import { HOME, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
+import { readWorkerKey, runWithKey, useWorkerKey, withWorkerKey } from '../lib/worker-key.mjs';
+import { LOGIN, WORKERS, examineKey, loginNotes, workerFindings } from '../lib/key-rights.mjs';
 import { boardView, machineLines, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { escalationKey, escalationQuestion } from '../lib/escalate.mjs';
@@ -331,6 +333,32 @@ function boardProblems() {
     problems.push(`The machine's GitHub Project (${ref.owner}/${ref.number}) cannot be read: ${reasonOf(e)}`);
   }
   return problems;
+}
+
+/**
+ * What the keys in use may do on this project (lib/key-rights.mjs), for `crew doctor`: `{ keys, problems, notes }`. Of the
+ * workers' key only where it lies and what it may do is ever printed.
+ */
+function keysReport(ctx, cfg) {
+  const ask = (args, input) => sh('gh', args, { input, allowFail: true });
+  const examine = (role) => examineKey(ask, { slug: ctx.slug, base: cfg.baseBranch, role });
+  const login = examine(LOGIN);
+  const keys = { login };
+  const notes = loginNotes(login);
+  const problems = [];
+  try {
+    const file = workerKeyFile(ctx.slug);
+    if (file) {
+      keys.workers = { file, ...withWorkerKey(readWorkerKey(file), () => examine(WORKERS)) };
+      const found = workerFindings(keys.workers);
+      problems.push(...found.problems);
+      notes.push(...found.notes);
+    }
+  } catch (e) {
+    if (!(e instanceof CrewError) || e instanceof LimitError) throw e;
+    problems.push(e.message);
+  }
+  return { keys, problems, notes };
 }
 
 /** The project's counters issue (lib/counters.mjs), the oldest open one, or null when it has none yet. */
@@ -827,7 +855,7 @@ const commands = {
       : role === 'worker'
         ? fetchAround(ctx, cfg, { issues: [n, ...(flags.also === undefined ? [] : alsoOf(flags, n))] })
         : n != null
-          ? fetchAround(ctx, cfg, { pr: n })
+          ? fetchAround(ctx, cfg, { pr: n, checks: role !== 'rework' })
           : role === 'after-merge'
             ? fetchAround(ctx, cfg)
             : loadSnapshot(ctx, cfg));
@@ -2291,8 +2319,9 @@ const commands = {
 
   /** Where crew runs from and where it keeps this machine's own settings. */
   where() {
-    // Checked before the settings are printed: a private key pasted into them is refused here, not shown.
+    // Checked before the settings are printed: a key pasted into them is refused here, not shown.
     const app = machineApp();
+    const workerKeys = machineWorkerKeys();
     print({
       kit: KIT,
       command: CREW,
@@ -2309,6 +2338,8 @@ const commands = {
       agents: agentsOnMachine(),
       // crew's own GitHub App, by name, and the projects it is set up for.
       app: app && { slug: app.slug, key: Boolean(app.keyFile), projects: Object.keys(app.projects) },
+      // The projects whose workers have a GitHub key of their own, and the file it is in.
+      workerKeys,
       documentation: HOMEPAGE || null,
     });
   },
@@ -2436,7 +2467,15 @@ const commands = {
     if (app?.keyFile && requiredReviewApp(ctx) !== app.id) problems.push("GitHub takes the review status from anyone who can write, not only from crew's own GitHub App. Run `crew protect --app`.");
     // What is not wrong, but costs something the owner should know of.
     const notes = cfg.missing ? [] : [requiredChecksNote(cfg)].filter(Boolean);
-    print({ repo: ctx.slug, ok: problems.length === 0, problems, notes, snapshot, ...(examined ? { app: examined.app } : {}), config: cfg.missing ? null : cfg, engine: state });
+    const rights = keysReport(ctx, cfg);
+    problems.push(...rights.problems);
+    notes.push(...rights.notes);
+    print({ repo: ctx.slug, ok: problems.length === 0, problems, notes, snapshot, keys: rights.keys, ...(examined ? { app: examined.app } : {}), config: cfg.missing ? null : cfg, engine: state });
+  },
+
+  /** Only the first word counts (below): anywhere else it would leave the rest of the command to the login. */
+  'as-worker'() {
+    throw new CrewError('Usage: crew as-worker <crew command ...> | gh ... | git ...   (as-worker is the first word)');
   },
 
   help() {
@@ -2523,6 +2562,8 @@ Worker and reviewer
   report <job> --result done|failed --body-file F        hand a job in
   verdict --job <issue> --approve|--reject --body-file F
 
+  as-worker <crew command ...> | gh ... | git ...        run it with the workers' own GitHub key, where the project has one
+
 Manager round
   round done --note "<one line>"         the round reports what it did; it stops counting as an agent
 
@@ -2541,7 +2582,7 @@ Setup
   init                                        put crew on the repository in this folder
   protect [--app | --no-app]                  require a passing crew/review status to merge; --app: set by crew's own
                                               GitHub App (setup role, "A GitHub identity of its own")
-  doctor                                      check the setup, and time one read of the board
+  doctor                                      check the setup, what the GitHub keys in use may do, and time one read of the board
   install-skill <skills folder>               once per machine: let any chat know crew exists
   role <name>                                 print a role's instructions      template task | question | import
   template watch                              the workflow that runs "crew watch" on GitHub, filled in for this project
@@ -2561,7 +2602,31 @@ print each request it makes to GitHub and git, with how long it took, on standar
   },
 };
 
-const { pos, flags } = parseArgs(process.argv.slice(2));
+/** The project's workers' key. A project without one is an error: the login must never be used where the key was asked for. */
+function workerKeyOf(slug) {
+  const file = workerKeyFile(slug);
+  if (!file) throw new CrewError(`This machine has no GitHub key for the workers of ${slug} (machine.workerKeys in defaults.json), so its workers use the gh login: run the command without \`as-worker\`. See \`crew role setup\`, "A limited key for the workers".`);
+  return readWorkerKey(file);
+}
+
+/** `gh` or `git` as a worker runs it, with the key of the project it names (`-R`) or else that of the folder's. */
+function runAsWorker(tool, args) {
+  const named = tool === 'gh' ? repoOf(args) : null;
+  return runWithKey(tool, args, workerKeyOf(named && workerKeyFile(named) ? named : repoContext().slug));
+}
+
+/**
+ * Whether a command is a worker's by itself: the brief it reads first, whose command the engine passed on (`--start`
+ * prints that one, for the engine). Everything after it is run as the brief says, with `as-worker`.
+ */
+const isWorkersBrief = (name, { pos, flags }) => name === 'brief' && ['worker', 'rework'].includes(pos[0]) && !flags.start;
+
+const argv = process.argv.slice(2);
+// `crew as-worker <command>`: with the workers' own GitHub key (lib/worker-key.mjs). For `gh` and `git` the rest is theirs.
+const asWorker = argv[0] === 'as-worker' && argv.length > 1;
+const words = asWorker ? argv.slice(1) : argv;
+const tool = asWorker && ['gh', 'git'].includes(words[0]) ? words[0] : null;
+const { pos, flags } = tool ? { pos: [tool], flags: {} } : parseArgs(words);
 const name = flags.help || !pos.length ? 'help' : pos[0];
 // `--timing`: every request the command makes, with its duration, and the total, on standard error.
 const started = Date.now();
@@ -2573,11 +2638,14 @@ let version = null;
 try {
   version = versionToRun(KIT, { back: name === 'upgrade' && Boolean(flags.back) });
   if (version) await import(pathToFileURL(version).href);
+  else if (tool) process.exitCode = runAsWorker(tool, words.slice(1));
   else if (!commands[name]) throw new CrewError(`Unknown command "${name}". Run \`crew help\`.`);
   else {
     const given = { pos: pos.slice(1), flags };
+    const { slug } = asWorker || isWorkersBrief(name, given) ? repoContext(flags) : {};
+    if (slug && (asWorker || workerKeyFile(slug))) useWorkerKey(workerKeyOf(slug));
     // As crew's own GitHub App or as the login: lib/identity.mjs decides. `overview` signs in per project.
-    if (actsAsApp(name, given) && name !== 'overview' && machineApp()) await signIn(name, given, repoContext(flags).slug);
+    else if (actsAsApp(name, given) && name !== 'overview' && machineApp()) await signIn(name, given, repoContext(flags).slug);
     await commands[name](given);
   }
 } catch (e) {
