@@ -28,6 +28,7 @@ function fakeVersion(broken = {}) {
   const calls = [];
   const crew = async (args, { input } = {}) => {
     calls.push({ args, input });
+    if (args[0] === 'as-worker') args = args.slice(1);
     const [cmd, a, b] = args;
     if (broken[cmd]) return broken[cmd](args, on);
     const ok = (v) => ({ code: 0, out: typeof v === 'string' ? v : JSON.stringify(v), err: '' });
@@ -48,12 +49,20 @@ function fakeVersion(broken = {}) {
   };
   return { crew, calls, on };
 }
-const tryFake = async (broken) => {
+const tryFake = async (broken, more = {}) => {
   const v = fakeVersion(broken);
   const tidied = [];
-  const result = await runTrial({ tag: 'v0.1.1', folder: '/v', crew: v.crew, makeWork: async () => '/work', tidy: async (n) => tidied.push([...n]), sleep: async () => {} });
+  const result = await runTrial({ tag: 'v0.1.1', folder: '/v', crew: v.crew, makeWork: async () => '/work', tidy: async (n) => tidied.push([...n]), sleep: async () => {}, ...more });
   return { ...result, calls: v.calls, on: v.on, closed: tidied };
 };
+
+test('where the sandbox\'s workers have a key of their own, what a worker runs is tried with it, and nothing else', async () => {
+  const withKey = (r) => [...new Set(r.calls.filter((c) => c.args[0] === 'as-worker').map((c) => c.args[1]))].sort();
+  const r = await tryFake({}, { workerKey: true });
+  assert.equal(r.failed, null);
+  assert.deepEqual(withKey(r), ['report', 'submit', 'wait']);
+  assert.deepEqual(withKey(await tryFake()), []);
+});
 
 test('a version that works passes its trial: a plan, a brief of each kind, a start and a review', async () => {
   const r = await tryFake();

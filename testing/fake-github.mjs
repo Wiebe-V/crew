@@ -9,6 +9,7 @@
 // (its head), `base` (that commit with its checks, as GraphQL gives it), `statuses` (of a commit of it), `rights` (login to permission), `compared`, `visibility`, `limited` (a key
 // that may not read checks) with `prStatuses`, `jobs` and `actions` of the pull requests' commits and `baseJobs` of the
 // default branch's, `cards` (of the GitHub Project), and
+// `keys` (what GitHub tells of each key, by who calls: `{ login, worker }`, see `rightsOf`),
 // `refuse(args)`, which makes a call fail with what it returns, and `elsewhere`, the boards of other repositories by
 // `owner/name`.
 import { createHash } from 'node:crypto';
@@ -172,11 +173,36 @@ function graphql(b, args, input) {
   return { data: { repository }, ...(errors.length ? { errors } : {}) };
 }
 
+/**
+ * GitHub's answers to a question about what a key may do (lib/key-rights.mjs), as they were when tried with a classic
+ * login; the refusal is the one its documentation gives for a fine-grained key. `key`: `{ scopes, role }` for a classic one, `{ can }` with the
+ * permissions of a fine-grained one, `{ bad: true }` for one GitHub does not take. null when it is no such question.
+ */
+function rightsOf(b, key, args, input) {
+  const path = args.find((x) => x.startsWith('repos/'));
+  if (args[1] !== '-i' || !path) return null;
+  const reply = (status, value) => ({ status: status < 300 ? 0 : 1, stdout: `HTTP/2.0 ${status} X\r\nContent-Type: application/json\r\n${key.scopes === undefined ? '' : `X-Oauth-Scopes: ${key.scopes}\r\n`}\r\n${JSON.stringify(value)}`, stderr: status < 300 ? '' : `gh: ${value.message} (HTTP ${status})` });
+  if (key.bad) return reply(401, { message: 'Bad credentials' });
+  const what = path.split('/').slice(3).join('/');
+  if (what === '') return reply(200, { default_branch: 'main', visibility: b.visibility ?? 'private', private: (b.visibility ?? 'private') !== 'public', ...(key.role ? { permissions: key.role } : {}) });
+  const can = (name) => key.scopes !== undefined || key.can?.includes(name);
+  const refused = reply(403, { message: 'Resource not accessible by personal access token' });
+  if (what === 'actions/permissions') return can('administration') ? reply(200, { enabled: true }) : refused;
+  if (!args.includes('POST')) return null;
+  if (what === 'git/refs') return can('contents') ? reply(422, { message: 'Object does not exist' }) : refused;
+  if (what === 'issues' && JSON.parse(input).title === '') return can('issues') ? reply(422, { message: 'Validation Failed', errors: [{ message: "title can't be blank", field: 'title' }] }) : refused;
+  if (what === 'pulls') return can('pull_requests') ? reply(422, { message: 'Validation Failed', errors: [{ resource: 'PullRequest', field: 'head', code: 'invalid' }] }) : refused;
+  if (/^statuses\/0+$/.test(what)) return can('statuses') ? reply(422, { message: 'No commit found for SHA: 0' }) : refused;
+  return null;
+}
+
 /** What `gh <args>` gives on this board: `{ status, stdout, stderr }`. Writes are taken and change nothing. */
-export function answer(b, args, input = '') {
+export function answer(b, args, input = '', who = 'login') {
   const out = (value, stderr = '', status = 0) => ({ status, stdout: typeof value === 'string' ? value : JSON.stringify(value), stderr });
   const refused = b.refuse?.(args);
   if (refused) return refused;
+  const rights = b.keys?.[who] && rightsOf(b, b.keys[who], args, input);
+  if (rights) return rights;
   const [a, c, n] = args;
   if (a === 'api' && args.includes('graphql')) {
     const value = graphql(b, args, input);
@@ -209,6 +235,7 @@ export function answer(b, args, input = '') {
   if (a === 'pr' && c === 'view') return out((b.prs ?? []).find((p) => String(p.number) === n) ?? null);
   if (a === 'issue' && c === 'list') return out(b.issues.filter((i) => ['all', (i.state ?? 'OPEN').toLowerCase()].includes(flag('--state')) && (!flag('--label') || i.labels.includes(flag('--label')))).map((i) => ({ ...i, state: i.state ?? 'OPEN', labels: i.labels.map((name) => ({ name })) })));
   if (a === 'issue' && c === 'create') return out(`https://example.test/${b.nextIssue ?? 99}`);
+  if (a === 'label' && c === 'list') return out([]);
   if (['issue', 'pr', 'label'].includes(a)) return out('');
   return out('', `unexpected request: ${args.join(' ')}`, 1);
 }
@@ -230,21 +257,22 @@ export function written({ args, input }) {
 /** The file to load before crew (`--import`), after which every `gh` it starts is this program. FAKE_BOARD names the board's file, FAKE_LOG where to log each call. */
 export const PRELOAD = new URL('./preload.mjs', import.meta.url).href;
 
-/** The calls logged in a file: `[{ args, input, as }]`, `as` being 'app' for one made with a token of its own. */
+/** The calls logged in a file: `[{ args, input, as }]`, `as` being 'worker' for one made with a fine-grained key, as the workers' is, and 'app' for one with another token. */
 export const logged = (file) => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
   const input = args.includes('-') ? readFileSync(0, 'utf8') : '';
   const token = process.env.GH_TOKEN;
-  if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ args, input, as: token ? 'app' : 'login' })}\n`);
+  const who = !token ? 'login' : token.startsWith('github_pat_') ? 'worker' : 'app';
+  if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ args, input, as: who })}\n`);
   const board = JSON.parse(readFileSync(process.env.FAKE_BOARD, 'utf8'));
   // A refusal in a file: the first of `refusals` whose `match` is in the call, until a call names its limit.
-  const hit = (board.refusals ?? []).find((r) => (!r.as || r.as === (token ? 'app' : 'login')) && args.join(' ').includes(r.match) && !(r.except && args.join(' ').includes(r.except)));
+  const hit = (board.refusals ?? []).find((r) => (!r.as || r.as === who) && args.join(' ').includes(r.match) && !(r.except && args.join(' ').includes(r.except)));
   // gh does not do this; if it, or anything it calls, ever repeats its token, crew must not pass it on (FAKE_LEAK).
   const leak = process.env.FAKE_LEAK && args[0] === 'pr' ? { stderr: `bad credentials: ${token} ${token}` } : null;
   const bad = leak ?? hit;
-  const r = bad ? { status: 1, stdout: bad.stdout ?? '', stderr: bad.stderr } : answer(board, args, input);
+  const r = bad ? { status: 1, stdout: bad.stdout ?? '', stderr: bad.stderr } : answer(board, args, input, who);
   process.stdout.write(r.stdout);
   process.stderr.write(r.stderr);
   process.exitCode = r.status;
