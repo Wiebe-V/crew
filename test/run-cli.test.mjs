@@ -1,0 +1,146 @@
+// `crew run --dry-run`, the real command against a made-up GitHub (testing/fake-github.mjs): it plans what `crew next`
+// plans, asks GitHub to change nothing and leaves the machine's folder exactly as it was. Everything lives in a
+// throwaway folder.
+import assert from 'node:assert/strict';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, test } from 'node:test';
+
+const dir = mkdtempSync(join(tmpdir(), 'crew-run-cli-'));
+after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+process.env.CREW_HOME = join(dir, 'home');
+
+const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
+const { KIT } = await import('../lib/briefs.mjs');
+const { marker } = await import('../lib/model.mjs');
+const { isWrite } = await import('../lib/writes.mjs');
+
+const HEAD = 'f'.repeat(40);
+const DONE = 'e'.repeat(40);
+const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+const said = (body, minutes = 5, author = undefined) => ({ body, createdAt: ago(minutes), authorAssociation: 'OWNER', ...(author ? { author } : {}) });
+const issue = (number, title, labels, comments = []) => ({ number, title, url: `https://example.test/${number}`, createdAt: ago(100), updatedAt: ago(5), author: { __typename: 'User', login: 'acme' }, state: 'OPEN', labels, body: '## Goal\n\nSomething small.\n', comments });
+const pr = (number, closes, sha, over = {}) => ({ number, title: `pr ${number}`, url: `https://example.test/pr/${number}`, body: `Closes #${closes}`, headRefName: `t/${closes}-x`, headRefOid: sha, isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', updatedAt: ago(5), closingIssuesReferences: [{ number: closes }], comments: [], state: 'OPEN', statusCheckRollup: [], ...over });
+
+// One task to start, one pull request to review, and one whose verdict waits for crew's own App to set its status.
+const reviewed = [said(`x ${marker('run', { role: 'reviewer', ref: 'r1', sha: DONE, at: ago(30) })}`, 30, { __typename: 'Bot', login: 'acme-crew' }), said(`x ${marker('verdict', { result: 'approve', sha: DONE, at: ago(10) })}`, 10)];
+const board = {
+  config: { managerRounds: false },
+  issues: [issue(12, 'Add the field', ['task', 'ready']), issue(15, 'Add the footer', ['task', 'in-review']), issue(16, 'Add the header', ['task', 'in-review']), issue(30, 'Which colour?', ['needs-owner'])],
+  prs: [pr(40, 15, HEAD), pr(41, 16, DONE, { comments: reviewed, statusCheckRollup: [{ __typename: 'StatusContext', context: 'crew/review', state: 'PENDING', createdAt: ago(30), creator: { __typename: 'Bot', login: 'acme-crew' } }] })],
+};
+
+// Where T3 Code makes worktrees: crew notes the folder of any command run in one, which a dry run must not either.
+const folder = join(dir, '.t3', 'worktrees', 'tools', 'one');
+mkdirSync(folder, { recursive: true });
+for (const args of [['init', '-q'], ['remote', 'add', 'origin', 'https://github.com/acme/tools.git']]) execFileSync('git', args, { cwd: folder });
+const keyFile = join(dir, 'app-key.pem');
+writeFileSync(keyFile, generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } }).privateKey);
+
+const HOST = { name: 'attic-box', environmentId: 'env-1', crew: '/srv/kit/bin/crew.mjs', maxAgents: 0, projects: { 'acme/tools': { projectId: 'p', roles: ['worker'] } } };
+const APP = { slug: 'acme-crew', id: 42, keyFile, projects: { 'acme/tools': { installation: 7 } } };
+
+let machines = 0;
+function machine(b, settings = {}) {
+  const name = `machine ${(machines += 1)}`;
+  const home = join(dir, name);
+  mkdirSync(home);
+  writeFileSync(join(home, 'defaults.json'), JSON.stringify({ machine: settings }));
+  const boardFile = join(dir, `${name}.json`);
+  writeFileSync(boardFile, JSON.stringify(b));
+  const log = join(dir, `${name}.log`);
+  const env = { ...process.env, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log };
+  const command = (args) => ['--import', PRELOAD, `${KIT}/bin/crew.mjs`, ...args];
+  const run = (...args) => new Promise((resolve) => execFile(process.execPath, command(args), { cwd: folder, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err })));
+  return { home, run, calls: () => logged(log), start: (...args) => spawn(process.execPath, command(args), { cwd: folder, env, windowsHide: true }) };
+}
+
+/** Every file under a folder with its content and when it was written. */
+const contents = (root) => (existsSync(root) ? readdirSync(root, { recursive: true, withFileTypes: true }).map((e) => [join(e.parentPath ?? e.path, e.name), e]).sort(([a], [b]) => (a < b ? -1 : 1)).map(([p, e]) => (e.isFile() ? [p, statSync(p).mtimeMs, readFileSync(p, 'utf8')] : [p])) : []);
+const writes = (m) => m.calls().filter((c) => isWrite(c.args, c.input));
+/** The headings of the actions a dry run printed: `1. start #12 ...` as `start #12`. */
+const headings = (out) => [...out.matchAll(/^\d+\. ([\w-]+ #\d+)/gm)].map((x) => x[1]);
+
+describe('crew run --dry-run', { concurrency: 3 }, () => {
+  test('it writes nothing, on GitHub or in the machine\'s folder, where crew next writes both', async () => {
+    const m = machine(board, { hosts: [HOST], app: APP, project: { owner: 'acme', number: 1 } });
+    const before = contents(m.home);
+    const r = await m.run('run', '--dry-run', '--once');
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(contents(m.home), before);
+    assert.ok(m.calls().length > 0);
+    assert.deepEqual(writes(m), []);
+    // It never asked for a token of the App's either.
+    assert.ok(m.calls().every((c) => c.as === 'login'));
+    assert.match(r.out, /it sets the review status of #41, which was approved/);
+
+    // The same board does have things to write: `crew next`, here with the login, writes its count, its cache and more.
+    const other = machine(board, { hosts: [HOST], project: { owner: 'acme', number: 1 } });
+    assert.equal((await other.run('next')).code, 0);
+    assert.ok(contents(other.home).length > 1);
+  });
+
+  test('a folder crew has used already stays as it is too, down to when its files were read', async () => {
+    const m = machine(board);
+    assert.equal((await m.run('next')).code, 0);
+    const before = contents(m.home);
+    assert.equal((await m.run('run', '--dry-run', '--once')).code, 0);
+    assert.deepEqual(contents(m.home), before);
+  });
+
+  test('its actions are those of crew next on the same board, each with its steps', async () => {
+    const [a, b] = [machine(board), machine(board)];
+    const [dry, next] = await Promise.all([a.run('run', '--dry-run', '--once'), b.run('next')]);
+    const planned = JSON.parse(next.out).actions.map((x) => (x.do === 'ask-owner' ? `ask-owner #${x.questions[0].issue}` : `${x.do} #${x.pr ?? x.issue}`));
+    assert.deepEqual(headings(dry.out), planned);
+    assert.deepEqual(planned, ['merge #41', 'review #40', 'start #12', 'ask-owner #30']);
+    for (const line of ['- crew claim 12', '- crew review-start 40', '- crew merge 41', '- crew cleanup']) assert.ok(dry.out.split('\n').includes(line), line);
+  });
+
+  test('a limit that is used up is a plan to wait, and is not written down', async () => {
+    const refusal = { match: 'issues?', stderr: 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' };
+    const m = machine({ ...board, refusals: [refusal] });
+    const before = contents(m.home);
+    const r = await m.run('run', '--dry-run', '--once');
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /1\. come-back/);
+    assert.match(r.out, /- wait until \d{4}-/);
+    assert.equal(r.out.includes('crew cleanup'), false);
+    assert.deepEqual(contents(m.home), before);
+  });
+
+  test('without --once it says when it looks again, and goes on', async () => {
+    const m = machine({ ...board, config: { ...board.config, heartbeatMinutes: 0.02 } });
+    const child = m.start('run', '--dry-run');
+    let out = '';
+    const twice = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`It did not look twice: ${out}`)), 60_000);
+      child.stdout.setEncoding('utf8').on('data', (d) => {
+        out += d;
+        if (out.split('a dry run: nothing below is done').length > 2) resolve(clearTimeout(timer));
+      });
+    });
+    const ended = new Promise((resolve) => child.on('exit', resolve));
+    try {
+      await twice;
+    } finally {
+      child.kill();
+      await ended;
+    }
+    assert.match(out, /Next look at .* UTC/);
+    assert.deepEqual(writes(m), []);
+  });
+
+  test('without --dry-run it refuses, before it reads anything; help and the README say that it only prints', async () => {
+    const m = machine(board);
+    const r = await m.run('run');
+    assert.equal(r.code, 1);
+    assert.match(r.err, /the part that starts, stops and messages agents does not exist yet/);
+    assert.deepEqual(m.calls(), []);
+    assert.match((await m.run('help')).out, /run --dry-run \[--once\] +only prints/);
+    assert.match(readFileSync(`${KIT}/README.md`, 'utf8'), /`crew run --dry-run`[^\n]*only prints/);
+  });
+});

@@ -251,6 +251,8 @@ Its **After a merge** section holds what must happen once a change has landed: a
 
 Steps are never skipped without a trace. If GitHub has not reported the merge commit yet, `crew merge` asks again for a few seconds and then queues the steps on the head of the default branch; if it cannot queue them at all, its output says `afterMerge: "not queued: <why>"` (`null` means the playbook has no steps). And when the head of the default branch has no `crew/after-merge` status while an earlier commit has one, as after a merge made without `crew merge`, the engine runs the head's steps as if they had been queued. So that this does not deploy what was already there when crew was set up, `crew protect` marks the head with a passing `baseline` status when the playbook has steps; `crew after-merge baseline` does the same when they are added later.
 
+The engine is a model that carries out what `crew next` decided. Whether a program could do the same can be looked at first: `crew run --dry-run` only prints. It plans as `crew next` does and lists each step the engine would take, with what follows when one fails; then again at every heartbeat, or once with `--once`. It starts no agent and changes nothing, on GitHub or on the machine, so it can run beside the engine. Without `--dry-run` the command refuses: the part that handles agents does not exist yet.
+
 `crew help` lists every command. Agents use them; you rarely will.
 
 ### A second machine
