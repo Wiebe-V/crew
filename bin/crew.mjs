@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CrewError, GH_TIME_LIMIT_MS, gh, ghApi, ghJson, git, setAfterWrite, setLimitGate, setOutgoingGuard, setTiming, sh, shAsync } from '../lib/sh.mjs';
-import { LimitError, limitGate, limitsLeft } from '../lib/limits.mjs';
+import { LimitError, limitGate, limitSaid, limitsLeft } from '../lib/limits.mjs';
 import { isWrite } from '../lib/writes.mjs';
 import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
@@ -15,7 +15,7 @@ import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
-import { RESTACK, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, soonTaken, stackHold, stackOf, statusesToSet, waitsForWork } from '../lib/plan.mjs';
+import { RESTACK, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, soonTaken, stackHold, stackOf, statusesToSet, waitsForWork, withAttempts } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
 import { NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, editLabels, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
@@ -26,12 +26,13 @@ import { outdatedHere, someFiles } from '../lib/outdated.mjs';
 import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
-import { tickText } from '../lib/run.mjs';
+import { carryOut, closingSteps, stepsOf, subject, tickText } from '../lib/run.mjs';
+import { t3Agents } from '../lib/agents.mjs';
 import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, signIn } from '../lib/identity.mjs';
 import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, writeState } from '../lib/state.mjs';
+import { HOME, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, measureHere, machinePlaybookPath, machineProject, machineSandbox, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, writeState } from '../lib/state.mjs';
 import { boardView, machineLines, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
@@ -527,6 +528,70 @@ async function dryTick(ctx) {
   }
 }
 
+/** The most often one tick plans: a merge makes other work startable, and that may merge something again. */
+const TICK_ROUNDS = 3;
+
+/**
+ * One tick of the engine as a program: the plan of `crew next`, each action done by its steps (lib/run.mjs) with real
+ * agents (lib/agents.mjs). Every crew command runs on its own, as an engine would run it, so each signs in as whoever it is
+ * for. Prints what was done.
+ */
+async function runTick(flags) {
+  const { slug } = repoContext(flags);
+  const sandbox = machineSandbox();
+  // Two engines on one project would do its work twice, and every other project has an engine thread.
+  if (slug.toLowerCase() !== sandbox?.toLowerCase()) throw new CrewError(`\`crew run\` without --dry-run works only on this machine's sandbox project (${sandbox ?? '`machine.sandbox` in defaults.json, which names none'}), and this is ${slug}: its engine thread would do the same work a second time. Run \`crew run --dry-run\` to see what it would do.`);
+  const ctx = context(flags);
+  const project = ctx.ownFolder ? mainCheckout(ctx.root) : readProjectState(slug).folder;
+  if (!project) throw new CrewError(`The folder of ${slug} on this machine is not known. Run this in its checkout.`);
+  const { models, baseBranch } = await loadConfigFresh(ctx);
+  const agents = t3Agents({ repo: slug, project, base: baseBranch, helper: machineHelperModel() ?? models.reviewer, measure: measureHere });
+  await agents.ready();
+  await signIn('next', { pos: [], flags }, slug);
+
+  const crew = async (args) => {
+    const r = await shAsync(process.execPath, [`${KIT}/bin/crew.mjs`, ...args, ...(typeof flags.repo === 'string' ? ['--repo', slug] : [])], { cwd: project, allowFail: true });
+    if (r.code === 0) return r.out.trimEnd();
+    const why = r.err.trim().replace(/^crew: /, '');
+    throw limitSaid(why) ?? new CrewError(why || `crew ${args[0]} ended with code ${r.code}`);
+  };
+  // Writing a question takes judgement. A manager reads what is flagged, and its rounds are agents.
+  const ask = (reason) => crew(['flag', 'playbook', '--note', `The owner must be asked about this, and \`crew run\` cannot write the question: ${reason}`]);
+  const back = { at: null };
+  const doing = { crew, agents, ask, wait: (at) => void (back.at = at) };
+
+  const done = [];
+  const notes = new Set();
+  try {
+    for (let round = 1; round <= TICK_ROUNDS; round += 1) {
+      const p = await tick(ctx, {}, { program: true });
+      p.notes.forEach((n) => notes.add(n));
+      let again = false;
+      for (const a of p.actions) {
+        // Also one on a machine the settings do not name (`host: null`). Treating it as gone would start a second agent.
+        if (a.host !== undefined) {
+          done.push({ action: subject(a), left: 'its agent is on another machine, which crew run cannot reach yet' });
+          continue;
+        }
+        process.stderr.write(`crew: ${subject(a)}\n`);
+        const r = await carryOut(stepsOf(a, { repo: slug, models: p.models }), doing);
+        done.push({ action: subject(a), ...(r.failed.length ? { failed: r.failed } : {}) });
+        again ||= r.again;
+      }
+      if (!again) break;
+    }
+    const { failed } = await carryOut(closingSteps([]), doing);
+    if (failed.length) done.push({ action: 'cleanup', failed });
+  } catch (e) {
+    if (!(e instanceof LimitError)) throw e;
+    // Nothing works before it resets. What was reserved without an agent frees itself.
+    back.at = new Date(e.until).toISOString();
+    notes.add(e.message);
+  }
+  pruneAnswers(slug);
+  print({ repo: slug, done, ...(back.at ? { comeBack: back.at } : {}), notes: [...notes] });
+}
+
 /**
  * Leaves a sign of life on the board (lib/watch.mjs) and says so: `{ signOfLife }`. One that could not be left is a note,
  * `{ note }`: what the command was run for goes on without it.
@@ -540,8 +605,11 @@ function signOn(ctx, signs, sign) {
   }
 }
 
-/** What `crew next` prints when GitHub answers. `always`: what it prints either way. */
-async function tick(ctx, always) {
+/**
+ * What `crew next` prints when GitHub answers. `always`: what it prints either way. `program`: for `crew run`, which can
+ * only start agents on this machine, so no other one is offered any; it gets the `attempt` of each start as well.
+ */
+async function tick(ctx, always, { program = false } = {}) {
   // The machine's GitHub Project, brought in line first. It is for people: whatever goes wrong there is one note,
   // and the plan below is the same with or without it.
   const boardNote = syncBeforePlan({
@@ -556,6 +624,7 @@ async function tick(ctx, always) {
   // commands that follow.
   const cfgP = loadConfigFresh(ctx);
   const [cfg, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { fresh: true })]);
+  if (program) snap.machine.hosts = (snap.machine.hosts ?? []).map((h) => ({ ...h, projects: {} }));
   // Verdicts reviewers handed in become statuses first, on a project where only crew's own App sets those.
   const statusNotes = setHandedInStatuses(ctx, snap);
   const { sign, couldStart: _forWatch, ...planned } = plan(snap, cfg);
@@ -574,7 +643,7 @@ async function tick(ctx, always) {
     ...(loadWanted ? { loadWanted } : {}),
     ...shown,
     running,
-    actions: withHostMessages(p.actions, ctx, snap, snap.machine.hosts),
+    actions: program ? withAttempts(p.actions, snap) : withHostMessages(p.actions, ctx, snap, snap.machine.hosts),
     signOfLife,
     models: cfg.models,
     heartbeatMinutes: cfg.heartbeatMinutes,
@@ -637,13 +706,17 @@ const commands = {
   },
 
   /**
-   * The engine as a program: `crew run --dry-run [--once]` prints each step it would take (lib/run.mjs), beside the engine
+   * The engine as a program. `crew run --once` does one tick, with real agents, on the sandbox project only (`runTick`).
+   * `crew run --dry-run [--once]` prints each step it would take (lib/run.mjs), beside the engine
    * that takes them, so the two can be compared before anything depends on it. It changes nothing, on GitHub or in this
    * machine's folder. Without --once it looks again at every heartbeat, until it is stopped. It reads as the `gh` login,
    * also where crew has its own App: signing in as that is a request to GitHub for a token that may write.
    */
   async run({ flags }) {
-    if (!flags['dry-run']) throw new CrewError('`crew run` can only print what it would do: the part that starts, stops and messages agents does not exist yet. Run `crew run --dry-run`, with --once for one look.');
+    if (!flags['dry-run']) {
+      if (!flags.once) throw new CrewError('`crew run` cannot stay up yet: it does one tick, with --once. `crew run --dry-run` only prints what it would do, and does stay up.');
+      return runTick(flags);
+    }
     keepFolderAsIs();
     const ctx = context(flags);
     setOutgoingGuard((args, input) => {
@@ -2387,6 +2460,8 @@ Read the board
   next [--load <json>]                   what the engine should do now (JSON); --load: the load of the machines it asked for
   run --dry-run [--once]                 only prints: each step the engine would take for that, now and at every heartbeat
                                          (--once: now). It starts no agent and changes nothing
+  run --once                             does all of that once, as a program, with real agents in T3 Code; only on this
+                                         machine's sandbox project (machine.sandbox)
   show <issue>                           a task or question with its dependencies and answers
   watch [--minutes N] [--tell [<login,...>]]
                                          whether tasks could start and nothing has moved for an hour; --tell: tell the owner

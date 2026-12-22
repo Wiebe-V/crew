@@ -254,7 +254,18 @@ Its **After a merge** section holds what must happen once a change has landed: a
 
 Steps are never skipped without a trace. If GitHub has not reported the merge commit yet, `crew merge` asks again for a few seconds and then queues the steps on the head of the default branch; if it cannot queue them at all, its output says `afterMerge: "not queued: <why>"` (`null` means the playbook has no steps). And when the head of the default branch has no `crew/after-merge` status while an earlier commit has one, as after a merge made without `crew merge`, the engine runs the head's steps as if they had been queued. So that this does not deploy what was already there when crew was set up, `crew protect` marks the head with a passing `baseline` status when the playbook has steps; `crew after-merge baseline` does the same when they are added later.
 
-The engine is a model that carries out what `crew next` decided. Whether a program could do the same can be looked at first: `crew run --dry-run` only prints. It plans as `crew next` does and lists each step the engine would take, with what follows when one fails; then again at every heartbeat, or once with `--once`. It starts no agent and changes nothing, on GitHub or on the machine, so it can run beside the engine. It does not read how busy other machines are either, so where that decides it goes by the engine's last readings and says that a new one would come first. Without `--dry-run` the command refuses: the part that handles agents does not exist yet.
+The engine is a model that carries out what `crew next` decided. Whether a program could do the same can be looked at first: `crew run --dry-run` only prints. It plans as `crew next` does and lists each step the engine would take, with what follows when one fails; then again at every heartbeat, or once with `--once`. It starts no agent and changes nothing, on GitHub or on the machine, so it can run beside the engine. It does not read how busy other machines are either, so where that decides it goes by the engine's last readings and says that a new one would come first.
+
+`crew run --once` does one such tick for real: it reserves, starts, follows, messages and stops agents through T3 Code's own command, `t3`, and prints what it did. For now it works only on the machine's sandbox project (`machine.sandbox`, see "Versions of crew itself"), because every other project has an engine thread that would do the same work a second time. It handles agents on this machine only.
+
+- **It holds no key to T3 Code**, and asks for none. Agents are started with a T3 Code workflow. Turn those on once, under Settings, Labs; crew does not do that for you. It puts one file of its own, `crew-agent.ts`, in the `workflows` folder of T3 Code's data folder, and replaces it when crew has a newer one. If workflows are off, or T3 Code is not running, it says so before it reserves anything.
+- **An agent counts as stopped only when its thread says so**, twice in a row. Where `t3` cannot stop an agent (it waits for a command in the background), or has to speak to one at work, crew starts a **helper**: an agent that makes that one call and ends. A small model will do. Name it in `defaults.json`; without it, helpers use the project's reviewer model:
+
+```json
+{ "machine": { "helperModel": { "provider": "<provider instance>", "model": "<model>", "effort": "low" } } }
+```
+
+- **Its agents have full access**, since nobody is there to approve anything. T3 Code leaves their threads out of the sidebar; you find them on its Workflows page. The threads meant for you, with questions or a manager round, do stand in the sidebar.
 
 `crew help` lists every command. Agents use them; you rarely will.
 
