@@ -394,6 +394,8 @@ test('steps in words name each command, and what follows a failure', () => {
     '  if it fails: run it once more',
   ]);
   assert.ok(stepLines(steps(reviewer)).includes('  if it is working: leave this action'));
+  // That a failed step ends its action is said once, at the top.
+  assert.equal(stepLines(steps({ ...rework, thread: null })).filter((l) => l.includes('if it fails')).length, 1);
 });
 
 test('a tick in words: the plan, each action, the statuses it would set, and the end', () => {
