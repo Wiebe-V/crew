@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CrewError, GH_TIME_LIMIT_MS, gh, ghApi, ghJson, git, setAfterWrite, setLimitGate, setOutgoingGuard, setTiming, sh } from '../lib/sh.mjs';
+import { CrewError, GH_TIME_LIMIT_MS, gh, ghApi, ghJson, git, setAfterWrite, setLimitGate, setOutgoingGuard, setTiming, sh, shAsync } from '../lib/sh.mjs';
 import { LimitError, limitGate, limitsLeft } from '../lib/limits.mjs';
 import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
@@ -31,7 +31,10 @@ import { HOME, forgetSnapshot, listStates, machineApp, machineAutoUpgrade, machi
 import { boardView, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
-import { DIRTY, branchWorkQuery, decide, leftoversFolder, parseWorktrees, readBranchWork, samePath, taskOfBranch } from '../lib/cleanup.mjs';
+import { DIRTY, decide, leftoversFolder, parseWorktrees, samePath, taskOfBranch } from '../lib/cleanup.mjs';
+import { readWorktreeFacts } from '../lib/cleanup-reads.mjs';
+import { folderNote, forgetGone, noteFolder, notePullRequest, noteRun } from '../lib/folders.mjs';
+import { isRead, numbersOf, runText } from '../lib/run-ends.mjs';
 import { dropSaved, moveToTrash, saveInOwnFolder, startEmptying } from '../lib/trash.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, requiredReviewApp, waitUntil } from '../lib/setup.mjs';
 import { tryVersion } from '../lib/trial.mjs';
@@ -151,6 +154,9 @@ function engineState(ctx) {
 function context(flags) {
   const ctx = repoContext(flags);
   rememberFolder(ctx);
+  // An agent's first command prints its brief, which notes the run its worktree is for (`brief`). Another first command
+  // is somebody else's.
+  if (name !== 'brief' || flags.start) noteFolder(ctx);
   // A board this command changes is not the one a snapshot kept a moment ago shows (lib/snapshot.mjs `loadSnapshot`).
   setAfterWrite(() => forgetSnapshot(ctx.slug));
   ctx.public = isPublic(ctx);
@@ -686,14 +692,21 @@ const commands = {
       job: jobN,
       repo: typeof flags.repo === 'string' ? flags.repo : null,
     };
-    const give = (start, text, more = {}) => print(flags.start ? startMessage(start, briefCommand(n == null ? role : `${role} ${n}`, { ...given, ...more })) : text);
+    // `run`: what the agent that reads this brief here works on, noted for `crew cleanup` (lib/folders.mjs). Without
+    // one, the folder is nobody's run.
+    const give = (start, text, { run = null, ...more } = {}) => {
+      if (!flags.start) run ? noteRun(ctx, run) : noteFolder(ctx);
+      print(flags.start ? startMessage(start, briefCommand(n == null ? role : `${role} ${n}`, { ...given, ...more })) : text);
+    };
+    // When the run was reserved, which names it on the board: `runs` are the markers of its work, oldest first.
+    const reserved = (runs, who) => (runs ?? []).filter((r) => r.role === who && !r.ref).pop()?.at;
     if (role === 'after-merge') {
       const steps = afterMergeSteps(snap.playbook);
       if (!steps) throw new CrewError('The playbook has no "After a merge" section with steps in it, so there is nothing to run.');
       const sha = afterMergeCommit(ctx, cfg, flags);
       // The commit is always named, also when it was left to the head: a merge before the agent runs the command would
       // otherwise give it another commit than the one its start message names.
-      return give(starts.afterMerge(ctx, cfg, sha), afterMergeBrief(ctx, cfg, snap, sha, steps, sinceLastRun(afterMergeHistory(ctx, cfg.baseBranch), sha)), { sha });
+      return give(starts.afterMerge(ctx, cfg, sha), afterMergeBrief(ctx, cfg, snap, sha, steps, sinceLastRun(afterMergeHistory(ctx, cfg.baseBranch), sha)), { sha, run: { role, sha } });
     }
     if (role === 'round') return give(starts.round(ctx), roundBrief(ctx, snap, plan(snap, cfg).stock));
     if (role === 'inbox') {
@@ -706,11 +719,11 @@ const commands = {
     if (onJob) {
       const task = snap.issues.find((i) => i.number === jobN && i.job);
       if (!task) throw snap.strangers?.some((s) => s.number === jobN) ? notATask(snap, jobN) : new CrewError(`#${jobN} is not an open job.`);
-      if (role === 'rework') return give(starts.jobRework(ctx, task), jobReworkBrief(ctx, cfg, snap, task));
+      if (role === 'rework') return give(starts.jobRework(ctx, task), jobReworkBrief(ctx, cfg, snap, task), { run: { role, issue: jobN, job: true } });
       const j = snap.jobs?.[jobN] ?? readJob(issueComments(ctx, jobN));
       const report = j.reports.at(-1);
       if (!report) throw new CrewError(`Job #${jobN} has no report to review yet.`);
-      return give(starts.jobReviewer(ctx, task), jobReviewerBrief(ctx, cfg, snap, task, report, j.verdicts.length + 1));
+      return give(starts.jobReviewer(ctx, task), jobReviewerBrief(ctx, cfg, snap, task, report, j.verdicts.length + 1), { run: { role, issue: jobN, job: true, run: reserved(j.reviewRuns, role) } });
     }
     // The numbers handed out to the task are in its claim comment. The engine asks for a worker's brief right after
     // `crew claim`, while GitHub's listings by label may not show the task under any label yet, so the snapshot can
@@ -721,7 +734,8 @@ const commands = {
       if (!task) throw notATask(snap, n);
       if (task.job) {
         if (flags.also !== undefined) throw new CrewError(`#${n} is a job: it is done on its own, never together with other tasks.`);
-        return give(starts.job(ctx, task), jobBrief(ctx, cfg, withOwnRuns(task), task));
+        const mine = withOwnRuns(task);
+        return give(starts.job(ctx, task), jobBrief(ctx, cfg, mine, task), { run: { role, issue: n, job: true, run: reserved(mine.runs[n], role) } });
       }
       // The tasks it goes with: as given, else as it was claimed (`crew claim <issue> --also ...`).
       const own = withOwnRuns(task);
@@ -736,7 +750,7 @@ const commands = {
         if (!t) throw notATask({ strangers: [...(snap.strangers ?? []), ...(around?.strangers ?? [])] }, m);
         return t;
       });
-      return give(starts.worker(ctx, task, others), workerBrief(ctx, cfg, own, task, others));
+      return give(starts.worker(ctx, task, others), workerBrief(ctx, cfg, own, task, others), { run: { role, issue: n, run: reserved(own.runs[n], role) } });
     }
     const { pr, task, others } = findPr(snap, n);
     // Its run markers say whether it was started on the branch of another pull request (lib/plan.mjs, "stacking").
@@ -744,9 +758,9 @@ const commands = {
     if (role === 'reviewer') {
       const stack = stackOf(own.runs[task.number]);
       const stackState = stack ? prStateOf(ctx, stack.pr) : null;
-      return give(starts.reviewer(ctx, pr), reviewerBrief(ctx, cfg, own, pr, task, others, { stackState }));
+      return give(starts.reviewer(ctx, pr), reviewerBrief(ctx, cfg, own, pr, task, others, { stackState }), { run: { role, pr: n, run: reserved(pr.reviewRuns, role) } });
     }
-    if (role === 'rework') return give(starts.rework(ctx, pr), reworkBrief(ctx, cfg, own, pr, task, given.reason ?? 'review', others));
+    if (role === 'rework') return give(starts.rework(ctx, pr), reworkBrief(ctx, cfg, own, pr, task, given.reason ?? 'review', others), { run: { role, pr: n, issue: task.number } });
     throw new CrewError(usage);
   },
 
@@ -1719,6 +1733,7 @@ const commands = {
       if (!title) throw new CrewError('A new pull request needs --title and --body-file.');
       url = ghApi('POST', `repos/${ctx.slug}/pulls`, { title, head: branch, base: cfg.baseBranch, body: withClose(readText(flags)) }).html_url;
     }
+    notePullRequest(ctx, n, Number(url.split('/').pop()));
     for (const m of tasks) setState(ctx, m, 'in-review');
     print({ submitted: n, ...(tasks.length > 1 ? { also: tasks.slice(1) } : {}), pr: url, commit: git(['rev-parse', 'HEAD'], { cwd: ctx.root }) });
   },
@@ -1803,8 +1818,9 @@ const commands = {
    * in lib/cleanup.mjs; this gathers the facts and moves each tree to a trash folder, which a process of its own empties
    * after this command has returned (lib/trash.mjs). Never `git worktree remove`: see AGENTS.md rule 7.
    * A tree with changes left in it has them saved on this machine first (`leftoversFolder`), and the output says where.
+   * Whose a tree is was noted when its agent started (lib/folders.mjs).
    */
-  cleanup({ flags }) {
+  async cleanup({ flags }) {
     const { ctx, cfg } = load(flags);
     if (!ctx.root) throw new CrewError('Run `crew cleanup` from the project folder.');
     let minAgeMinutes = Math.max(cfg.workerTimeoutMinutes, cfg.reviewTimeoutMinutes);
@@ -1813,57 +1829,62 @@ const commands = {
       if (!Number.isFinite(minAgeMinutes) || minAgeMinutes < 0) throw new CrewError(`--min-age-minutes takes a number of minutes, got "${flags['min-age-minutes']}".`);
     }
     const base = cfg.baseBranch;
-    const run = (args, cwd = ctx.root) => sh('git', args, { cwd, allowFail: true });
     git(['fetch', '-q', 'origin'], { cwd: ctx.root });
 
-    const trees = parseWorktrees(git(['worktree', 'list', '--porcelain'], { cwd: ctx.root })).map((t) => {
+    // Side by side: one after another, thirty worktrees held the engine's tick up for ten seconds.
+    const look = (args, cwd = ctx.root) => shAsync('git', args, { cwd, allowFail: true });
+    const trees = await Promise.all(parseWorktrees(git(['worktree', 'list', '--porcelain'], { cwd: ctx.root })).map(async (t) => {
       if (t.main || t.bare) return { ...t, main: true };
       const facts = { ...t, current: samePath(t.path, ctx.root) };
       if (t.prunable || !existsSync(t.path)) return { ...facts, prunable: true };
-      const status = run(['status', '--porcelain'], t.path);
+      const status = await look(['status', '--porcelain'], t.path);
       if (status.code !== 0) return { ...facts, error: `git status failed in it: ${status.err.trim().split(/\r?\n/)[0]}` };
       const st = statSync(t.path);
       // birthtime is the folder's creation; where a filesystem does not record it, take the latest change instead.
       const createdMs = st.birthtimeMs > 0 ? st.birthtimeMs : Math.max(st.ctimeMs, st.mtimeMs);
-      const inBase = Boolean(t.head) && run(['merge-base', '--is-ancestor', t.head, `origin/${base}`]).code === 0;
-      return { ...facts, dirty: status.out.trim() !== '', createdMs, inBase };
-    });
+      const inBase = Boolean(t.head) && (await look(['merge-base', '--is-ancestor', t.head, `origin/${base}`])).code === 0;
+      const note = folderNote(ctx.slug, t.path);
+      return { ...facts, dirty: status.out.trim() !== '', createdMs, inBase, runs: note?.runs ?? [], notedAt: note?.at ?? null };
+    }));
 
     const now = Date.now();
     const branchPrefix = cfg.branchPrefix;
-    let decisions = decide(trees, { minAgeMinutes, now, base, branchPrefix });
-    // GitHub only for the trees whose answer depends on it. Pull requests are squash-merged, so a merged branch's
-    // commits are not in the base branch and only GitHub can say whether the work is done.
-    for (const [i, d] of decisions.entries()) {
-      if (!d.needsPullRequests) continue;
-      const r = sh('gh', ['api', `repos/${ctx.slug}/commits/${trees[i].head}/pulls?per_page=100`], { allowFail: true });
-      if (r.code === 0) trees[i].prs = JSON.parse(r.out || '[]').map((p) => ({ number: p.number, state: p.state, merged: Boolean(p.merged_at) }));
-      // A commit that was never pushed is unknown to GitHub, so nothing can have merged it.
-      else if (/No commit found/i.test(r.err + r.out)) trees[i].prs = [];
-      else trees[i].error = `Could not ask GitHub about ${trees[i].head}: ${(r.err || r.out).trim().split(/\r?\n/)[0]}`;
+    const board = { items: {}, steps: {} };
+    const hostTags = machineHosts().map((h) => h.tag);
+    const decided = () => decide(trees, { minAgeMinutes, now, base, branchPrefix, board, hostTags });
+    let decisions = decided();
+    // GitHub only for the trees whose answer depends on it, and for all of them at once. Pull requests are squash-merged,
+    // so a merged branch's commits are not in the base branch and only GitHub can say whether the work is done. What a
+    // tree needs next can depend on an answer, so it is asked again; each round answers a tree or gives it an error.
+    for (;;) {
+      const asking = decisions.map((d, i) => ({ d, t: trees[i] })).filter(({ d }) => d.needsRuns || d.needsPullRequests || d.needsBranch);
+      if (!asking.length) break;
+      const runs = asking.filter(({ d }) => d.needsRuns).flatMap(({ t }) => t.runs);
+      const facts = readWorktreeFacts(ctx.slug, {
+        numbers: runs.flatMap(numbersOf),
+        steps: runs.filter((r) => r.role === 'after-merge').map((r) => r.sha),
+        heads: asking.filter(({ d }) => d.needsPullRequests).map(({ t }) => t.head),
+        branches: asking.filter(({ d }) => d.needsBranch).map(({ t }) => ({ branch: t.branch, own: taskOfBranch(t.branch, branchPrefix) })),
+      });
+      Object.assign(board.items, facts.items);
+      Object.assign(board.steps, facts.steps);
+      for (const { d, t } of asking) {
+        if (d.needsPullRequests) t.prs = facts.prs[t.head];
+        if (d.needsBranch) Object.assign(t, facts.branches[t.branch]);
+        const missing = (d.needsPullRequests && !t.prs) || (d.needsBranch && !t.branchPrs) || (d.needsRuns && !t.runs.every((r) => isRead(r, board)));
+        if (missing) t.error = `${t.dirty ? `${DIRTY} ` : ''}Could not ask GitHub about it: ${facts.failed ?? 'no answer'}`;
+      }
+      decisions = decided();
     }
-    // A tree with changes left in it goes only when its branch's pull requests and their tasks are all done.
-    for (const [i, d] of decisions.entries()) {
-      if (!d.needsBranch) continue;
-      const [owner, name] = ctx.slug.split('/');
-      const query = branchWorkQuery(taskOfBranch(trees[i].branch, branchPrefix));
-      const r = sh('gh', ['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `branch=${trees[i].branch}`], { allowFail: true });
-      // gh fails when any part of the answer is an error, but still prints the answer: a missing task is one such part.
-      let work = null;
-      try {
-        work = readBranchWork(JSON.parse(r.out), ctx.slug);
-      } catch {}
-      if (work) Object.assign(trees[i], work);
-      else trees[i].error = `${DIRTY} Could not ask GitHub about branch ${trees[i].branch}: ${(r.err || r.out).trim().split(/\r?\n/)[0]}`;
-    }
-    decisions = decide(trees, { minAgeMinutes, now, base, branchPrefix });
 
     const go = decisions.filter((d) => d.remove);
-    const kept = decisions.filter((d) => !d.remove).map((d) => ({ path: d.path, branch: d.branch, why: d.reason }));
+    const runOf = new Map(trees.map((t) => [t.path, t.runs?.length ? t.runs.map(runText).join('; ') : 'none known']));
+    const row = (d) => ({ path: d.path, branch: d.branch, run: runOf.get(d.path) });
+    const kept = decisions.filter((d) => !d.remove).map((d) => ({ ...row(d), why: d.reason }));
     // Where a tree's leftover changes go. A dry run shows the folder that is free now.
     const leftovers = (d) => ({ home: HOME, slug: ctx.slug, branch: d.branch });
     const savedAs = (saved) => (saved ? { patch: saved.patch, untrackedList: saved.untracked } : {});
-    if (flags['dry-run']) return print({ dryRun: true, minAgeMinutes, wouldRemove: go.map((d) => ({ path: d.path, branch: d.branch, reason: d.reason, ...savedAs(d.save ? leftoversFolder(leftovers(d)) : null) })), kept });
+    if (flags['dry-run']) return print({ dryRun: true, minAgeMinutes, wouldRemove: go.map((d) => ({ ...row(d), reason: d.reason, ...savedAs(d.save ? leftoversFolder(leftovers(d)) : null) })), kept });
 
     const removed = [];
     let inTrash = 0;
@@ -1881,19 +1902,20 @@ const commands = {
             dropSaved(saved);
             saved = null;
           }
-          kept.push({ path: d.path, branch: d.branch, why: `Removing it failed: ${e.message}`, ...savedAs(saved) });
+          kept.push({ ...row(d), why: `Removing it failed: ${e.message}`, ...savedAs(saved) });
           continue;
         }
         git(['worktree', 'prune'], { cwd: ctx.root });
         // The branch goes too, unless another worktree has it checked out or it is the base branch itself.
         const inUse = parseWorktrees(git(['worktree', 'list', '--porcelain'], { cwd: ctx.root })).some((t) => t.branch === d.branch);
-        const branchDeleted = Boolean(d.branch) && d.branch !== base && !inUse && run(['branch', '-D', d.branch]).code === 0;
-        removed.push({ path: d.path, branch: d.branch, reason: d.reason, ...savedAs(saved), branchDeleted });
+        const branchDeleted = Boolean(d.branch) && d.branch !== base && !inUse && sh('git', ['branch', '-D', d.branch], { cwd: ctx.root, allowFail: true }).code === 0;
+        removed.push({ ...row(d), reason: d.reason, ...savedAs(saved), branchDeleted });
       }
     } finally {
       // Also when nothing was moved now: an earlier run's trash may not have been emptied to the end.
       inTrash = startEmptying();
     }
+    forgetGone(ctx.slug);
     print({ removed, kept, ...(inTrash ? { deletingInBackground: inTrash } : {}) });
   },
 
@@ -2184,7 +2206,9 @@ After-merge agent
                                          at fault; blocked: the steps could not run
 
 Housekeeping
-  cleanup [--dry-run] [--min-age-minutes N]   remove the worktrees of finished work under .t3/worktrees/ (changes left in one are saved first)
+  cleanup [--dry-run] [--min-age-minutes N]   remove the worktrees of finished work under .t3/worktrees/ (changes left in one are saved first):
+                                              ten minutes after the run it was made for ended; --min-age-minutes is for
+                                              one whose run is not known, or whose agent may still be at work
 
 Setup
   new <name> [--dir D] [--description "..."]  a new private repository with crew on it

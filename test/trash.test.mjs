@@ -30,13 +30,18 @@ const put = (name, text) => {
 };
 // Every branch `t/<n>-...` has a merged pull request, and its task is closed.
 const fake = put('gh.mjs', `
+import { readFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 const ok = (v) => { process.stdout.write(typeof v === 'string' ? v : JSON.stringify(v)); process.exit(0); };
 const all = args.join(' ');
 if (args[0] === 'repo') ok('PRIVATE');
-if (all.includes('pullRequests(headRefName')) {
-  const n = Number(/branch=t\\/(\\d+)/.exec(all)[1]);
-  ok({ data: { repository: { pullRequests: { nodes: [{ number: 100 + n, state: 'MERGED', isCrossRepository: false, closingIssuesReferences: { nodes: [] } }] }, task: { number: n, state: 'CLOSED' } } } });
+if (args.includes('--input')) {
+  const repository = {};
+  for (const [, k, n] of JSON.parse(readFileSync(0, 'utf8')).query.matchAll(/b(\\d+): pullRequests\\(headRefName: "t\\/(\\d+)/g)) {
+    repository['b' + k] = { nodes: [{ number: 100 + Number(n), state: 'MERGED', isCrossRepository: false, closingIssuesReferences: { nodes: [] } }] };
+    repository['t' + k] = { number: Number(n), state: 'CLOSED' };
+  }
+  ok({ data: { repository } });
 }
 if (args[1] === 'graphql') ok({ data: { repository: { defaultBranchRef: { name: 'main', target: { oid: 'd'.repeat(40), file: { object: { text: '{}' } } } } } } });
 process.stderr.write('unexpected request: ' + all);
