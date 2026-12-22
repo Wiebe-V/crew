@@ -179,7 +179,7 @@ test('a job being reworked is a worker at work, checked only when silent', () =>
   assert.deepEqual(busy.actions, []);
   assert.equal(busy.running.workers, 1);
   const silent = plan(snap({ issues: [job(1, 'in-progress')], runs: { 1: [{ ...worker, at: ago(300) }] }, jobs: { 1: record({ reports: [] }) } }), cfg());
-  assert.deepEqual(silent.actions, [{ do: 'check', role: 'worker', issue: 1, title: 'job 1', ref: 'W1', ageMinutes: 300 }]);
+  assert.deepEqual(silent.actions, [{ do: 'check', role: 'worker', issue: 1, title: 'job 1', ref: 'W1', thread: 'T1', ageMinutes: 300 }]);
 });
 
 test('a job never produces a merge, even with an approved pull request that claims it', () => {
