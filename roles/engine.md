@@ -32,6 +32,21 @@ You never pass on a brief itself. `crew brief ... --start` prints a short messag
 
 `models.worker` and `models.reviewer` are either null or `{ provider, model, effort }`. When set, pass `target: { providerInstanceId: provider, model: model, options: { effort: effort } }` to `delegate_task`. When null, leave `target` out and the agent inherits your settings. `models.manager` is for a manager round, see `round`.
 
+### An action with `host` (its agent runs on another machine)
+
+Agents may run on other machines of the owner's; `crew next` decides which, and you do not move an action yourself. Such an action carries everything that differs, so do its steps as written below, with these changes:
+
+- **Starting an agent** (`start`, `review`, a `rework` without a `thread`, `round`):
+  1. If the action has `minFreeGb`, first call `t3_environment_read({ environmentId: <the one in target or launch> })`. When `machine.memoryAvailableGb` is lower, skip the action this tick and reserve nothing.
+  2. Do not run `crew brief`: the action's `message` is the start message, made for that machine. Pass it word for word.
+  3. Pass the action's `target` to `delegate_task` as it is, instead of one made from `models`. For a `round`, pass the fields of `launch` to `t3_thread_launch`.
+  4. Add `--host "<host>"` to every `crew claim`, `crew review-start` and `crew round start` you run for it. It is how a later tick knows where the agent is.
+- **Following up on an agent** (`steer`, a `rework` with a `thread`): pass the action's `environmentId` to `t3_thread_send`, and for a `rework` send the action's `message` and add `--host "<host>"` to the claim. `task_cancel` and `task_status` take the task id alone, whichever machine it is on.
+- **When a start or a send there fails:** undo the reservation as the action says, but write only `could not start an agent` as the reason, with `--no-worker` on `crew release` (a machine that is off is not a failed attempt at the task). Then run `crew host down "<host>"`: that host is left out for 30 minutes. Do nothing else for the action, and run `crew next` again as you do after a merge, since the work can now start here. A failed `steer` needs no `crew host down`; the next tick tries it again.
+- **When a `check` gets no answer** because that machine does not, treat the agent as finished, and run `crew host down "<host>"`.
+
+**Never write a host's name, its environment id, a path on it or an error that may hold one anywhere on GitHub**: not in a reason, a note or a question. The repository may be public. `--host` writes an opaque tag that only this machine can read.
+
 ### `stop` (the manager cancelled a task; `refs` are the agents working on it now)
 
 The owner changed their mind. Every minute the agents go on is wasted, so this comes first.
@@ -155,8 +170,8 @@ Only a manager turns a draft into a ready task or unblocks a blocked one, and th
 
 1. `crew round start` reserves the round. If it refuses, another turn or another machine has one: skip this action, do not retry. If it failed and its retry is refused, see "When a reserving call fails" under `start`.
 2. `crew brief round --start`
-3. `t3_thread_launch({ title: "Manager round · <repo name>", message: <what it printed, word for word>, modelSelection })`. A round's thread is its own, not a task under you: the owner may answer its questions there. For `modelSelection` take `models.manager`, else `models.worker`: when it is `{ provider, model, effort }`, pass `{ instanceId: provider, model: model, options: { effort: effort } }`; when both are null, leave it out.
-4. `t3_thread_group({ action: "ungroup", threadId: <new thread id> })`, so it stands on its own in the sidebar. If the call fails, go on.
+3. `t3_thread_launch({ title: "Manager round · <repo name>", message: <what it printed, word for word>, modelSelection })`. On a host, add `notifyOnCompletion: true`: a round there cannot wake you itself. A round's thread is its own, not a task under you: the owner may answer its questions there. For `modelSelection` take `models.manager`, else `models.worker`: when it is `{ provider, model, effort }`, pass `{ instanceId: provider, model: model, options: { effort: effort } }`; when both are null, leave it out.
+4. `t3_thread_group({ action: "ungroup", threadId: <new thread id> })` (on a host, with its `environmentId`), so it stands on its own in the sidebar. If the call fails, go on.
 5. `crew round start --thread <new thread id>`. If it fails, run it again: until it is done, the round counts as reserved and frees itself after `startTimeoutMinutes`.
 
 If step 2 or 3 fails, start nothing else for it and do not try to clear the reservation: it frees itself after `startTimeoutMinutes`, and a later tick plans the round again. Run `crew flag playbook --note "Could not start a manager round: <error>"`, so a person hears of it if it keeps failing.

@@ -29,6 +29,8 @@ When the owner asks about all their projects, or about limits (how many agents m
    A draft says what it waits for, under `## Before this is ready` (the template has the section): an answer, another task's result, a brief still to be written. When workers stand idle, the engine starts a manager round that reads exactly that to tell whether the draft can move now. A draft that does not say is not made ready on a guess, and costs a question to the owner.
    The owner orders the rest by dragging cards on the machine's GitHub Project: a ready task higher up starts sooner. When they tell you "do X first", move its card (`crew project move <issue> --top`, or `--before <issue>`) instead of marking it priority.
    Several tasks that depend on each other go in one file, shaped like what `crew template import` prints, filed with `crew import <file>`. There they name each other by a key you choose, so you do not have to file them one by one to learn their numbers.
+   When the work needs something only the machine the engine runs on has (a program, a device, a local database, a secret that is only there), write `Runs on: main machine` on a line of its own among those fields. Its worker and reviewer then never start on another machine.
+
    Tasks that touch the same part of the code and are small enough to review as one change can be done by one worker in one pull request: put `Together with: #13, #14` in the first task's body, under `Depends on`. They start together when all of them are ready, and the reviewer holds the change to every one of them. Keep apart anything a reviewer should judge on its own: a risky change, a change to how the crew itself works, or work in different areas. A task that takes numbers (`Takes:`) may lead a group but is never put with another: its numbers are handed out only to the task a worker is started on.
    When a line of work is a chain and the project's reviews are slow, the project can set `"stackOnReview": true` in `.crew/config.json` (a task, like any change to it). A task whose only open dependency is in review then starts on that dependency's branch instead of waiting for the merge, and never merges before that pull request has merged; the board notes when the dependency goes back to work or is cancelled. If the dependency's pull request closes without merging, the stacked task can never merge (its branch carries those commits): cancel it (`crew cancel`) and let it start again. Nothing changes in how you write the tasks: keep the `Depends on` line true, since it is what decides which branch a task starts on. It goes one level deep, and never for jobs or groups.
    Work that belongs to another crew project (a change to code or a server it owns) is filed on that project's board with `--repo owner/name`, and the task here depends on it: `Depends on: owner/name#34`. On a public repository, never depend on an issue of a private one: the reference names it.
@@ -85,7 +87,9 @@ The engine acts on the board when it ticks. After you change the board, wake it 
 2. `t3_thread_send({ threadId: <thread>, message: <tickPrompt, word for word>, mode: "auto" })`
 3. `schedule_task({ scheduledTaskId: <schedule>, enabled: true })`, because the engine pauses its heartbeat when the board is quiet.
 
-If `crew engine` prints no thread, the engine is not set up on this machine: run `crew role setup` and follow it from "Start the engine".
+If your brief started you for a manager round and `crew engine` prints no thread, the engine is on another machine: leave these steps out. It is woken when your turn ends, and its heartbeat goes on while the owner has questions to answer.
+
+Otherwise, if `crew engine` prints no thread, the engine is not set up on this machine: run `crew role setup` and follow it from "Start the engine".
 
 ## When the owner changes their mind about work under way
 

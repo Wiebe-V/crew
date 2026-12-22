@@ -85,6 +85,53 @@ Tell them, in three lines:
 
 If they described what the project should do, you are now its manager: run `crew role manager`, read all of it, and turn what they said into the first tasks.
 
+## Add a second machine
+
+Workers, reviewers and manager rounds can also run on another machine of the owner's, which takes the load off this one. The engine, the board, merges, jobs and after-merge steps stay here.
+
+**Tell the owner first, plainly: that machine will hold the project's code and a key that can write to its repository.** Whoever controls the machine controls both. Go on only when they agree.
+
+On the other machine (through a thread there once it is linked, or by the owner's hand):
+
+1. **Link it.** `t3_environment_links` lists the machines T3 Code here is linked to. If it is not there, `t3_environment_link` asks the owner to link it. Take its `environmentId`.
+2. **git, Node 20 or later, and the `gh` command**, and an agent T3 Code can start there.
+3. **A limited key.** The owner makes a fine-grained personal access token on GitHub for the project's repositories only, with *Contents*, *Issues*, *Pull requests* and *Commit statuses* to read and write and *Actions* to read. Sign in with it (`gh auth login --with-token`, then `gh auth setup-git`). Never pass the token through a chat, a task or a file in a repository. GitHub has no "Checks" permission for such a token, so crew reads the checks from commit statuses and Actions jobs there. A check by another app cannot be read and counts as unknown, never as passed.
+4. **crew**: clone it and do "Once per machine" steps 1 and 2. In that machine's `~/.crew/defaults.json` set `{ "machine": { "cleanupOnStart": true } }`: no engine clears the worktrees there, so each agent is asked to run `crew cleanup` before it begins. For a public repository, copy `private-terms.txt` too, and add the machine's name to it on both machines.
+5. **The project**: clone its repository and register the folder in that machine's T3 Code (`t3_project_clone` and `t3_project_create`, both with its `environmentId`). Take the `projectId`. Do not start an engine there: one project has one engine.
+
+On this machine, add it to `machine.hosts` in `~/.crew/defaults.json`:
+
+```json
+{
+  "machine": {
+    "hosts": [
+      {
+        "name": "<a name for the owner to read>",
+        "environmentId": "<from step 1>",
+        "crew": "<the path of crew's bin/crew.mjs on that machine>",
+        "maxAgents": 4,
+        "minFreeGb": 4,
+        "until": "2027-06-30",
+        "models": { "worker": { "provider": "...", "model": "...", "effort": "high" } },
+        "projects": {
+          "<owner>/<repository>": { "projectId": "<from step 5>", "roles": ["reviewer"], "maxReviewers": 1 }
+        }
+      }
+    ]
+  }
+}
+```
+
+- `maxAgents` holds there over all projects together; a project's entry may set its own `maxAgents`, `maxWorkers` and `maxReviewers` for that machine. They come on top of the project's own limits, which count only the agents here.
+- `minFreeGb`, `until` and `models` may be left out. Below `minFreeGb` of free memory no agent starts there. From `until` (midnight UTC) nothing new starts there and what runs finishes. `models` are for the roles whose provider has another name there; a role without one uses the model it has here.
+- `roles` is any of `worker`, `reviewer` and `round`.
+
+These settings never go into a repository. A wrong one is refused by name on the next `crew next`. `~/.crew/host-tags.key` appears beside them: it makes the tags that stand for a host on the board, so keep it when you move `~/.crew`.
+
+**Try it with one reviewer**, as in the example, before adding other roles. `crew host` shows the machine; at the next review `crew next` gives it that `host`. Watch it end in a verdict on the pull request. Then set the roles and limits the owner wants.
+
+To stop using a machine, set `until` to today, wait until `crew host` shows no agents on it, and then take it out of the list. Taken out sooner, its agents can no longer be reached.
+
 ## Changing things later
 
 - **Limits and checks** (`maxWorkers`, `checks`, `titlePattern`, ...) are in the project's `.crew/config.json`. Change them through a task, like any other change to the repository.
