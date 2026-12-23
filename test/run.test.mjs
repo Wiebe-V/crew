@@ -293,6 +293,11 @@ test('merge asks for a new plan only when it merged; close does not', async () =
   assert.deepEqual([close.calls, close.again], [['close 20'], false]);
 });
 
+test('update-branch is one command, for the commit the plan saw, and asks for no new plan', async () => {
+  const done = await carry({ do: 'update-branch', pr: 40, issue: 12, title: 'x', sha: SHA });
+  assert.deepEqual([done.calls, done.again], [[`update-branch 40 --sha ${SHA}`], false]);
+});
+
 test('fix-main, chore and release are one command each', async () => {
   assert.deepEqual((await carry({ do: 'fix-main', sha: SHA, note: 'x' })).calls, [`fix-main --sha ${SHA}`]);
   assert.deepEqual((await carry({ do: 'chore', key: 'weekly', title: 'x' })).calls, ['chore weekly']);

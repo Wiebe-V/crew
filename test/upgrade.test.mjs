@@ -39,6 +39,7 @@ function fakeVersion(broken = {}) {
     if (cmd === 'verdict' && a !== '--job') on.approved = true;
     if (cmd === 'review-start') return ok({ sha: 'a'.repeat(40) });
     if (cmd === 'release') return ok({ released: Number(a) });
+    if (cmd === 'update-branch') return ok({ updated: false });
     if (cmd === 'wait') return ok({ waiting: Number(a), state: 'blocked' });
     if (cmd === 'escalate') return ok({ escalated: Number(a), state: 'blocked' });
     if (cmd === 'next') return ok({ actions: on.approved ? [{ do: 'merge', pr: on.pr }] : on.pr ? [{ do: 'review', pr: on.pr }] : [{ do: 'start', issue: on.task }] });
@@ -160,6 +161,7 @@ if (cmd === 'review-start') ok({ sha: 'a'.repeat(40) });
 if (cmd === 'verdict' && a !== '--job') ok({ v: set('approved', 1) });
 if (cmd === 'next') ok({ actions: get('approved') ? [{ do: 'merge', pr: 4 }] : get('pr') ? [{ do: 'review', pr: 4 }] : [{ do: 'start', issue: 1 }] });
 if (cmd === 'release') ok({ released: Number(a) });
+if (cmd === 'update-branch') ok({ updated: false });
 if (cmd === 'decide') ok({ left: Number(a) });
 if (cmd === 'wait') ok({ waiting: Number(a), state: 'blocked' });
 if (cmd === 'escalate') ok({ escalated: Number(a), state: 'blocked' });

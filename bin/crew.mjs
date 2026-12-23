@@ -25,6 +25,7 @@ import { CRITERIA_ADVICE, criteriaProblems } from '../lib/criteria.mjs';
 import { outdatedHere, someFiles } from '../lib/outdated.mjs';
 import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
+import { updateOnce } from '../lib/update-branch.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
 import { actionText, carryOut, closingSteps, stepsOf, tickText } from '../lib/run.mjs';
 import { t3Agents } from '../lib/agents.mjs';
@@ -1784,6 +1785,26 @@ const commands = {
   },
 
   /**
+   * Has GitHub merge the base branch into an approved pull request on whose head commit a required check never started:
+   * `crew update-branch <pr> --sha <the commit the plan names>`. Once for each commit (lib/update-branch.mjs).
+   */
+  async 'update-branch'({ pos, flags }) {
+    const { ctx, cfg } = load(flags);
+    const prN = number(pos[0], 'a pull request number');
+    if (typeof flags.sha !== 'string') throw new CrewError('Usage: crew update-branch <pr> --sha <the head commit the plan names>');
+    const { pr } = findPr(await fetchAround(ctx, cfg, { pr: prN }), prN);
+    const result = updateOnce({
+      pr,
+      sha: flags.sha,
+      base: cfg.baseBranch,
+      comments: () => issueComments(ctx, prN),
+      comment: (text) => comment(ctx, prN, text),
+      update: (sha) => ghApi('PUT', `repos/${ctx.slug}/pulls/${prN}/update-branch`, { expected_head_sha: sha }),
+    });
+    print({ ...result, pr: prN, sha: flags.sha });
+  },
+
+  /**
    * The playbook's after-merge steps, tracked as the `crew/after-merge` status on a commit of the default branch.
    *   queue                                  steps are due for the head (to run them again)
    *   baseline                               the head counts as done: steps start from here
@@ -2664,6 +2685,8 @@ Engine
   review-start <pr> [--ref R --thread T]      reserve a review (refused if held); record its reviewer  review-clear <pr>
                                               (for a job: --job <issue> instead of <pr>)
   merge <pr>                                  queues the after-merge steps, if the playbook has any
+  update-branch <pr> --sha S                  have GitHub merge the base branch into an approved pull request whose head S
+                                              has no run of a required check; once for each commit
   close <issue>                               closes a job whose report is done and approved
   chore <key>                                 file a recurring chore from .crew/chores.json as a ready task
   fix-main --sha S                            file the priority task that fixes a branch broken at S
