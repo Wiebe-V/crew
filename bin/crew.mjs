@@ -46,7 +46,7 @@ import { escalationKey, escalationQuestion } from '../lib/escalate.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { DIRTY, decide, leftoversFolder, parseWorktrees, samePath, taskOfBranch } from '../lib/cleanup.mjs';
 import { readWorktreeFacts } from '../lib/cleanup-reads.mjs';
-import { folderNote, forgetGone, noteFolder, notePullRequest, noteRun } from '../lib/folders.mjs';
+import { folderNote, forgetGone, inCrewFolder, noteFolder, notePullRequest, noteRun } from '../lib/folders.mjs';
 import { isRead, numbersOf, runText } from '../lib/run-ends.mjs';
 import { dropSaved, moveToTrash, saveInOwnFolder, startEmptying } from '../lib/trash.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, requiredReviewApp, waitUntil } from '../lib/setup.mjs';
@@ -2426,7 +2426,7 @@ const commands = {
     const look = (args, cwd = ctx.root) => shAsync('git', args, { cwd, allowFail: true });
     const trees = await Promise.all(parseWorktrees(git(['worktree', 'list', '--porcelain'], { cwd: ctx.root })).map(async (t) => {
       if (t.main || t.bare) return { ...t, main: true };
-      const facts = { ...t, current: samePath(t.path, ctx.root) };
+      const facts = { ...t, current: samePath(t.path, ctx.root), inCrewFolder: inCrewFolder(t.path) };
       if (t.prunable || !existsSync(t.path)) return { ...facts, prunable: true };
       const status = await look(['status', '--porcelain'], t.path);
       if (status.code !== 0) return { ...facts, error: `git status failed in it: ${status.err.trim().split(/\r?\n/)[0]}` };
@@ -2863,7 +2863,9 @@ After-merge agent
                                          at fault; blocked: the steps could not run
 
 Housekeeping
-  cleanup [--dry-run] [--min-age-minutes N]   remove the worktrees of finished work under .t3/worktrees/ (changes left in one are saved first):
+  cleanup [--dry-run] [--min-age-minutes N]   remove the worktrees of finished work under .t3/worktrees/ (made by T3 Code)
+                                              and under worktrees/ in crew's own folder (made by crew; crew where
+                                              prints that folder as "home"). Changes left in one are saved first. One goes
                                               ten minutes after the run it was made for ended; --min-age-minutes is for
                                               one whose run is not known, or whose agent may still be at work
 

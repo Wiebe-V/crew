@@ -32,7 +32,7 @@ async function carry(action, { fails = () => null, says = {} } = {}) {
     if (why) throw typeof why === 'string' ? new CrewError(why) : why;
     return value;
   };
-  const usual = { start: { ref: 'agent-1', thread: 'thread-1' }, look: { state: 'working' }, message: { ref: 'run-2' }, stop: {}, openThread: { thread: 'thread-1' }, ungroup: {}, load: '{"attic-box":null}' };
+  const usual = { start: { ref: 'agent-1', thread: 'thread-1' }, look: { state: 'working' }, message: { ref: 'run-2' }, stop: {}, stopStarted: {}, openThread: { thread: 'thread-1' }, ungroup: {}, load: '{"attic-box":null}' };
   const agents = Object.fromEntries(Object.keys(usual).map((name) => [name, (given) => answer(name, given, says[name] ?? usual[name])]));
   const done = await carryOut(Array.isArray(action) ? action : steps(action), {
     agents,
@@ -286,6 +286,12 @@ test('stop: every agent, then the task is put back; not while one could not be s
   assert.deepEqual((await carry(action)).calls, [['stop', { ref: 'a' }], ['stop', { ref: 'b' }], 'stopped 12 --also 13']);
   assert.deepEqual((await carry({ do: 'stop', issue: 20, job: true, refs: [] })).calls, ['stopped 20']);
   assert.deepEqual(names((await carry(action, on('stop', 'no answer'))).calls), ['stop']);
+  // One that no agent was recorded for is looked for by what its start was given, and not put back without an answer.
+  const unrecorded = [{ role: 'worker', reserved: RESERVED }, { role: 'reviewer', reserved: RESERVED }];
+  const looked = { ...action, refs: [], pr: 40, unrecorded };
+  assert.deepEqual((await carry(looked)).calls, [['stopStarted', { work: 'start #12', attempt: RESERVED }], ['stopStarted', { title: 'review #40', attempt: RESERVED }], 'stopped 12 --also 13']);
+  assert.deepEqual((await carry({ ...looked, pr: null, unrecorded: [{ ...unrecorded[1], job: true }] })).calls[0], ['stopStarted', { title: 'review job #12', attempt: RESERVED }]);
+  assert.deepEqual(names((await carry(looked, on('stopStarted', 'no answer'))).calls), ['stopStarted']);
 });
 
 test('steer: send, then say so; a message that did not arrive is sent again by a later plan', async () => {

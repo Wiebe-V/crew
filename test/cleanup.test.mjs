@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import { test } from 'node:test';
-import { DIRTY, decide, isT3Worktree, leftoversFolder, parseWorktrees, readBranchWork, removeTree, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
+import { DIRTY, decide, isCrewWorktree, isT3Worktree, leftoversFolder, parseWorktrees, readBranchWork, removeTree, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
 import { git } from '../lib/sh.mjs';
 
 // ---- deciding --------------------------------------------------------------------------------------------------
@@ -42,6 +42,36 @@ test('a path outside .t3/worktrees/ is kept', () => {
   assert.equal(isT3Worktree('C:\\Users\\me\\.T3\\Worktrees\\p\\x'), true, 'backslashes and case do not matter');
   assert.equal(isT3Worktree('C:/Users/me/.t3/worktrees-old/p'), false);
   assert.equal(isT3Worktree('C:/Users/me/my.t3/worktrees/p'), false);
+});
+
+test('a worktree in crew\'s own folder is decided on like one of T3 Code, and the reason for any other names both places', () => {
+  const path = 'C:/Users/me/.crew/worktrees/acme__proj/abc';
+  const own = (over = {}) => finished({ path, inCrewFolder: true, ...over });
+  assert.equal(one(own()).remove, true);
+  assert.equal(one(own({ createdMs: hoursAgo(1) })).remove, false);
+  assert.equal(one(own({ locked: true })).remove, false);
+  assert.equal(one(own({ dirty: true, branchPrs: [] })).remove, false);
+  const d = one(finished({ path }));
+  assert.equal(d.remove, false, 'the path alone does not say whose folder it is');
+  assert.match(d.reason, /\.t3\/worktrees\/.*worktrees\/ in crew's own folder/);
+});
+
+test('crew\'s own worktrees are told by the folder they lie in, compared as the system compares paths', () => {
+  const windows = (path, home = 'C:/Users/me/.crew') => isCrewWorktree(path, home, true);
+  assert.equal(windows('C:/Users/me/.crew/worktrees/acme__proj/abc'), true);
+  assert.equal(windows('c:\\users\\ME\\.Crew\\Worktrees\\acme__proj\\abc'), true, 'capitals and backslashes do not matter');
+  assert.equal(windows('C:/Users/me\\.crew/worktrees\\abc', 'c:\\USERS\\me\\.crew\\'), true, 'nor does how the folder itself is written');
+  assert.equal(windows('C:/Users/me/.crew/worktrees-old/abc'), false, 'a name that only begins the same');
+  assert.equal(windows('C:/Users/me/.crew-old/worktrees/abc'), false);
+  assert.equal(windows('C:/Users/me/.crew/worktrees'), false, 'the folder itself is no worktree');
+  assert.equal(windows('C:/Users/me/.crew/worktrees/../leftovers/abc'), false);
+  assert.equal(windows('C:/Users/me/.crew/versions/abc'), false);
+  assert.equal(windows('C:/Users/me/worktrees/abc'), false);
+  assert.equal(windows('D:/Users/me/.crew/worktrees/abc'), false, 'another drive');
+  const linux = (path) => isCrewWorktree(path, '/home/me/.crew', false);
+  assert.equal(linux('/home/me/.crew/worktrees/acme__proj/abc'), true);
+  assert.equal(linux('/home/me/.crew/Worktrees/abc'), false, 'there capitals make another folder');
+  assert.equal(linux('/home/me/.crew/worktrees-old/abc'), false);
 });
 
 test('a dirty worktree is kept, and so is one whose status is unknown', () => {

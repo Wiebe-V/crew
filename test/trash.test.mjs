@@ -103,12 +103,14 @@ async function until(what, fn) {
 }
 
 let made = 0;
+/** Where crew puts the worktrees it makes itself, with the machine folder these tests use. */
+const CREWS_OWN = ['crew', 'worktrees', 'acme__tools'];
 /** A project with an origin, a machine folder of its own, and the place its worktrees go. */
-function project() {
+function project(place = ['.t3', 'worktrees', 'tools']) {
   const home = join(dir, `machine ${(made += 1)}`);
   const cwd = join(home, 'a checkout');
   const origin = join(home, 'origin.git');
-  const trees = join(home, '.t3', 'worktrees', 'tools');
+  const trees = join(home, ...place);
   const trash = join(trees, '.crew-trash');
   mkdirSync(cwd, { recursive: true });
   const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -121,8 +123,8 @@ function project() {
   git('commit', '-q', '-m', 'Start');
   git('push', '-q', 'origin', 'main');
   /** A finished worktree on a branch of its own, with a few ignored files in it, as an install leaves. */
-  const tree = (branch) => {
-    const path = join(trees, branch.replace('/', '-'));
+  const tree = (branch, folder = trees) => {
+    const path = join(folder, branch.replace('/', '-'));
     git('worktree', 'add', '-q', '-b', branch, path);
     mkdirSync(join(path, 'node_modules', 'pkg'), { recursive: true });
     for (let i = 0; i < 6; i += 1) writeFileSync(join(path, 'node_modules', 'pkg', `${i}.js`), 'x');
@@ -199,6 +201,60 @@ describe('crew cleanup', { concurrency: 4 }, () => {
     await p.emptied();
     assert.deepEqual(filesIn(outside), ['deep', join('deep', 'keep.txt'), 'keep.txt'].sort());
     for (const f of ['keep.txt', join('deep', 'keep.txt')]) assert.equal(readFileSync(join(outside, f), 'utf8'), 'precious');
+  });
+
+  test('a finished worktree in crew\'s own folder goes, a link in it goes as a link, and what that points to is still there', async () => {
+    const p = project(CREWS_OWN);
+    const path = p.tree('t/11-own');
+    const outside = join(p.home, 'outside');
+    mkdirSync(join(outside, 'deep'), { recursive: true });
+    writeFileSync(join(outside, 'deep', 'keep.txt'), 'precious');
+    symlinkSync(outside, join(path, 'node_modules', 'linked'), 'junction');
+    const out = await p.cleanup();
+    assert.deepEqual(out.removed.map((r) => r.branch), ['t/11-own']);
+    assert.equal(existsSync(path), false);
+    assert.doesNotMatch(p.git('worktree', 'list'), /t\/11-own/);
+    await p.emptied();
+    assert.deepEqual(filesIn(outside), ['deep', join('deep', 'keep.txt')].sort());
+    assert.equal(readFileSync(join(outside, 'deep', 'keep.txt'), 'utf8'), 'precious');
+  });
+
+  test('changes left in a worktree in crew\'s own folder are saved before it goes', async () => {
+    const p = project(CREWS_OWN);
+    const path = p.tree('t/12-own-changes');
+    writeFileSync(join(path, 'a.txt'), 'one changed\n');
+    writeFileSync(join(path, 'new.txt'), 'new\n');
+    const out = await p.cleanup();
+    assert.equal(out.removed.length, 1);
+    assert.equal(existsSync(path), false);
+    assert.match(readFileSync(out.removed[0].patch, 'utf8'), /\+one changed/);
+    assert.equal(readFileSync(out.removed[0].untrackedList, 'utf8'), 'new.txt\n');
+    await p.emptied();
+  });
+
+  test('a worktree in another folder named worktrees stays, and so does one in the folder of another CREW_HOME', async () => {
+    const p = project(CREWS_OWN);
+    const own = p.tree('t/13-own');
+    const elsewhere = p.tree('t/14-elsewhere', join(p.home, 'worktrees', 'acme__tools'));
+    const other = p.tree('t/15-other', join(p.home, 'crew-other', 'worktrees', 'acme__tools'));
+    // In crew's folder by name only: the way there is a link to somewhere else.
+    const linked = p.tree('t/16-linked', join(p.home, 'far away'));
+    symlinkSync(join(p.home, 'far away'), join(p.home, 'crew', 'worktrees', 'link'), 'junction');
+    p.git('worktree', 'repair', join(p.home, 'crew', 'worktrees', 'link', 't-16-linked'));
+    const out = await p.cleanup();
+    assert.deepEqual(out.removed.map((r) => r.branch), ['t/13-own']);
+    assert.equal(existsSync(own), false);
+    for (const [branch, path] of [['t/14-elsewhere', elsewhere], ['t/15-other', other], ['t/16-linked', linked]]) {
+      assert.match(out.kept.find((k) => k.branch === branch).why, /^It is not under \.t3\/worktrees\/ or under worktrees\/ in crew's own folder/);
+      assert.ok(existsSync(join(path, 'a.txt')), branch);
+    }
+    // With that other folder as crew's own, written another way where the system does not mind, it is the other's turn.
+    const home = join(p.home, 'crew-other');
+    const turned = await p.cleanup({ CREW_HOME: process.platform === 'win32' ? home.toUpperCase() : home });
+    assert.deepEqual(turned.removed.map((r) => r.branch), ['t/15-other']);
+    assert.ok(existsSync(elsewhere));
+    await p.emptied();
+    await until('the other trash to be emptied', () => !readdirSync(join(home, 'trash')).length);
   });
 
   test('it returns while the trash is being emptied, a later run finishes what was interrupted, and what crew did not put there stays', async () => {
