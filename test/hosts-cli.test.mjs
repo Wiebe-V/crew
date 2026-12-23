@@ -13,13 +13,15 @@ const dir = mkdtempSync(join(tmpdir(), 'crew-hosts-cli-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.CREW_HOME = join(dir, 'home');
 
+const { CLOCK } = await import('../testing/clock.mjs');
 const { PRELOAD, logged, written } = await import('../testing/fake-github.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { jobReportComment, marker, readMarkers } = await import('../lib/model.mjs');
 
 const SHA = 'd'.repeat(40);
 const HEAD = 'f'.repeat(40);
-const AT = new Date(Date.now() - 5 * 60_000).toISOString();
+const START = Date.now();
+const AT = new Date(START - 5 * 60_000).toISOString();
 const said = (body) => ({ body, createdAt: AT, authorAssociation: 'OWNER' });
 const issue = (number, title, labels, comments = [], body = '## Goal\n\nSomething small.\n') => ({ number, title, url: `https://example.test/${number}`, createdAt: AT, updatedAt: AT, author: { __typename: 'User', login: 'acme' }, state: 'OPEN', labels, body, comments });
 
@@ -44,7 +46,10 @@ for (const args of [['init', '-q'], ['remote', 'add', 'origin', 'https://github.
 
 const HOST = { name: 'attic-box', environmentId: 'env-1234-secret', crew: '/srv/kit/bin/crew.mjs', maxAgents: 5, projects: { 'acme/tools': { projectId: 'proj-9', roles: ['worker', 'reviewer', 'round'] } } };
 
-/** A machine of its own (its crew folder), on which each run of the command sees board `b` and is logged. */
+/**
+ * A machine of its own (its crew folder), on which each run of the command sees board `b` and is logged. Its clock is the
+ * test's: each run is a second after the one before it, however long they take. `now()` is the time of the last one.
+ */
 let machines = 0;
 function machine(b, { hosts = null, freeGb = 32 } = {}) {
   const id = (machines += 1);
@@ -55,13 +60,14 @@ function machine(b, { hosts = null, freeGb = 32 } = {}) {
   const boardFile = join(home, 'board.json');
   const set = (next) => writeFileSync(boardFile, JSON.stringify(next));
   set(b);
+  let clock = START;
   const run = (...args) =>
     new Promise((resolve) => {
-      const env = { ...process.env, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log, FAKE_FREE_GB: String(freeGb) };
-      execFile(process.execPath, ['--import', PRELOAD, `${KIT}/bin/crew.mjs`, ...args], { cwd: folder, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out: out.trimEnd(), err: err.trim() }));
+      const env = { ...process.env, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log, FAKE_FREE_GB: String(freeGb), FAKE_NOW: String((clock += 1000)) };
+      execFile(process.execPath, ['--import', PRELOAD, '--import', CLOCK, `${KIT}/bin/crew.mjs`, ...args], { cwd: folder, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out: out.trimEnd(), err: err.trim() }));
     });
   const calls = () => logged(log);
-  return { run, set, calls, comments: () => calls().map(written).filter((w) => w?.comment).map((w) => w.comment) };
+  return { run, set, calls, now: () => clock, comments: () => calls().map(written).filter((w) => w?.comment).map((w) => w.comment) };
 }
 const okay = (r) => {
   assert.equal(r.code, 0, r.err);
@@ -99,7 +105,7 @@ describe('the command, end to end', { concurrency: 3 }, () => {
     const sent = m.calls().map((c) => `${c.args.join(' ')} ${c.input}`).join('\n');
     for (const secret of [HOST.name, HOST.environmentId, HOST.crew, 'proj-9']) assert.equal(sent.includes(secret), false, secret);
 
-    const steer = said(`**New directions from the manager:**\n\nBlue.\n\n${marker('steer', { at: new Date(Date.now() + 1000).toISOString() })}`);
+    const steer = said(`**New directions from the manager:**\n\nBlue.\n\n${marker('steer', { at: new Date(m.now() + 900).toISOString() })}`);
     const then = withRun(written.slice(0, 2));
     then.issues.find((i) => i.number === 12).comments.push(steer);
     m.set(then);

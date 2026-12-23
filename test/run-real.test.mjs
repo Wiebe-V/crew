@@ -112,11 +112,12 @@ describe('crew run with real agents', { concurrency: 4 }, () => {
 
       const from = Date.now();
       const r = await m.run('report', '20', '--result', 'done', '--text', 'Moved.', '--repo', 'acme/tools');
-      const given = Date.now();
       assert.equal(r.code, 0, r.err);
+      // By the wake, not by the next heartbeat half an hour later: `until` does not wait that long. How soon the program
+      // looks for one is tested in wake.test.mjs with a clock of its own; here that would be the machine's affair.
       await rounds(2);
       const noticed = Date.parse(/^(\S+) acme\/tools: woken$/m.exec(m.log())[1]);
-      assert.ok(noticed >= from && noticed < given + 10_000, `noticed ${noticed - given} ms after the hand-in ended`);
+      assert.ok(noticed >= from, `noticed ${from - noticed} ms before the hand-in began`);
       assert.deepEqual(m.signs(), []);
     } finally {
       child.kill('SIGKILL');
@@ -127,18 +128,24 @@ describe('crew run with real agents', { concurrency: 4 }, () => {
   test('a tick says when to look again: at the heartbeat, when a limit has reset, or soon when T3 Code is not there', async () => {
     const small = { config: { ...config, heartbeatMinutes: 7 }, issues: [], prs: [] };
     const records = { 'acme/tools': { runBy: 'program' } };
-    const near = (at, minutes) => Math.abs(at - Date.now() - minutes * MINUTE) < 2 * MINUTE;
+    // Counted from some moment while it ran, however long that took.
+    const look = async (m, more) => {
+      const from = Date.now();
+      const r = await m.look(more);
+      return { ...r, from, to: Date.now() };
+    };
+    const isDue = ({ said, from, to }, minutes) => said.again >= from + minutes * MINUTE && said.again <= to + minutes * MINUTE;
     const [fine, away, limited] = await Promise.all([
-      machine(small, records).look(),
-      machine(small, records).look({ FAKE_T3_REFUSES: 'No running T3 Code server uses it.' }),
-      machine({ ...small, refusals: [{ match: 'issues?', stderr: 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' }] }, records).look(),
+      look(machine(small, records)),
+      look(machine(small, records), { FAKE_T3_REFUSES: 'No running T3 Code server uses it.' }),
+      look(machine({ ...small, refusals: [{ match: 'issues?', stderr: 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' }] }, records)),
     ]);
     assert.equal(fine.failed, null);
-    assert.ok(near(fine.said.again, 7), `${fine.said.again}`);
+    assert.ok(isDue(fine, 7), `${fine.said.again}`);
     assert.match(away.failed, /No running T3 Code server/);
-    assert.ok(near(away.said.again, T3_AGAIN_MS / MINUTE), `${away.said.again}`);
+    assert.ok(isDue(away, T3_AGAIN_MS / MINUTE), `${away.said.again}`);
     assert.equal(limited.failed, null);
-    assert.ok(limited.said.again > Date.now(), 'when the limit resets');
+    assert.ok(limited.said.again > limited.from, 'when the limit resets');
   });
 
   test('a tick killed after the start and before its record: the next finds that agent, reserves nothing and records it', async () => {

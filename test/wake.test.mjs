@@ -241,14 +241,14 @@ describe('crew wake', { concurrency: 2 }, () => {
 
       const from = Date.now();
       const r = await m.json('wake', '--repo', 'acme/zoo');
-      const given = Date.now();
       assert.match(r.next, new RegExp(`\\(process ${child.pid}\\) is a dry run`));
       const out = await until((text) => count(text, /Next look at/g) === 2);
       assert.deepEqual([count(out, /^acme\/zoo · /gm), count(out, /^acme\/tools · /gm)], [2, 1]);
       assert.deepEqual(m.signs(), []);
-      // Noticed, by the log: how long the look then takes is the machine's affair.
+      // Noticed by the wake, not by the next heartbeat half an hour later, which `until` does not wait for. How soon the
+      // program looks for one is tested above with a clock of its own; here that would be the machine's affair.
       const noticed = Date.parse(/^(\S+) acme\/zoo: woken$/m.exec(m.log())[1]);
-      assert.ok(noticed >= from && noticed < given + 10_000, `noticed ${noticed - given} ms after the command ended`);
+      assert.ok(noticed >= from, `noticed ${from - noticed} ms before the command began`);
     } finally {
       child.kill('SIGKILL');
       await ended;
