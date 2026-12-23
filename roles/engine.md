@@ -127,6 +127,10 @@ For a job, step 1 is `crew brief rework --job <issue> --start`; the rest is the 
 
 A merge may be planned while the `crew/review` status still says pending: the reviewer's verdict comment is on the head commit, and the call that sets the status failed. The verdict counts; `crew merge` sets the status from the reviewer's own comment before it merges. Never set it yourself. On a project where crew has its own GitHub App, every verdict arrives as a comment only, and `crew next` sets the status.
 
+### `update-branch` (an approved pull request whose head commit `sha` has no run of a required check)
+
+`crew update-branch <pr> --sha <sha>`. The check became required after the branch was last pushed, so nothing would ever start it. GitHub merges the base branch in, which does, and the new commit is reviewed as any other. If it fails or answers `updated: false`, leave it and do not run it again: it is asked once for each commit, and a later tick sends a worker when GitHub did not do it.
+
 ### `close` (a reviewer approved a job's report that says it is done)
 
 `crew close <issue>`. It checks the report and the verdict again itself. If it answers `closed: false`, leave it; the next tick decides.
