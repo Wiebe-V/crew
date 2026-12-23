@@ -296,6 +296,22 @@ test('of GitHub\'s runs only a success on the head counts, started for the branc
   for (const [state, r] of cases) assert.equal(await standing([r]), state, JSON.stringify(r));
 });
 
+test('a run that finishes is seen at the next read, and one that did not change costs nothing', async () => {
+  let b = github([ran('CI', { status: 'in_progress', conclusion: null })]);
+  let free = 0;
+  const ask = async (_, args, { input } = {}) => {
+    const r = answer(b, args, input);
+    if (args.some((a) => a.includes('actions/')) && r.stdout.startsWith('HTTP/2.0 304')) free += 1;
+    return r;
+  };
+  const state = async () => lineOpening(await afterMergeNow(ctx, DEFAULT_CONFIG, { body: b.issues[0].body }, { run: ask, sleep: async () => {} }), Date.now()).state;
+  assert.equal(await state(), 'pending');
+  free = 0;
+  assert.deepEqual([await state(), free], ['pending', 2]);
+  b = github([ran('CI')]);
+  assert.equal(await state(), 'green');
+});
+
 test('a key that may not read the runs says so, and any other failure is one', async () => {
   assert.equal(await standing([], 'gh: Resource not accessible by integration (HTTP 403)'), 'unknown');
   await assert.rejects(standing([], 'gh: Server Error (HTTP 500)'));
