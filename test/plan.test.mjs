@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG, attemptsOf, fixMainKey } from '../lib/model.mjs';
 import { withKey } from '../lib/import.mjs';
-import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, limitsInForce, mayGetReview, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes, withAttempts } from '../lib/plan.mjs';
+import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, limitsInForce, mayGetReview, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes, forProgram } from '../lib/plan.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
@@ -378,23 +378,75 @@ test('a check and a stop name the thread of the agent, where it is recorded: a p
   assert.deepEqual([stop.refs, stop.threads], [['W8', 'R9'], [null, 'T9']]);
 });
 
-test('the attempt of a start is the same while nothing new is on the board, and another once something is', () => {
-  const at = (runs, action, more = {}) => withAttempts([action], snap({ issues: [task(1, 'ready')], runs, ...more }))[0].attempt;
-  const start = { do: 'start', issue: 1 };
-  assert.equal(at({}, start), 'first');
-  assert.equal(at({ 1: [{ role: 'worker', at: ago(50) }] }, start), ago(50));
-  // Reserved, and the start failed or was never recorded: the next one is a new attempt.
-  assert.equal(at({ 1: [{ role: 'worker', at: ago(50) }, { role: 'worker', at: ago(5) }] }, start), ago(5));
-  // Nothing is reserved for a rework, so one planned again finds the agent the first started.
+// ---- what a tick of the program that was cut off left behind (`forProgram`) -----------------------------------------------
+
+test('a rework has the same attempt while no newer agent is on the task, and another once one is', () => {
   const rework = { do: 'rework', issue: 1, pr: 10 };
-  const runs = { 1: [{ role: 'worker', ref: 'W', at: ago(50) }] };
-  assert.equal(at(runs, rework), at(runs, rework));
-  assert.notEqual(at({ 1: [...runs[1], { role: 'rework', ref: 'W2', at: ago(5) }] }, rework), at(runs, rework));
-  const prs = [pr(10, 1, { reviewRuns: [{ role: 'reviewer', at: ago(9) }] })];
-  assert.equal(at(runs, { do: 'review', issue: 1, pr: 10 }, { prs }), ago(9));
-  assert.equal(at(runs, { do: 'review', issue: 1, job: true }), ago(50));
-  assert.equal(at({}, { do: 'after-merge', sha: HEAD }, { afterMerge: am('queued', { at: ago(3) }) }), ago(3));
-  assert.deepEqual(withAttempts([{ do: 'merge', pr: 10 }], snap({})), [{ do: 'merge', pr: 10 }]);
+  const at = (runs) => forProgram([rework], snap({ issues: [task(1, 'in-review')], runs }))[0].attempt;
+  const runs = [{ role: 'worker', ref: 'W', at: ago(50) }];
+  assert.deepEqual([at({}), at({ 1: runs }), at({ 1: [...runs, { role: 'rework', ref: 'W2', at: ago(5) }] })], ['first', ago(50), ago(5)]);
+  assert.deepEqual(forProgram([{ do: 'merge', pr: 10 }], snap({})), [{ do: 'merge', pr: 10 }]);
+});
+
+test('for the program a lapsed reservation of a task is gone on with, not released; while paused it is left', () => {
+  const planned = (run, machine) => {
+    const s = snap({ issues: [task(1, 'in-progress')], runs: { 1: [startedAt(300), run].filter(Boolean) }, machine });
+    return forProgram(plan(s, cfg()).actions, s);
+  };
+  assert.deepEqual(planned(reservedAt(9)), []);
+  assert.deepEqual(planned(reservedAt(11)), [{ do: 'start', issue: 1, title: 'task 1', reserved: ago(11) }]);
+  assert.deepEqual(planned(reservedAt(11), { paused: { at: ago(1), reason: null } }), []);
+  // On another machine, or labelled without any reservation: no agent of this program's.
+  assert.deepEqual(forProgram([releaseOf(11)], snap({ runs: { 1: [{ ...reservedAt(11), host: 'h' }] } })), [releaseOf(11)]);
+  assert.deepEqual(forProgram([releaseOf(11)], snap({})), [releaseOf(11)]);
+  // Any other release stays one.
+  const other = { do: 'release', issue: 1, title: 'task 1', reason: 'Its pull request was closed without merging.' };
+  assert.deepEqual(forProgram([other], snap({ runs: { 1: [reservedAt(11)] } })), [other]);
+});
+
+test('for the program a review goes on with a reservation nobody completed or gave up, and is a new one otherwise', () => {
+  const action = { do: 'review', issue: 1, pr: 10, sha: 'sha10' };
+  const reserved = (reviewRuns, over = {}) => forProgram([action], snap({ prs: [pr(10, 1, { review: { state: 'PENDING', at: ago(11) }, reviewRuns, ...over })] }))[0].reserved;
+  const run = { role: 'reviewer', ref: null, sha: 'sha10', at: ago(11) };
+  assert.equal(reserved([run]), ago(11));
+  assert.equal(reserved([]), undefined);
+  assert.equal(reserved([{ ...run, sha: 'older' }]), undefined);
+  assert.equal(reserved([{ ...run, host: 'h' }]), undefined);
+  assert.equal(reserved([run, { ...run, ref: 'R', at: ago(10) }]), undefined);
+  assert.equal(reserved([run], { review: { state: 'ERROR', at: ago(10) } }), undefined, 'crew review-clear');
+  assert.equal(reserved([run], { verdicts: [{ sha: 'sha10', result: 'reject', at: ago(5) }] }), undefined);
+  const job = (more) => forProgram([{ do: 'review', issue: 1, job: true, report: ago(20) }], { ...snap({}), jobs: { 1: { reviewRuns: [{ role: 'reviewer', ref: null, report: ago(20), at: ago(11) }], ...more } } })[0].reserved;
+  assert.deepEqual([job({}), job({ reviewCleared: [{ at: ago(5) }] })], [ago(11), undefined]);
+});
+
+test('for the program after-merge steps go on with their reservation, those of an earlier commit first', () => {
+  const action = { do: 'after-merge', sha: HEAD };
+  const of = (afterMerge) => forProgram([action], snap({ afterMerge }))[0];
+  const left = { reserved: true, reservedAt: ago(12) };
+  assert.deepEqual(of(am('running', left)), { ...action, reserved: ago(12) });
+  assert.deepEqual(of(am('queued', { earlier: { sha: 'e', ...left } })), { do: 'after-merge', sha: 'e', reserved: ago(12) });
+  assert.deepEqual(of(am('queued')), action);
+  // They failed to start and were recorded as blocked: that reservation is over.
+  assert.deepEqual(of(am('blocked', left)), action);
+});
+
+test('for the program a round and questions say after which reservations their thread may be open, apart from new ones', () => {
+  const round = (rounds) => forProgram([{ do: 'round' }], { ...snap({}), rounds })[0].lapsed;
+  const begun = (minutes) => ({ reserved: true, at: ago(minutes) });
+  assert.equal(round({ runs: [], done: [] }), undefined);
+  assert.deepEqual(round({ runs: [begun(80), begun(40)], done: [] }), [ago(80), ago(40)]);
+  assert.equal(round({ runs: [begun(40), { begun: ago(40), thread: 't', at: ago(39) }], done: [] }), undefined);
+  assert.deepEqual(round({ runs: [begun(80), begun(40)], done: [{ at: ago(60) }] }), [ago(40)]);
+  const ask = { do: 'ask-owner', questions: [{ issue: 5 }, { issue: 6 }, { issue: 7 }, { issue: 8 }] };
+  const asks = { 5: [begun(90), { thread: 'T5', at: ago(89) }, begun(41)], 6: [begun(40)], 8: [{ here: true, at: ago(9) }] };
+  assert.deepEqual(forProgram([ask], snap({ asks })), [
+    { do: 'ask-owner', questions: [{ issue: 5 }, { issue: 6 }], lapsed: [ago(41), ago(40)], known: ['T5'] },
+    { do: 'ask-owner', questions: [{ issue: 7 }, { issue: 8 }] },
+  ]);
+  const decide = { do: 'decide', questions: [{ issue: 5 }] };
+  const decided = (...starts) => forProgram([decide], { ...snap({}), decides: { 5: { starts } } });
+  assert.deepEqual(decided(begun(30)), [{ ...decide, lapsed: [ago(30)], known: [] }]);
+  assert.deepEqual(decided(begun(30), { thread: 'T', at: ago(29) }), [decide]);
 });
 
 // `crew claim` reserves a task (a run marker without a worker's id), then records the worker it started (--ref, --thread).

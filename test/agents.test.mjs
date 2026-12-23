@@ -219,7 +219,7 @@ test('T3 Code that does not answer or is not running is an error, never an agent
 /** Does an action by its steps, with crew commands that only note what was asked. */
 async function steps(agents, action) {
   const calls = [];
-  const done = await carryOut(stepsOf(action, { repo: 'acme/tools' }), { agents, crew: async (args) => (calls.push(args.join(' ')), 'Read your brief.'), wait: () => {} });
+  const done = await carryOut(stepsOf(action, { repo: 'acme/tools' }), { agents, crew: async (args) => (calls.push(args.join(' ')), args.includes('--start') ? 'Read your brief.' : '{"at":"2026-01-01T12:00:00.000Z"}'), wait: () => {} });
   return { calls, ...done };
 }
 
@@ -366,6 +366,20 @@ test('openThread: an ordinary thread in the project, with its message through st
   assert.deepEqual(s.calls[1].slice(6, -1), ['--provider', 'p', '--model', 'm', '--option', 'effort=high']);
   assert.deepEqual(await agents.ungroup({ threadId: 'opened-1' }), {});
   assert.equal(s.calls.length, 2);
+});
+
+test('openThread after a reservation that lapsed: the thread opened for it is found, and no other taken for it', async () => {
+  const lapsed = ['2026-01-01T11:00:00.000Z', '2026-01-01T12:00:00.000Z'];
+  const opened = (threadId, createdAt, title = 'Round') => ({ threadId, title, createdAt });
+  const asked = async (threads, known) => {
+    const s = server({ on: ([what, verb]) => (what === 'thread' && verb === 'list' ? { code: 0, out: JSON.stringify(threads), err: '' } : null) });
+    return (await s.agents().openThread({ title: 'Round', message: 'm', lapsed, known })).thread;
+  };
+  const its = opened('its', '2026-01-01T12:00:04.000Z');
+  assert.equal(await asked([opened('x', '2026-01-01T12:00:03.000Z', 'Something else'), its]), 'its');
+  // From before it, long after it, or on the board already: then this one was never opened.
+  assert.equal(await asked([opened('old', '2026-01-01T11:59:59.000Z'), opened('late', '2026-01-01T12:30:00.000Z')]), 'opened-1');
+  assert.equal(await asked([its], ['its']), 'opened-1');
 });
 
 test('an agent on another machine: every call says that this is not there yet, and does nothing', async () => {

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { KIT } from '../lib/briefs.mjs';
 import { LimitError } from '../lib/limits.mjs';
 import { afterFailedStart, afterLook } from '../lib/plan.mjs';
-import { carryOut, closingSteps, forBoard, loadSteps, stepLines, stepText, stepsOf, tickText } from '../lib/run.mjs';
+import { actionLines, carryOut, carryOutTick, closingSteps, forBoard, loadSteps, stepLines, stepText, stepsOf, tickText } from '../lib/run.mjs';
 import { CrewError } from '../lib/sh.mjs';
 
 const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
@@ -20,9 +20,10 @@ const away = { host: 'attic-box', target, message: 'Start there.' };
 
 /**
  * Carries an action out. `fails(what, args)` gives the error of a call, or nothing; `says` the answers of the calls on agents
- * and, under `crew`, that of each crew command. Returns every call in order, as words for a crew command and as
+ * and, under `crew`, that of each crew command, which is otherwise that it was done `RESERVED`. Returns every call in order, as words for a crew command and as
  * `[call, arguments]` for one on agents, with what `carryOut` returned.
  */
+const RESERVED = '2026-01-01T12:00:00.000Z';
 async function carry(action, { fails = () => null, says = {} } = {}) {
   const calls = [];
   const answer = async (what, given, value) => {
@@ -35,7 +36,7 @@ async function carry(action, { fails = () => null, says = {} } = {}) {
   const agents = Object.fromEntries(Object.keys(usual).map((name) => [name, (given) => answer(name, given, says[name] ?? usual[name])]));
   const done = await carryOut(Array.isArray(action) ? action : steps(action), {
     agents,
-    crew: (args) => answer('crew', args, args.includes('--start') ? 'Read your brief.' : (says.crew ?? '{}')),
+    crew: (args) => answer('crew', args, args.includes('--start') ? 'Read your brief.' : (says.crew ?? JSON.stringify({ at: RESERVED }))),
     wait: (at) => answer('wait', at),
   });
   return { calls, ...done };
@@ -46,7 +47,8 @@ const onCrew = (words, error) => ({ fails: (what, args) => (what === 'crew' && a
 const names = (calls) => calls.map((c) => (typeof c === 'string' ? c : c[0]));
 
 const at = (m) => ({ providerInstanceId: 'p', model: m, options: { effort: 'high' } });
-const started = (title, role, m) => ['start', { title, role, target: at(m), message: 'Read your brief.' }];
+/** A start of work that was reserved, or with `work` one of a worker, named for that. */
+const started = (title, role, m, more = { attempt: RESERVED }) => ['start', { title, role, target: at(m), message: 'Read your brief.', ...more }];
 
 // ---- every action has its steps ---------------------------------------------------------------------------------------
 
@@ -71,9 +73,9 @@ test('a plan that wants to know how busy machines are: all are read at once, and
   assert.match(text, /- crew next --as program\n- read how busy these are: .*attic-box.*\n- crew next --as program --load <what it gave>\n  that plan takes the place of the one below/);
 });
 
-test('a start and a message carry the attempt, and a look and a stop the thread, where the plan has them', async () => {
+test('a start carries when it was reserved, a rework the attempt of the plan, and a look and a stop the thread, where the plan has them', async () => {
   const given = (calls, name) => calls.find((c) => c[0] === name)[1];
-  assert.equal(given((await carry({ do: 'start', issue: 12, title: 'x', attempt: 'a1' })).calls, 'start').attempt, 'a1');
+  assert.equal(given((await carry({ do: 'start', issue: 12, title: 'x' })).calls, 'start').attempt, RESERVED);
   const rework = { do: 'rework', pr: 40, issue: 12, title: 'x', reason: 'review', thread: 't', attempt: 'a2' };
   assert.equal(given((await carry(rework)).calls, 'message').attempt, 'a2');
   assert.equal(given((await carry(rework, on('message', 'no'))).calls, 'start').attempt, 'a2');
@@ -88,7 +90,7 @@ test('a start and a message carry the attempt, and a look and a stop the thread,
 
 test('start: reserve, brief, start, record', async () => {
   const { calls, failed, again } = await carry({ do: 'start', issue: 12, title: 'Add the field' });
-  assert.deepEqual(calls, ['claim 12', 'brief worker 12 --start', started('#12 Add the field', 'implementation', 'w'), 'claim 12 --ref agent-1 --thread thread-1']);
+  assert.deepEqual(calls, ['claim 12', 'brief worker 12 --start', started('#12 Add the field', 'implementation', 'w', { work: 'start #12', attempt: RESERVED }), 'claim 12 --ref agent-1 --thread thread-1']);
   assert.deepEqual([failed, again], [[], false]);
 });
 
@@ -108,7 +110,7 @@ test('start on a host: the message and target of the action, the host on both cl
   const { calls } = await carry({ do: 'start', issue: 12, title: 'x', ...away });
   assert.deepEqual(calls, [
     'claim 12 --host attic-box',
-    ['start', { title: '#12 x', role: 'implementation', target, message: 'Start there.' }],
+    ['start', { work: 'start #12', title: '#12 x', role: 'implementation', target, message: 'Start there.', attempt: RESERVED }],
     'claim 12 --host attic-box --ref agent-1 --thread thread-1',
   ]);
 });
@@ -171,7 +173,7 @@ test('review: reserve, brief, start, record, for a pull request and for a job', 
 
 test('review on a host names it on both calls', async () => {
   const { calls } = await carry({ do: 'review', pr: 40, issue: 12, title: 'x', ...away });
-  assert.deepEqual(calls, ['review-start 40 --host attic-box', ['start', { title: 'review #40', role: 'review', target, message: 'Start there.' }], 'review-start 40 --host attic-box --ref agent-1 --thread thread-1']);
+  assert.deepEqual(calls, ['review-start 40 --host attic-box', ['start', { title: 'review #40', role: 'review', target, message: 'Start there.', attempt: RESERVED }], 'review-start 40 --host attic-box --ref agent-1 --thread thread-1']);
 });
 
 test('review that fails to start is cleared', async () => {
@@ -193,7 +195,7 @@ test('rework goes to the thread that wrote the change', async () => {
 });
 
 test('rework without a thread, marked fresh, or whose message does not arrive starts a new worker', async () => {
-  const anew = ['brief rework 40 --reason checks --start', started('#12 x', 'implementation', 'w'), 'claim 12 --rework --reason checks --ref agent-1 --thread thread-1'];
+  const anew = ['brief rework 40 --reason checks --start', started('#12 x', 'implementation', 'w', { work: 'rework #12' }), 'claim 12 --rework --reason checks --ref agent-1 --thread thread-1'];
   assert.deepEqual((await carry({ ...rework, thread: null })).calls, anew);
   assert.deepEqual((await carry({ ...rework, thread: 'thread-9', fresh: true })).calls, anew);
   const lost = await carry({ ...rework, thread: 'thread-9' }, on('message', 'no such thread'));
@@ -266,6 +268,17 @@ test('round on a host: opened there, told to wake us, and nothing of an error th
   assert.deepEqual([names(failed.calls).slice(-2), failed.again], [['flag playbook --note Could not start a manager round: could not start an agent', 'host down attic-box --reason an agent could not be started: attic-box is off'], true]);
 });
 
+test('a reservation that is there already is not made again: its agent is found or started, and recorded', async () => {
+  const reserved = '2026-01-01T11:00:00.000Z';
+  const start = await carry({ do: 'start', issue: 12, title: 'x', also: [13], reserved });
+  assert.deepEqual(start.calls, ['brief worker 12 --also 13 --start', started('#12 x', 'implementation', 'w', { work: 'start #12', attempt: reserved }), 'claim 12 --also 13 --ref agent-1 --thread thread-1']);
+  assert.deepEqual(names((await carry({ do: 'review', pr: 40, issue: 12, title: 'x', reserved })).calls), ['brief reviewer 40 --start', 'start', 'review-start 40 --ref agent-1 --thread thread-1']);
+  assert.deepEqual(names((await carry({ do: 'after-merge', sha: SHA, reserved })).calls)[0], `brief after-merge --sha ${SHA} --start`);
+  // A thread has no key to be found by, so it is reserved anew and the call gets what it takes to look for it.
+  const { calls } = await carry({ do: 'ask-owner', questions: [{ issue: 30 }], lapsed: [reserved], known: ['t1'] });
+  assert.deepEqual([calls[0], calls[2][1]], ['asked 30', { title: 'Questions for you · tools', message: 'Read your brief.', lapsed: [reserved], known: ['t1'] }]);
+});
+
 // ---- actions that start nothing -----------------------------------------------------------------------------------------
 
 test('stop: every agent, then the task is put back; not while one could not be stopped', async () => {
@@ -318,6 +331,59 @@ test('come-back only waits, and the tick ends there', async () => {
   assert.deepEqual((await carry(action)).calls, [['wait', action.at]]);
   assert.deepEqual(closingSteps([action]), []);
   assert.deepEqual(closingSteps([]).map(stepText), ['crew cleanup']);
+});
+
+// ---- a whole tick ---------------------------------------------------------------------------------------------------------
+
+/** Does a tick over these plans, one after another. Returns what it gave, the crew commands it ran and what it said. */
+async function ticking(plans, { fails = () => null, stop } = {}) {
+  const commands = [];
+  const said = [];
+  const doing = {
+    crew: async (args) => {
+      commands.push(args.join(' '));
+      const e = fails(args.join(' '));
+      if (e) throw typeof e === 'string' ? new CrewError(e) : e;
+      return '{"merged":true}';
+    },
+    agents: {},
+  };
+  const result = await carryOutTick({ plan: async () => ({ models, notes: [], ...plans.shift() }), repo: 'acme/tools', doing, stop, say: async (lines) => void said.push(lines) });
+  return { ...result, commands, said };
+}
+const chore = (key) => ({ do: 'chore', key });
+const merging = { do: 'merge', pr: 40, issue: 12, title: 'x' };
+
+test('a tick does every action past one that fails, plans again after a merge, and ends with the cleanup', async () => {
+  const r = await ticking([{ actions: [chore('a'), merging, chore('b')], notes: ['n'] }, { actions: [{ do: 'check', issue: 9, title: 'far', host: null }] }], { fails: (c) => (c === 'chore a' ? 'no such chore' : null) });
+  assert.deepEqual(r.commands, ['chore a', 'merge 40', 'chore b', 'cleanup']);
+  assert.deepEqual([r.until, r.stopped, r.notes], [null, null, ['n']]);
+  assert.deepEqual(actionLines(r.done), ['FAILED: chore a: crew chore a: no such chore', 'done: merge #40 x', 'done: chore b', 'left alone: check #9 far: its agent is on another machine, which crew run cannot reach yet']);
+});
+
+test('whoever listens knows after each action what was done, and which one a tick was cut off in', async () => {
+  const { said } = await ticking([{ actions: [chore('a'), chore('b')] }]);
+  assert.deepEqual(said.slice(0, 4), [
+    ['FAILED: chore a: the tick was cut off in the middle of this'],
+    ['done: chore a'],
+    ['done: chore a', 'FAILED: chore b: the tick was cut off in the middle of this'],
+    ['done: chore a', 'done: chore b'],
+  ]);
+});
+
+test('a tick that is to stop begins nothing more, the cleanup included, and says why', async () => {
+  let asked = 0;
+  const r = await ticking([{ actions: [chore('a'), chore('b')] }], { stop: () => ((asked += 1) > 1 ? 'It took long.' : null) });
+  assert.deepEqual([r.commands, r.stopped, r.notes], [['chore a'], 'It took long.', ['It took long.']]);
+});
+
+test('a limit of GitHub\'s ends a tick with the time it resets: in the middle of an action, or as the plan itself', async () => {
+  const until = Date.parse('2026-01-01T13:00:00.000Z');
+  const r = await ticking([{ actions: [chore('a'), chore('b')] }], { fails: () => new LimitError({ limit: 'core', until }, until - 1000) });
+  assert.deepEqual([r.commands, r.until], [['chore a'], '2026-01-01T13:00:00.000Z']);
+  assert.match(actionLines(r.done)[0], /^left alone: chore a: not finished: /);
+  const waits = await ticking([{ actions: [{ do: 'come-back', at: 'then', why: 'x' }] }]);
+  assert.equal(waits.until, 'then');
 });
 
 // ---- check --------------------------------------------------------------------------------------------------------------
@@ -397,7 +463,7 @@ test('steps in words name each command, and what follows a failure', () => {
     '  if it fails:',
     '    - crew release 12 --reason "could not start a worker: <error>"',
     '      if it fails: go on',
-    '- start an agent: title "#12 Add it", role implementation, target {"providerInstanceId":"p","model":"w","options":{"effort":"high"}}, message <what it printed>',
+    '- start an agent: work "start #12", title "#12 Add it", role implementation, target {"providerInstanceId":"p","model":"w","options":{"effort":"high"}}, message <what it printed>, attempt <when it was reserved>',
     '  if it fails:',
     '    - crew release 12 --reason "could not start a worker: <error>"',
     '      if it fails: go on',

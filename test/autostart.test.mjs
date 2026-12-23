@@ -142,12 +142,15 @@ test('crew autostart names the folder crew was cloned into, not the folder of th
     assert.equal(r.code, 0, r.err);
     assert.equal(r.json().command, `"${process.execPath}" "${join(checkout, 'bin', 'crew.mjs')}" run --dry-run --repo acme/tools`);
   }
-  assert.match((await crew(checkout, 'on', '--dry-run')).json().note, /No --repo/);
+  assert.match((await crew(checkout, 'on', '--dry-run')).json().note, /only prints.*every project/);
   assert.equal((await crew(checkout)).json().starts, 'crew run --dry-run');
 
-  const refused = await crew(checkout, 'on', '--repo', 'acme/tools');
-  assert.equal(refused.code, 1);
-  assert.match(refused.err, /only runs with --dry-run/);
+  // With real agents: the same, and it says what that needs.
+  const real = (await crew(checkout, 'on', '--repo', 'acme/tools')).json();
+  assert.equal(real.command, `"${process.execPath}" "${join(checkout, 'bin', 'crew.mjs')}" run --repo acme/tools`);
+  assert.match(real.note, /With real agents it runs acme\/tools, .*crew engine --run-by program/);
+  assert.equal((await crew(checkout, 'on')).json().starts, 'crew run');
+  assert.match((await crew(checkout)).json().starts, /^crew run$/);
   assert.match((await crew(checkout, 'of')).err, /Usage: crew autostart/);
   assert.deepEqual((await crew(checkout, 'off')).json(), { set: false, removed: true });
   assert.deepEqual((await crew(checkout)).json(), { set: false });
@@ -157,6 +160,6 @@ test('crew autostart names the folder crew was cloned into, not the folder of th
 test('the README and crew help say how to set it up, see it and undo it', () => {
   const readme = readFileSync(`${KIT}/README.md`, 'utf8');
   const help = readFileSync(`${KIT}/bin/crew.mjs`, 'utf8');
-  for (const line of ['`crew autostart on --dry-run --repo owner/name`', '`crew autostart`', '`crew autostart off`']) assert.ok(readme.includes(line), line);
-  for (const line of ['  autostart  ', '  autostart on --dry-run', '  autostart off  ']) assert.ok(help.includes(line), line);
+  for (const line of ['`crew autostart on`', '`crew autostart on --dry-run`', '`crew autostart`', '`crew autostart off`']) assert.ok(readme.includes(line), line);
+  for (const line of ['  autostart  ', '  autostart on [--dry-run]', '  autostart off  ']) assert.ok(help.includes(line), line);
 });

@@ -1,0 +1,146 @@
+// A tick of `crew run` that ends in the middle of an action, at every point where it can: the next one never puts a second
+// agent on the same work. The planner, the steps and the calls on agents are the real ones; the board and T3 Code are
+// stand-ins that keep what was done to them, as the real ones do when the program dies.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { t3Agents } from '../lib/agents.mjs';
+import { DEFAULT_CONFIG } from '../lib/model.mjs';
+import { forProgram, plan } from '../lib/plan.mjs';
+import { carryOut, stepsOf } from '../lib/run.mjs';
+
+const MINUTE = 60_000;
+const SHA = 'a'.repeat(40);
+const cfg = { ...DEFAULT_CONFIG, minStock: 0, models: { worker: null, reviewer: null } };
+
+/** The end of the program: no step catches it. */
+class Cut extends Error {}
+
+/**
+ * A machine with one piece of work on its board. `board.snap()` is what the planner reads, `command(args)` a crew command
+ * on it, `t3` T3 Code. The clock moves a second with every call.
+ */
+function world(kind) {
+  let clock = Date.parse('2026-01-01T12:00:00.000Z');
+  const iso = () => new Date(clock).toISOString();
+  const task = (state) => ({ number: 12, title: 'Add it', kind: 'task', state, labels: ['task', state], deps: [], area: [], priority: false, createdAt: iso(), updatedAt: iso() });
+  const question = { number: 30, title: 'Which?', kind: 'question', state: null, labels: ['needs-owner'], deps: [], area: [] };
+  const issues = { start: [task('ready')], review: [task('in-review')], 'after-merge': [], 'ask-owner': [question], round: [task('draft')] }[kind];
+  const pr = { number: 40, issue: 12, title: 'x', sha: SHA, isDraft: false, mergeable: 'MERGEABLE', checks: [], review: null, reviewRuns: [], verdicts: [] };
+  const state = { runs: [], asks: [], rounds: { runs: [], done: [] }, afterMerge: kind === 'after-merge' ? { sha: SHA, state: 'queued', at: iso(), ref: null, earlier: null } : null };
+  const snap = () => structuredClone({ now: iso(), repo: 'acme/tools', issues, prs: kind === 'review' ? [pr] : [], deps: {}, runs: { 12: state.runs }, releases: {}, requests: {}, asks: { 30: state.asks }, rounds: state.rounds, playbook: null, afterMerge: state.afterMerge });
+
+  // What each command writes on the board, and what of its answer the steps read.
+  const command = (args) => {
+    clock += 1000;
+    const at = iso();
+    const given = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
+    const [ref, thread] = [given('--ref'), given('--thread')];
+    if (args.includes('--start')) return 'Read your brief.';
+    const line = args.join(' ');
+    if (line.startsWith('claim 12')) {
+      state.runs.push({ role: 'worker', at, ...(ref ? { ref, thread } : {}) });
+      Object.assign(issues[0], { state: 'in-progress', labels: ['task', 'in-progress'] });
+    } else if (line.startsWith('release 12')) Object.assign(issues[0], { state: 'ready', labels: ['task', 'ready'] });
+    else if (line.startsWith('review-start 40')) {
+      pr.review = { state: 'PENDING', at };
+      pr.reviewRuns.push({ role: 'reviewer', ref, thread, sha: SHA, at });
+    } else if (line.startsWith('after-merge start')) state.afterMerge = { ...state.afterMerge, state: 'running', at, ref, thread, reserved: !ref, reservedAt: at };
+    else if (line.startsWith('asked 30')) {
+      if (!question.labels.includes('asked')) question.labels.push('asked');
+      state.asks.push(thread ? { thread, at } : { reserved: true, at });
+    } else if (line.startsWith('round start')) {
+      const begun = state.rounds.runs.filter((r) => r.reserved).at(-1)?.at;
+      state.rounds.runs.push(thread ? { begun, thread, at } : { reserved: true, at });
+    } else throw new Error(`Not a command of this test: ${line}`);
+    return JSON.stringify({ at });
+  };
+
+  const runs = new Map();
+  const threads = [];
+  const t3 = async (args) => {
+    clock += 1000;
+    const ok = (value) => ({ code: 0, out: JSON.stringify(value), err: '' });
+    const [what, verb, id] = args;
+    if (what === 'workflow' && verb === 'start') {
+      const key = args[args.indexOf('--key') + 1];
+      if (!runs.has(key)) runs.set(key, { runId: String(runs.size + 1).padStart(32, '0'), status: 'running', detail: null, result: null, endedAt: null });
+      return ok({ run: runs.get(key), steps: [] });
+    }
+    if (what === 'workflow' && verb === 'show') return ok({ run: [...runs.values()].find((r) => r.runId === id), steps: [{ threadId: `t-${id}` }] });
+    if (what === 'thread' && verb === 'start') {
+      threads.push({ threadId: `opened-${threads.length + 1}`, title: args[args.indexOf('--title') + 1], createdAt: iso() });
+      return ok({ threadId: threads.at(-1).threadId });
+    }
+    if (what === 'thread' && verb === 'show') return ok({ thread: { status: 'running', pendingRequestCount: 0 }, messages: [] });
+    if (what === 'thread' && verb === 'list') return ok(threads);
+    throw new Error(`Not a call of this test: ${args.join(' ')}`);
+  };
+
+  /** One tick. It is cut off at its call number `at`, counted over crew commands and calls of `t3`: before that has done anything, or `after` it has. */
+  const tick = async (at = Infinity, after = false) => {
+    let calls = 0;
+    let gone = false;
+    const cut = (fn) => async (...given) => {
+      calls += 1;
+      // Once it is gone it does nothing more, whatever the code would have done about an error.
+      gone ||= calls === at;
+      if (gone && !(calls === at && after)) throw new Cut();
+      const answer = await fn(...given);
+      if (gone) throw new Cut();
+      return answer;
+    };
+    const agents = t3Agents({ repo: 'acme/tools', project: 'C:/work/tools', base: 'main', t3: cut(t3), sleep: async () => {}, now: () => clock });
+    const board = snap();
+    const actions = forProgram(plan(board, cfg).actions, board);
+    try {
+      for (const a of actions) await carryOut(stepsOf(a, { repo: 'acme/tools', models: cfg.models }), { crew: cut(async (args) => command(args)), agents, wait: () => {} });
+    } catch (e) {
+      if (!(e instanceof Cut)) throw e;
+      return { cut: true, actions };
+    }
+    return { cut: false, calls, actions };
+  };
+  const recorded = () =>
+    ({ start: () => state.runs.filter((r) => r.ref), review: () => pr.reviewRuns.filter((r) => r.ref), 'after-merge': () => [state.afterMerge].filter((x) => x.ref), 'ask-owner': () => state.asks.filter((x) => x.thread), round: () => state.rounds.runs.filter((x) => x.thread) })[kind]().length;
+  return { tick, agents: () => runs.size + threads.length, recorded, later: (minutes) => void (clock += minutes * MINUTE), snap };
+}
+
+for (const kind of ['start', 'review', 'after-merge', 'ask-owner', 'round']) {
+  test(`${kind}: cut off at any point, the next rounds give the work one agent and never a second`, async () => {
+    const whole = world(kind);
+    const { calls, actions } = await whole.tick();
+    assert.deepEqual([actions.map((a) => a.do), whole.agents(), whole.recorded()], [[kind], 1, 1]);
+    assert.ok(calls >= 4, `${calls} calls`);
+    for (let at = 1; at <= calls; at += 1) {
+      for (const after of [false, true]) {
+        const where = `${after ? 'after' : 'before'} call ${at} of ${calls}`;
+        const w = world(kind);
+        assert.equal((await w.tick(at, after)).cut, true, where);
+        // At once, as when the program is started again right away, and then round after round.
+        for (const minutes of [0, 31, 31]) {
+          w.later(minutes);
+          await w.tick();
+          assert.ok(w.agents() <= 1, `${where}: ${w.agents()} agents after ${minutes} minutes`);
+        }
+        assert.deepEqual([w.agents(), w.recorded()], [1, 1], where);
+      }
+    }
+  });
+
+  test(`${kind}: cut off twice, one agent all the same`, async () => {
+    const { calls } = await world(kind).tick();
+    for (let first = 1; first <= calls; first += 1) {
+      for (let second = 1; second <= calls; second += 1) {
+        const w = world(kind);
+        await w.tick(first, true);
+        w.later(31);
+        await w.tick(second, true);
+        w.later(31);
+        await w.tick();
+        w.later(31);
+        await w.tick();
+        assert.deepEqual([w.agents(), w.recorded()], [1, 1], `after call ${first}, then after call ${second}`);
+      }
+    }
+  });
+}
