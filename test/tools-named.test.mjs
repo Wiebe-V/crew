@@ -20,8 +20,11 @@ const { writeState } = await import('../lib/state.mjs');
 const TOOL = /\b[a-z0-9]+(?:_[a-z0-9]+)+\b|\bpush notifications?\b/i;
 const WITHOUT = /\bif you have (?:that|a) tool\b[^;]*; if not, \w/;
 const sentences = (text) => text.split(/\n|(?<=[.!?]\)?) +/);
-/** The sentences that name a tool and do not say what to do without it. */
-const stuck = (text) => sentences(text).filter((s) => TOOL.test(s) && !WITHOUT.test(s));
+/**
+ * The sentences that name a tool and do not say what to do without it. Every brief prints where crew is installed (`kit`).
+ * That path is taken out first: a folder in it may have an underscore in its name, and is no tool.
+ */
+const stuck = (text, kit = briefs.KIT) => sentences(text.replaceAll(kit, '')).filter((s) => TOOL.test(s) && !WITHOUT.test(s));
 
 const cli = readFileSync(`${briefs.KIT}/bin/crew.mjs`, 'utf8');
 const usage = /const usage = '(Usage: crew brief .*)';/.exec(cli)[1];
@@ -69,6 +72,17 @@ test('a tool named without what to do when it is not there is found, and one nam
     'Read it with `t3_thread_read`. Settle it with `t3_thread_organize` if you have that tool; if not, just end.',
   ]) assert.equal(stuck(bad).length, 1, bad);
   assert.deepEqual(stuck('Run `crew board`. Settle it with `t3_thread_organize` (`action: "settle"`) if you have that tool; if not, just end.'), []);
+});
+
+test('the folder crew is installed in is not taken for a tool, and a tool named beside it is still found', () => {
+  const kit = 'C:/Users/some_one/my_tools/crew';
+  const moved = (text) => text.replaceAll(briefs.KIT, kit);
+  const texts = [briefs.inboxBrief(ctx, questions), briefs.startMessage(briefs.starts.inbox(ctx, questions), briefs.briefCommand('inbox'))].map(moved);
+  for (const text of texts) {
+    assert.ok(text.includes(`node "${kit}/bin/crew.mjs"`));
+    assert.deepEqual(stuck(text, kit), []);
+    assert.equal(stuck(`${text}\nRun ${kit}/bin/crew.mjs with \`delegate_task\`.`, kit).length, 1);
+  }
 });
 
 test('every kind of brief says what to do without each tool it names', () => {
