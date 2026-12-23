@@ -269,6 +269,8 @@ A machine runs one version of crew for all its projects. `crew version` prints i
 
 3. Run `crew upgrade`.
 
+**When a project here is run by the program** (`crew engine --run-by program`), each trial also starts and stops one real agent on the sandbox. For that T3 Code must be running and have the sandbox's checkout as a project, and a `crew` command must have been run in that checkout once (`crew board`), so that crew knows the folder. Try it before the first project is switched: `crew upgrade --try --agent`, when there is a newer version.
+
 **Moving to a newer version:** `crew upgrade`. It fetches the newest version, tries it on the sandbox and, if everything there worked, moves all projects on this machine to it. It takes a few minutes, so give the command ten. If it fails, nothing has moved, and its message says at which step and why. When the reason is GitHub not answering, run it again; when it is the version, leave the machine where it is and tell the owner.
 
 **Going back:** `crew upgrade --back`, when a version turns out bad after all. It returns to the version before it at once, without a trial, and works also when the version in use does not start. Nothing has to be stopped first: agents at work and an engine in the middle of a tick finish with the version they started with, and the next tick runs the other. The next `crew upgrade` tries the newest version again, so wait with it until a fixed one is out.

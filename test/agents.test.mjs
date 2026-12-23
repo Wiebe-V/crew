@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { LOOK_AGAIN_MS, installWorkflow, stateOf, t3Agents } from '../lib/agents.mjs';
+import { LOOK_AGAIN_MS, installWorkflow, keepWorkflow, stateOf, t3Agents } from '../lib/agents.mjs';
 import { KIT } from '../lib/briefs.mjs';
 import { carryOut, stepsOf } from '../lib/run.mjs';
 import { CrewError } from '../lib/sh.mjs';
@@ -247,6 +247,20 @@ test('a `t3` that is missing says nothing about an agent: it has not ended, and 
   await assert.rejects(agents.look({ thread: THREAD }), CrewError);
 });
 
+test('said: what the agent itself has said; going: the runs of crew that have not ended, by the start of their title', async () => {
+  const messages = [{ role: 'user', text: 'AT WORK?' }, { role: 'assistant', text: 'AT WORK' }, { role: 'assistant', text: null }];
+  const runs = [
+    { runId: runId(1), workflow: 'crew-agent', title: 'Trial, v1: an agent', endedAt: null },
+    { runId: runId(2), workflow: 'crew-agent', title: 'Trial, v1: an agent', endedAt: 'now' },
+    { runId: runId(3), workflow: 'theirs', title: 'Trial, v1: an agent', endedAt: null },
+    { runId: runId(4), workflow: 'crew-agent', title: '#12 Trial', endedAt: null },
+  ];
+  const s = server({ on: ([what, verb]) => (verb === 'list' ? { code: 0, out: JSON.stringify(runs), err: '' } : what === 'thread' ? { code: 0, out: JSON.stringify({ thread: { status: 'running' }, messages }), err: '' } : null) });
+  assert.deepEqual(await s.agents().said({ thread: THREAD }), ['AT WORK', '']);
+  assert.deepEqual(await s.agents().going('Trial'), [{ ref: runId(1) }]);
+  assert.deepEqual(await server().agents().said({ thread: 'gone' }), []);
+});
+
 // ---- stop -------------------------------------------------------------------------------------------------------------
 
 test('stop: the run is cancelled, and that is enough when the thread then says so', async () => {
@@ -403,6 +417,20 @@ test('the workflow file is put there when missing or older, and nothing else in 
   mkdirSync(join(dir, 'blocked'));
   writeFileSync(join(dir, 'blocked', 'workflows'), 'a file');
   assert.throws(() => installWorkflow(join(dir, 'blocked')), CrewError);
+});
+
+test('the workflow a tried version of crew put there is taken back: the one before it, or none', () => {
+  const home = join(dir, 'kept');
+  const file = join(home, 'workflows', 'crew-agent.ts');
+  const none = keepWorkflow(home);
+  none();
+  installWorkflow(home);
+  const ours = keepWorkflow(home);
+  writeFileSync(file, 'broken');
+  ours();
+  assert.equal(readFileSync(file, 'utf8'), OURS);
+  none();
+  assert.deepEqual(readdirSync(join(home, 'workflows')), []);
 });
 
 test('a version of the workflow, once shipped, stays as it is: a change is a new version beside it', () => {

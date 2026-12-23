@@ -26,7 +26,7 @@ import { outdatedHere, someFiles } from '../lib/outdated.mjs';
 import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
-import { actionText, carryOut, closingSteps, stepsOf, tickText } from '../lib/run.mjs';
+import { actionText, carryOut, closingSteps, stepsOf, targetOf, tickText } from '../lib/run.mjs';
 import { t3Agents } from '../lib/agents.mjs';
 import { logPath, openLog } from '../lib/run-log.mjs';
 import { takeLock } from '../lib/run-lock.mjs';
@@ -53,7 +53,7 @@ import { autostartOff, autostartOn, autostartState, runArgs } from '../lib/autos
 import { lastSign, leaveSign, signsNow, watch } from '../lib/watch.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -564,6 +564,9 @@ async function dryTick(ctx) {
   }
 }
 
+/** The calls on real agents (lib/agents.mjs) for the project whose folder is `project`. */
+const agentsFor = (slug, project, { models, baseBranch }) => t3Agents({ repo: slug, project, base: baseBranch, helper: machineHelperModel() ?? models.reviewer, measure: measureHere });
+
 /** The most often one tick plans: a merge makes other work startable, and that may merge something again. */
 const TICK_ROUNDS = 3;
 
@@ -579,8 +582,7 @@ async function runTick(flags) {
   const ctx = context(flags);
   const project = ctx.ownFolder ? mainCheckout(ctx.root) : readProjectState(slug).folder;
   if (!project) throw new CrewError(`The folder of ${slug} on this machine is not known. Run this in its checkout.`);
-  const { models, baseBranch } = await loadConfigFresh(ctx);
-  const agents = t3Agents({ repo: slug, project, base: baseBranch, helper: machineHelperModel() ?? models.reviewer, measure: measureHere });
+  const agents = agentsFor(slug, project, await loadConfigFresh(ctx));
   await agents.ready();
   await signIn('next', { pos: [], flags }, slug);
 
@@ -801,6 +803,39 @@ const commands = {
     if (!projects.length) print('No project has a record on this machine yet. Any crew command run in its folder makes one.');
     const again = await goRound({ projects, look: lookAt(KIT, ['--dry-run']), log: openLog() });
     await tellParent({ again, version: versionReport(KIT).version ?? "the checkout's own code" });
+  },
+
+  /**
+   * One call on a real agent, as `crew run` makes them: `crew upgrade` tries with it whether this version can start and stop
+   * one (lib/trial.mjs). On the sandbox only: anywhere else an agent is started by whoever runs the project, for a task
+   * the board shows. It is on a small model where the machine names one: nothing it does matters.
+   *   crew agent start --project <folder> --title T --body-file F     prints { ref, thread }
+   *   crew agent look --project <folder> --ref R --thread T           prints { state, said }
+   *   crew agent stop --project <folder> --ref R --thread T
+   */
+  async agent({ pos, flags }) {
+    const { slug } = repoContext(flags);
+    if (slug.toLowerCase() !== machineSandbox()?.toLowerCase()) throw new CrewError(`\`crew agent\` is for trying a version of crew, on this machine's sandbox project only; ${slug} is not that.`);
+    const given = (key) => {
+      if (typeof flags[key] !== 'string') throw new CrewError(`\`crew agent ${pos[0]}\` needs --${key}.`);
+      return flags[key];
+    };
+    if (!['start', 'look', 'stop'].includes(pos[0])) throw new CrewError('Usage: crew agent start|look|stop --project <folder> ...');
+    const project = given('project');
+    const which = pos[0] === 'start' ? null : { ref: given('ref'), thread: given('thread') };
+    const cfg = await loadConfigFresh(context(flags));
+    const agents = agentsFor(slug, project, cfg);
+    if (pos[0] === 'start') {
+      const start = { title: given('title'), message: readText(flags), target: targetOf(machineHelperModel() ?? cfg.models.reviewer) };
+      await agents.ready();
+      return print(await agents.start(start));
+    }
+    if (pos[0] === 'look') {
+      const said = await agents.said(which);
+      return print({ ...(await agents.look(which)), said });
+    }
+    await agents.stop(which);
+    print({ stopped: which.ref });
   },
 
   /** The board in words, for the manager and the owner. */
@@ -2500,6 +2535,7 @@ const commands = {
    * project (`machine.sandbox`). A version that fails there is not moved to.
    *   crew upgrade          try the newest version, then run it
    *   crew upgrade --try    try it only, unless `machine.autoUpgrade` says to move too: for the after-merge steps
+   *   --agent with either   start and stop one real agent in the trial, also where the program runs no project
    *   crew upgrade --back   run the version used before this one, at once and without a trial
    */
   async upgrade({ flags }) {
@@ -2517,12 +2553,12 @@ const commands = {
     if (!repo) {
       throw new CrewError('This machine names no sandbox project, and a version is not run on real projects before it was tried on one. Make one (`crew new crew-sandbox`, and start no engine on it), then set "machine": { "sandbox": "<owner>/crew-sandbox" } in this machine\'s defaults.json (`crew where` prints the folder, as `home`).');
     }
-    const trial = await tryVersion({ tag: newest, folder: installVersion(checkout, newest), repo });
+    const trial = await tryVersion({ tag: newest, folder: installVersion(checkout, newest), repo, agent: Boolean(flags.agent) });
     const stays = `This machine still runs ${inUse ?? 'the checkout itself'}.`;
     if (!trial.ok) {
       throw new CrewError(`Version ${newest} failed its trial on the sandbox project, at "${trial.failed.step}". ${stays}\n${trial.failed.why}${trial.tidied === true ? '' : `\nAlso: ${trial.tidied}`}`);
     }
-    const tried = { version: newest, steps: trial.steps, tidied: trial.tidied };
+    const tried = { version: newest, steps: trial.steps, ...(trial.skipped.length ? { skipped: trial.skipped } : {}), tidied: trial.tidied };
     if (flags.try && !machineAutoUpgrade()) return print({ moved: false, version: inUse, tried, next: `${newest} passed. ${stays} \`crew upgrade\` moves it.` });
     const { before } = moveTo(checkout, newest);
     print({ moved: true, from: inUse, to: newest, tried, before });
@@ -2721,6 +2757,9 @@ Setup
 Versions of crew
   version                                     the version this machine runs, and the ones before it
   upgrade [--try]                             try the newest version on the sandbox project, then run it (--try: only try)
+  upgrade [--try] --agent                     the same, and start and stop one real agent in the trial; by itself it
+                                              does that only where the program ("crew run") runs a project
+  agent start|look|stop --project D ...       what that uses: one call on a real agent, on the sandbox project only
   upgrade --back                              run the version before this one again, at once
   make-version --sha S                        tag commit S of crew's own default branch as the next version
 
