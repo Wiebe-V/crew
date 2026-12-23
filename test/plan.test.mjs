@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG, attemptsOf, fixMainKey } from '../lib/model.mjs';
 import { withKey } from '../lib/import.mjs';
-import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, limitsInForce, mayGetReview, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes, forProgram } from '../lib/plan.mjs';
+import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, currentReviewRun, limitsInForce, mayGetReview, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes, forProgram } from '../lib/plan.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
@@ -698,6 +698,75 @@ test('a review reserved within the start time limit, or whose reviewer was recor
   assert.deepEqual(p.reviewReserved, []);
   assert.equal(mayReserve(reviewHolder({ sha: 'sha10', runs: [started] }, T, 150, 10), false), false);
   assert.equal(mayReserve(reviewHolder({ sha: 'sha10', runs: [started] }, T, 150, 10), true), false);
+});
+
+// `crew review-start` sets the pending status and then writes its run marker. These boards hold the status alone, set
+// `minutes` ago: on a commit never reviewed, on one whose earlier review ended with a reject and that was handed in
+// again, and on one whose recorded reviewer was cleared since.
+const HALFWAY = {
+  'no run marker': (minutes) => ({ review: { state: 'PENDING', at: ago(minutes) } }),
+  'the marker of a review that ended with a verdict': (minutes) => ({
+    review: { state: 'PENDING', at: ago(minutes) },
+    reviewRuns: [{ role: 'reviewer', ref: null, sha: 'sha10', at: ago(52) }, { role: 'reviewer', ref: 'R1', thread: 'T1', sha: 'sha10', at: ago(51) }],
+    verdicts: [{ result: 'reject', sha: 'sha10', at: ago(40) }],
+    handIns: [{ sha: 'sha10', at: ago(35) }],
+  }),
+  'the marker of a reviewer cleared since': (minutes) => ({ review: { state: 'PENDING', at: ago(minutes) }, reviewRuns: [{ role: 'reviewer', ref: 'R1', thread: 'T1', sha: 'sha10', at: ago(50) }] }),
+};
+const holderOf = (p) => reviewHolder({ sha: p.sha, runs: p.reviewRuns, status: { state: p.review.state.toLowerCase(), at: p.review.at }, verdicts: p.verdicts }, T, 60, 10);
+
+for (const [name, halfway] of Object.entries(HALFWAY)) {
+  test(`a pending status alone, with ${name}, holds a reviewer for the start time limit and is then planned again`, () => {
+    const at = (minutes, over = {}) => {
+      const p = pr(10, 1, { ...halfway(minutes), ...over });
+      return { p, planned: plan(snap({ issues: [task(1, 'in-review')], prs: [p] }), cfg({ maxReviewers: 1 })) };
+    };
+    const young = at(5);
+    assert.deepEqual(young.planned.actions, []);
+    assert.equal(young.planned.running.reviewers, 1);
+    assert.deepEqual(young.planned.reviewReserved, [{ issue: 1, pr: 10, at: ago(5), lapsed: false }]);
+    assert.equal(mayReserve(holderOf(young.p), false), false);
+    // The turn that made it may still complete it.
+    assert.equal(mayReserve(holderOf(young.p), true), true);
+    for (const minutes of [10, 25]) {
+      const { p, planned } = at(minutes);
+      assert.deepEqual(kinds(planned), ['review:1'], `${minutes} minutes`);
+      assert.equal(planned.running.reviewers, 0);
+      assert.deepEqual(planned.reviewReserved, [{ issue: 1, pr: 10, at: ago(minutes), lapsed: true }]);
+      assert.match(planned.notes.join(' '), new RegExp(`The review of #10 was reserved ${minutes} minutes ago, but no reviewer was recorded, so it is planned again\\.`));
+      assert.equal(mayReserve(holderOf(p), false), true);
+      assert.equal(mayGetReview(p), true);
+      // `crew run` reserves it anew: no agent was started on such a reservation.
+      assert.equal(forProgram(planned.actions, snap({ prs: [p] }))[0].reserved, undefined);
+    }
+  });
+}
+
+test('a pending status alone whose time is not known is planned again', () => {
+  const p = pr(10, 1, { review: { state: 'PENDING', at: null } });
+  const planned = plan(snap({ issues: [task(1, 'in-review')], prs: [p] }), cfg());
+  assert.deepEqual(kinds(planned), ['review:1']);
+  assert.match(planned.notes.join(' '), /reserved at an unknown time/);
+  assert.equal(holderOf(p), null);
+});
+
+test('a pending status next to the marker it came with is no reservation of its own', () => {
+  const run = (minutes, ref = null) => ({ role: 'reviewer', ref, sha: 'sha10', at: ago(minutes) });
+  const of = (minutes, reviewRuns, verdicts = []) => currentReviewRun(pr(10, 1, { review: { state: 'PENDING', at: ago(minutes) }, reviewRuns, verdicts }));
+  // `review-start --ref` sets the status again before it records the reviewer, also long after the reservation.
+  assert.deepEqual(of(28, [run(30)]), run(30));
+  assert.deepEqual(of(5, [run(30)]), run(30));
+  // A recorded reviewer keeps its place, also when GitHub's clock is a little ahead of the machine's.
+  assert.deepEqual(of(31, [run(30, 'R1')]), run(30, 'R1'));
+  assert.deepEqual(of(27, [run(30, 'R1')]), run(30, 'R1'));
+  const recorded = pr(10, 1, { review: { state: 'PENDING', at: ago(57) }, reviewRuns: [run(60), run(59, 'R1')] });
+  const p = plan(snap({ issues: [task(1, 'in-review')], prs: [recorded] }), cfg({ maxReviewers: 1 }));
+  assert.deepEqual([p.actions, p.running.reviewers, p.reviewReserved], [[], 1, []]);
+  assert.equal(mayReserve(holderOf(recorded), false), false);
+  // A second review of the same commit that was recorded in full stands on its own marker.
+  assert.deepEqual(of(5, [run(50, 'R1'), run(5)], [{ result: 'reject', sha: 'sha10', at: ago(40) }]), run(5));
+  // A verdict given after the status was set does not make the status a new reservation: its own call failed.
+  assert.deepEqual(of(50, [run(50, 'R1')], [{ result: 'approve', sha: 'sha10', at: ago(20) }]), run(50, 'R1'));
 });
 
 test('after-merge steps reserved and never given an agent are free after the start time limit, and planned again', () => {

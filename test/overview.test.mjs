@@ -186,6 +186,10 @@ test('the board shows a review reserved with no reviewer apart from one being re
     ['reserved, no reviewer yet · freed if none starts', 'being reviewed', 'waiting for a reviewer (a reservation got none)', 'waiting for a reviewer'],
   );
   assert.equal(prReviewWord(pr(14, 5, { review: { state: 'SUCCESS', at: ago(1) } }), p), 'approved');
+  // Reserved only halfway: the status alone, without a run marker.
+  const alone = [pr(10, 1, { review: { state: 'PENDING', at: ago(3) } }), pr(11, 2, { review: { state: 'PENDING', at: ago(30) } })];
+  const half = boardPlan({ issues: [task(1, 'in-review'), task(2, 'in-review')], prs: alone });
+  assert.deepEqual(alone.map((x) => prReviewWord(x, half)), ['reserved, no reviewer yet · freed if none starts', 'waiting for a reviewer (a reservation got none)']);
 });
 
 test('the board shows a pull request handed in again on its rejected commit as waiting for a reviewer', () => {
