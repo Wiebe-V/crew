@@ -183,6 +183,17 @@ describe('a project with crew\'s own App, end to end', { concurrency: 3 }, () =>
     assert.deepEqual(m.signed(), []);
   });
 
+  test('a pending status the App did not set reserves no review: crew next plans it and crew review-start takes it', async () => {
+    const reserve = async (creator) => {
+      const b = board({}, []);
+      delete b.prs[0].statusCheckRollup;
+      const m = machine({ ...b, prStatuses: [{ context: 'crew/review', state: 'pending', description: 'x', created_at: ago(2), creator }] });
+      const planned = okay(await m.run('next')).actions.some((a) => a.do === 'review');
+      return [planned, (await m.run('review-start', '40')).code];
+    };
+    assert.deepEqual(await Promise.all([reserve(LOGIN), reserve(OWN)]), [[true, 0], [false, 1]]);
+  });
+
   test('a key that may not read checks still says who set the review status', async () => {
     const seen = async (creator, comments) => {
       const b = board({}, comments);

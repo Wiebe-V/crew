@@ -164,6 +164,40 @@ describe('the command, end to end', { concurrency: 3 }, () => {
     assert.match(p.notes.join(' '), /Nothing new starts on this machine for now: 2\.0 GB of memory is free, and 6\.0 GB is to stay free\. Held back: .*task #12/);
   });
 
+  // ---- a review reserved only halfway -------------------------------------------------------------------------------
+
+  // Per case, by how long ago the pending status was set: what `crew next` does with the pull request, and whether
+  // `crew review-start` takes the review. It must take whatever is planned.
+  const past = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const reviewed = (kind, minutes, data) => ({ ...said(`x ${marker(kind, { ...data, sha: HEAD, at: past(minutes) })}`), createdAt: past(minutes) });
+  const byReviewer = (minutes) => reviewed('run', minutes, { role: 'reviewer', ref: 'r1', thread: 't1' });
+  const cases = [
+    ['no run marker', 5, [], null, false],
+    ['no run marker', 11, [], 'review', true],
+    ['an earlier review that was rejected', 5, [byReviewer(50), reviewed('verdict', 40, { result: 'reject' }), reviewed('handed-in', 30, {})], null, false],
+    ['an earlier review that was rejected', 11, [byReviewer(50), reviewed('verdict', 40, { result: 'reject' }), reviewed('handed-in', 30, {})], 'review', true],
+    ['a recorded reviewer', 50, [byReviewer(50)], null, false],
+    ['a verdict whose status call failed', 50, [byReviewer(50), reviewed('verdict', 11, { result: 'approve' })], 'merge', null],
+  ];
+  for (const [name, minutes, prComments, does, takes] of cases) {
+    test(`crew next and crew review-start agree on a pending status of ${minutes} minutes with ${name}`, async () => {
+      const statuses = [{ context: 'crew/review', state: 'pending', description: 'x', created_at: past(minutes) }];
+      const m = machine({ ...board({ statuses, prComments }), config: { managerRounds: false } });
+      const p = JSON.parse(okay(await m.run('next')).out);
+      assert.equal(p.actions.find((a) => a.pr === 40)?.do ?? null, does);
+      assert.equal(/The review of #40 was reserved 11 minutes ago, but no reviewer was recorded/.test(p.notes.join(' ')), does === 'review');
+      if (takes == null) return;
+      const before = m.comments().length;
+      const r = await m.run('review-start', '40');
+      assert.equal(r.code, takes ? 0 : 1, r.err);
+      if (takes) assert.equal(readMarkers([said(m.comments().at(-1))], 'run')[0].sha, HEAD);
+      else {
+        assert.match(r.err, /Someone else has the review of #40/);
+        assert.equal(m.comments().length, before);
+      }
+    });
+  }
+
   // ---- a key that may not read checks -------------------------------------------------------------------------------
 
   const status = (context, state) => ({ context, state, description: 'x', created_at: AT });

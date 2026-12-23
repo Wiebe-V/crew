@@ -137,6 +137,16 @@ test('a marker for an older commit, older than the review\'s start, or by an aut
   assert.deepEqual(kinds(planFor(member)), ['merge']);
 });
 
+test('a verdict from before the pending status was set is not the verdict of the review that status began', () => {
+  const again = (at) => pr({ review: { state: 'PENDING', at }, verdicts: [{ result: 'reject', sha: SHA, at: ago(20) }], handIns: [{ sha: SHA, at: ago(15) }] });
+  assert.equal(verdictWithoutStatus(again(ago(5))), null);
+  assert.equal(verdictWithoutStatus(again(ago(30))).result, 'reject');
+  // So crew's own App sets no status from it again either.
+  const byApp = { byApp: true, reviewRuns: [{ role: 'reviewer', sha: SHA, at: ago(30), ref: 'r1', byApp: true }] };
+  assert.equal(verdictWithoutStatus({ ...again(ago(5)), ...byApp }), null);
+  assert.equal(verdictWithoutStatus({ ...again(ago(30)), ...byApp }).result, 'reject');
+});
+
 test('a marker counts only while the status is pending', () => {
   assert.equal(verdictWithoutStatus(pr({ review: { state: 'FAILURE', at: ago(5) }, verdicts: [{ result: 'approve', sha: SHA, at: ago(10) }] })), null);
   assert.equal(verdictWithoutStatus(pr({ review: null, verdicts: [{ result: 'approve', sha: SHA, at: ago(10) }] })), null);
