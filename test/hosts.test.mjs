@@ -12,7 +12,7 @@ const home = mkdtempSync(join(tmpdir(), 'crew-hosts-'));
 process.env.CREW_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
-const { DEFAULT_CONFIG, runsOnMain } = await import('../lib/model.mjs');
+const { DEFAULT_CONFIG, runsAnywhere, runsOnMain } = await import('../lib/model.mjs');
 const { HOST_DOWN_MINUTES, othersRunning, plan, requiredChecksState, roundState } = await import('../lib/plan.mjs');
 const { hostNamed, hostTag, inheritedTag, readHosts } = await import('../lib/hosts.mjs');
 const { KIT, reviewerBrief, roundBrief, withHostMessages, workerBrief } = await import('../lib/briefs.mjs');
@@ -90,6 +90,11 @@ test('`Runs on: main machine` is read from its own line', () => {
   for (const body of ['', undefined, 'It runs on: main machine', 'Runs on: any machine']) assert.equal(runsOnMain(body), false, String(body));
 });
 
+test('`Runs on: any machine` is read from its own line, and the main machine wins when a brief names both', () => {
+  for (const body of ['Runs on: any machine', '- **Runs on:** any machine\n', 'x\nruns on: `any machine`.']) assert.equal(runsAnywhere(body), true, body);
+  for (const body of ['', undefined, 'It runs on: any machine', 'Runs on: main machine', 'Runs on: any machine\nRuns on: main machine']) assert.equal(runsAnywhere(body), false, String(body));
+});
+
 // ---- where an agent goes ----------------------------------------------------------------------------------------------
 
 test('without hosts nothing about other machines shows in the plan', () => {
@@ -138,6 +143,88 @@ test('a job, its review, after-merge steps and a task marked for the main machin
   assert.deepEqual(where(p), ['review:2', 'review:40', 'after-merge:', 'start:1', 'start:3', 'start:5@box']);
   // One marked task keeps its whole group here.
   assert.deepEqual(started({ issues: [task(1, 'ready', { together: [2] }), task(2, 'ready', { mainMachine: true })] }), ['start:1']);
+});
+
+const REPORT = ago(30);
+const jobs = (over = {}) => ({ reports: [{ result: 'done', at: REPORT }], verdicts: [], reviewRuns: [], reviewCleared: [], ...over });
+const anyJob = (n, state) => task(n, state, { job: true, anyMachine: true });
+
+test('a job goes to a host only when its brief says it may run on any machine, and so does the review of its report', () => {
+  assert.deepEqual(started({ issues: [anyJob(1, 'ready'), task(2, 'ready', { job: true })] }), ['start:1@box', 'start:2']);
+  assert.deepEqual(started({ issues: [anyJob(1, 'in-review'), task(2, 'in-review', { job: true })], jobs: { 1: jobs(), 2: jobs() } }), ['review:1@box', 'review:2']);
+  // A review by reading changes nothing for a job: its report is checked against the world.
+  assert.deepEqual(started({ issues: [task(2, 'in-review', { job: true })], jobs: { 2: jobs() } }, { review: 'read' }), ['review:2']);
+  assert.deepEqual(started({ issues: [task(1, 'ready', { job: true, anyMachine: true, mainMachine: true })] }), ['start:1']);
+});
+
+test('a job on a host is followed up there: its worker, its reviewer, and its rework', () => {
+  const runs = { 1: [worker(1, TAG)] };
+  const reviewRun = (minutes) => ({ role: 'reviewer', ref: 'r', thread: 'tr', report: REPORT, at: ago(minutes), host: TAG });
+  const at = (record, state = 'in-review', more = {}) => plan(snap({ issues: [anyJob(1, state)], runs, jobs: { 1: jobs(record) }, ...more }), cfg());
+  const busy = at({ reviewRuns: [reviewRun(5)] });
+  assert.deepEqual([busy.actions, busy.running.reviewers, busy.running.hosts[0].reviewers], [[], 0, 1]);
+  const [check] = at({ reviewRuns: [reviewRun(500)] }).actions;
+  assert.deepEqual([check.do, check.role, check.host, check.environmentId], ['check', 'reviewer', 'box', 'env-box']);
+  const rejected = { verdicts: [{ result: 'reject', report: REPORT, at: ago(5) }] };
+  const [rework] = at(rejected).actions;
+  assert.deepEqual([rework.do, rework.job, rework.thread, rework.environmentId], ['rework', true, 'thread-1', 'env-box']);
+});
+
+test('a job on a host gets start messages of its own, that name crew there', () => {
+  const reworked = jobs({ verdicts: [{ result: 'reject', report: REPORT, at: ago(5) }] });
+  const s = snap({ issues: [anyJob(1, 'ready'), anyJob(2, 'in-review'), anyJob(3, 'in-review')], jobs: { 2: jobs(), 3: reworked } });
+  const messages = Object.fromEntries(withHostMessages(plan(s, cfg()).actions, ctx, s, s.machine.hosts).map((a) => [a.do, a.message]));
+  const crew = 'node "/opt/crew tools/bin/crew.mjs"';
+  assert.match(messages.start, /^You are a crew worker on acme\/tools, for job #1 [\s\S]*RESULT: report=done/);
+  assert.ok(messages.start.includes(`\n${crew} brief worker 1\n`), messages.start);
+  assert.match(messages.review, /^You are a crew reviewer on acme\/tools, for the report on job #2 /);
+  assert.ok(messages.review.includes(`\n${crew} brief reviewer --job 2\n`), messages.review);
+  assert.match(messages.rework, /^You are a crew worker on acme\/tools, for job #3 /);
+  assert.ok(messages.rework.includes(`\n${crew} brief rework --job 3\n`), messages.rework);
+});
+
+// ---- why a ready task is not offered to a host --------------------------------------------------------------------------
+
+/** The note on what a host with a free place is not offered, one per host, without its first words. */
+const notOffered = (over, config) => plan(snap(over), cfg(config)).notes.filter((n) => n.includes('is not offered these ready tasks')).map((n) => n.replace(' has a free place for a worker, but is not offered these ready tasks', ''));
+// Nothing starts here, so what must stay here is left over.
+const none = { maxWorkers: 0 };
+
+test('crew next says for each reason why a ready task is not offered to a host with a free place', () => {
+  const job = task(1, 'ready', { job: true });
+  assert.deepEqual(notOffered({ issues: [job] }, none), ['box: #1 (a job, whose brief does not say `Runs on: any machine`).']);
+  assert.deepEqual(notOffered({ issues: [task(1, 'ready', { mainMachine: true })] }, none), ['box: #1 (tied to the main machine by its brief (`Runs on: main machine`)).']);
+  const area = [task(9, 'in-progress', { area: ['billing'] }), task(1, 'ready', { area: ['billing'] })];
+  assert.deepEqual(notOffered({ issues: area, runs: { 9: [worker(9)] } }), ['box: #1 (its area is taken).']);
+  assert.deepEqual(notOffered({ issues: [task(9, 'draft'), task(1, 'ready', { deps: [9] })] }), ['box: #1 (waits for another task or an answer).']);
+  const noRole = 'box: #1 (this project has no `worker` role there).';
+  assert.deepEqual(notOffered({ issues: ready(1), hosts: [host({}, { roles: ['reviewer'] })] }, none), [noRole]);
+  assert.deepEqual(notOffered({ issues: ready(1), hosts: [host({ projects: { 'acme/else': { projectId: 'p', roles: ALL } } })] }, none), [noRole]);
+});
+
+test('the note groups tasks by reason, names each once, and has a line per host', () => {
+  const issues = [
+    task(9, 'in-progress', { area: ['billing'] }), task(1, 'ready', { job: true }), task(2, 'ready', { job: true, deps: [9] }), task(3, 'ready', { mainMachine: true }),
+    task(4, 'ready', { area: ['billing'] }), task(5, 'ready', { deps: [9] }), task(6, 'ready', { together: [7] }), task(7, 'ready', { mainMachine: true }), task(8, 'ready'),
+  ];
+  const other = host({ name: 'other', environmentId: 'env-other', tag: 'b'.repeat(12) }, { roles: ['reviewer'] });
+  assert.deepEqual(notOffered({ issues, runs: { 9: [worker(9)] }, hosts: [host(), other] }, none), [
+    'box: #1, #2 (a job, whose brief does not say `Runs on: any machine`); #3, #6, #7 (tied to the main machine by its brief (`Runs on: main machine`)); #4 (its area is taken); #5 (waits for another task or an answer).',
+    'other: #1, #2, #3, #4, #5, #6, #7 (this project has no `worker` role there).',
+  ]);
+});
+
+test('there is no such note when the host is full, down or past its date, when no place is left anywhere, or when all ready work starts', () => {
+  const issues = [task(1, 'ready', { job: true })];
+  const on = (h, more = {}) => notOffered({ issues, hosts: [h], ...more }, none);
+  assert.equal(on(host()).length, 1);
+  const fresh = (memoryAvailableGb) => ({ at: NOW, memoryAvailableGb, memoryTotalGb: 48, diskFreeGb: 100 });
+  for (const h of [host({ maxAgents: 0 }), host({}, { maxAgents: 0 }), host({}, { maxWorkers: 0 }), host({ load: fresh(1) }), host({ until: '2026-01-01' }), host({ down: ago(1) })]) assert.deepEqual(on(h), []);
+  // Filled by what starts there in this same tick.
+  assert.deepEqual(notOffered({ issues: [...issues, task(2, 'ready')], hosts: [host({ maxAgents: 1 })] }, none), []);
+  assert.deepEqual(on(host(), { machine: { limits: { workers: 0 } } }), []);
+  assert.deepEqual(on(host(), { machine: { paused: { at: ago(5) } } }), []);
+  assert.deepEqual(notOffered({ issues: [task(1, 'ready', { job: true }), task(2, 'ready')] }), []);
 });
 
 test('with every slot here taken, a host still takes work and a task that must stay here waits', () => {
@@ -383,4 +470,5 @@ test('the roles and the README describe it', () => {
   assert.match(read('roles/setup.md'), /## Add a second machine/);
   assert.match(read('README.md'), /### A second machine/);
   assert.match(read('roles/manager.md'), /`Runs on: main machine`/);
+  for (const f of ['README.md', 'roles/manager.md']) assert.match(read(f), /`Runs on: any machine`/, f);
 });

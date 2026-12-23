@@ -12,7 +12,7 @@ import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, stateOf, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
 import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, runnerOf, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram } from '../lib/plan.mjs';
@@ -483,6 +483,15 @@ function openJob(ctx, n) {
   const job = readJob(issue.comments);
   const report = job.reports[job.reports.length - 1] ?? null;
   return { issue, labels, job, report, verdicts: report ? job.verdicts.filter((v) => v.report === report.at) : [] };
+}
+
+/**
+ * Refuses to reserve work on a job for another machine (`--host`) unless its brief allows that. Only for a reservation:
+ * an agent that has started is recorded where it is, whatever the brief says by now, or nobody could find it again.
+ */
+function refuseJobAway(flags, issue) {
+  if (flags.host === undefined || typeof flags.ref === 'string' || runsAnywhere(issue.body)) return;
+  throw new CrewError(`#${issue.number} is a job, and its brief does not say \`Runs on: any machine\`, so it runs on this machine. Leave off --host.`);
 }
 
 /** The issue number given with `--job <issue>`, or null without the flag. */
@@ -1543,7 +1552,7 @@ const commands = {
     // A name that is no host's is refused before anything is written, the counters included.
     if (flags.host !== undefined) {
       hostNamed(machineHosts(), flags.host);
-      if (labels.includes('job')) throw new CrewError(`#${n} is a job, and a job always runs on this machine. Leave off --host.`);
+      if (labels.includes('job')) refuseJobAway(flags, issue);
     }
     let numbers = {};
     let took = {};
@@ -1561,7 +1570,8 @@ const commands = {
       }
     }
     const role = flags.rework ? 'rework' : 'worker';
-    const data = { role, at: now(), ...hostOnBoard(flags, readMarkers(issue.comments, 'run')) };
+    // A job's issue holds its reviewers' runs too, which say nothing about where its worker is.
+    const data = { role, at: now(), ...hostOnBoard(flags, readMarkers(issue.comments, 'run').filter((r) => r.role !== 'reviewer')) };
     if (fresh && numbersText(numbers)) data.numbers = numbers;
     if (attach) data.ref = flags.ref;
     if (typeof flags.thread === 'string') data.thread = flags.thread;
@@ -1804,14 +1814,16 @@ const commands = {
     if (jobN != null) {
       // A job has no commit to put a status on: the review is reserved and recorded on its issue, against the report it
       // verifies, and refused as a pull request's is while someone else holds it.
-      const { job, report } = openJob(ctx, jobN);
+      const { issue, job, report } = openJob(ctx, jobN);
       if (!report) throw new CrewError(`Job #${jobN} has no report to review yet.`);
+      const onHost = hostOnBoard(flags, job.reviewRuns.filter((r) => r.report === report.at));
+      refuseJobAway(flags, issue);
       const ref = typeof flags.ref === 'string' ? flags.ref : null;
       const holder = jobReviewHolder({ report: report.at, job }, Date.now(), cfg.reviewTimeoutMinutes, cfg.startTimeoutMinutes);
       if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the review of job #${jobN}'s report of ${report.at}`, holder);
       const words = ref ? 'Review started.' : 'Review reserved: a reviewer is being started.';
       const at = now();
-      comment(ctx, jobN, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, report: report.at, at })}`);
+      comment(ctx, jobN, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, report: report.at, at, ...onHost })}`);
       if (!ref) recordPlaced(ctx.slug, `reviewer:job-${jobN}`);
       return print({ reviewing: jobN, job: true, report: report.at, reserved: !ref, at });
     }
