@@ -17,9 +17,9 @@ Object.assign(process.env, { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'outer', C
 mkdirSync(process.env.FAKE_CLAUDE_SESSIONS);
 
 const { claudeAgents, envFor, findClaude } = await import('../lib/claude.mjs');
-const { AGENTS, isAgentId, readAgent, writeAgent } = await import('../lib/claude-keeper.mjs');
+const { AGENTS, isAgentId, readAgent, saidFile, writeAgent } = await import('../lib/claude-keeper.mjs');
 const { t3Agents } = await import('../lib/agents.mjs');
-const { identityOf, isRunning } = await import('../lib/processes.mjs');
+const { identityOf, isRunning, processTime } = await import('../lib/processes.mjs');
 const { lockAddress, tryLock } = await import('../lib/run-lock.mjs');
 const { CrewError } = await import('../lib/sh.mjs');
 
@@ -299,6 +299,36 @@ describe('agents', { concurrency: 6 }, () => {
       assert.equal(await isRunning(it), true);
     } finally {
       child.kill('SIGKILL');
+    }
+  });
+
+  test('neither a stop nor a message ends what another process left behind that had the number of the agent and ended too', async () => {
+    // A launcher that starts a program and ends once it is told to.
+    const code = `const c = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, detached: true }); console.log(c.pid); process.stdin.once('data', () => process.exit(0));`;
+    const launcher = spawn(process.execPath, ['-e', code], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const program = Number(await new Promise((resolve) => launcher.stdout.setEncoding('utf8').once('data', resolve)));
+    try {
+      const [it, theProgram] = [await identityOf(launcher.pid), await identityOf(program)];
+      launcher.stdin.write('end\n');
+      await until(() => !runs(launcher.pid), 'the launcher to end');
+      const HOUR = 3600_000;
+      const hour = processTime() - processTime(Date.now() - HOUR);
+      for (const [id, act] of [['b', (thread) => agents.stop({ ref: thread, thread })], ['c', (thread) => agents.message({ threadId: thread, message: 'say two' })]]) {
+        const thread = id.repeat(32);
+        // As when the machine went down with the agent at work, and `claude` had the launcher's number an hour before it.
+        writeAgent({ id: thread, repo: 'acme/other', title: 'x', project, folder: project, worktree: false, session: `s-${id}`, state: 'going', claude: { ...it, at: it.at - hour }, attempts: [] });
+        writeFileSync(saidFile(thread), '');
+        utimesSync(saidFile(thread), new Date(Date.now() - HOUR), new Date(Date.now() - HOUR));
+        writeFileSync(join(process.env.FAKE_CLAUDE_SESSIONS, `s-${id}.json`), '["say one"]');
+        assert.deepEqual(await agents.look({ thread }), { state: 'ended' });
+        await act(thread);
+        assert.equal(await isRunning(theProgram), true);
+      }
+      const resumed = { ref: 'c'.repeat(32), thread: 'c'.repeat(32) };
+      started.push(resumed);
+      assert.deepEqual(await agents.said(resumed), ['two']);
+    } finally {
+      process.kill(program, 'SIGKILL');
     }
   });
 

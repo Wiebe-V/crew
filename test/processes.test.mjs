@@ -4,7 +4,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { MARK, bashParents, endTree, identityOf, isRunning, processes, treeOf } from '../lib/processes.mjs';
+import { MARK, bashParents, endTree, identityOf, isRunning, processTime, processes, treeOf, windowsProcesses } from '../lib/processes.mjs';
 
 const IDLE = 'setInterval(() => {}, 1000);';
 const p = (pid, parent, at, more = {}) => ({ pid, parents: [].concat(parent), at, boot: 'b', ...more });
@@ -41,7 +41,8 @@ test('a process has all it started, down to the last, and nothing else', () => {
 });
 
 test('a number that was given to another process is not the agent any more, but what the agent left behind still is its own', () => {
-  const agent = p(10, 1, 5);
+  // It is known to have lived until 20.
+  const agent = p(10, 1, 5, { until: 20 });
   // 30 was started by the agent, 40 by the one that has its number now.
   const list = [p(10, 1, 50), p(30, 10, 6), p(40, 10, 60)];
   assert.deepEqual(pids(treeOf(list, [agent])), [30]);
@@ -51,6 +52,31 @@ test('a number that was given to another process is not the agent any more, but 
   assert.deepEqual(treeOf([p(30, 10, 4)], [agent]), []);
   // After a restart of the machine the counting began anew.
   assert.deepEqual(treeOf([p(10, 1, 5, { boot: 'c' }), p(30, 10, 6, { boot: 'c' })], [agent]), []);
+});
+
+test('a number that another process had for a while makes nothing of that one the agent\'s', () => {
+  const agent = p(10, 1, 5, { until: 20 });
+  // Whoever started 40 had the number after the agent, and has ended too: nobody holds it now, or somebody else again.
+  assert.deepEqual(treeOf([p(40, 10, 60)], [agent]), []);
+  assert.deepEqual(pids(treeOf([p(30, 10, 6), p(40, 10, 60)], [agent])), [30]);
+  assert.deepEqual(pids(treeOf([p(10, 1, 80), p(30, 10, 6), p(40, 10, 60)], [agent])), [30]);
+  // Without knowing how long the agent lived, nothing is taken for its own.
+  assert.deepEqual(treeOf([p(30, 10, 6), p(40, 10, 60)], [p(10, 1, 5)]), []);
+  // While it is there itself, everything under its number is.
+  assert.deepEqual(pids(treeOf([p(10, 1, 5), p(40, 10, 60)], [p(10, 1, 5)])), [10, 40]);
+});
+
+test('what Windows says of its processes is told apart from what it said before a restart', () => {
+  const second = 10_000_000n;
+  const began = 639_000_000_000_000_000n;
+  const said = (boot, rows) => windowsProcesses([`4 0 ${boot}`, ...rows.map(([pid, parent, at]) => `${pid} ${parent} ${began + at * second}`), 'something else'].join('\r\n'));
+  const [, agent, child] = said(began, [[10, 1, 5n], [30, 10, 6n]]);
+  assert.equal(child.at - agent.at, 1000);
+  assert.equal(new Date(agent.at).toISOString(), '2025-11-29T08:00:05.000Z');
+  const known = { ...agent, until: agent.at + 3600_000 };
+  assert.deepEqual(pids(treeOf(said(began, [[30, 10, 6n]]), [known])), [30]);
+  assert.deepEqual(treeOf(said(began + second, [[30, 10, 6n]]), [known]), []);
+  assert.deepEqual(treeOf(said(began + second, [[10, 1, 5n], [30, 10, 6n]]), [known]), []);
 });
 
 test('the process that asks is never among them', () => {
@@ -69,6 +95,7 @@ describe('real processes', { concurrency: true }, () => {
     assert.equal(await isRunning(me), true);
     assert.equal(await isRunning({ ...me, at: me.at - 1000 }), false);
     assert.equal(await identityOf(2 ** 30), null);
+    assert.ok(me.at < processTime() && me.at > processTime(Date.now() - 3600_000), 'the time is counted as the start of a process is');
   });
 
   test('it is ended with what it started, and also what it left behind when it had ended itself', async () => {
@@ -81,7 +108,11 @@ describe('real processes', { concurrency: true }, () => {
     two.parent.kill('SIGKILL');
     await until(() => !runs(two.parent.pid), 'the first to end');
     assert.equal(runs(two.child), true);
+    // Not known to have lived when it started the second: that one is left alone.
     await endTree(root);
+    await endTree({ ...root, until: root.at });
+    assert.equal(runs(two.child), true);
+    await endTree({ ...root, until: processTime() });
     await until(() => !runs(two.child), 'the second to end');
   });
 
