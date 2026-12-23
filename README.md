@@ -272,7 +272,7 @@ Both stay up in the same way:
 
 A project that fails is logged and passed over, and tried again in the next round; when it is T3 Code that does not answer, as just after you signed in, in five minutes. A dry look is stopped after ten minutes. A tick with real agents begins no new action after ten minutes and leaves the rest to the next, which follows at once; only one that hangs is stopped, after forty. When the machine moves to another version of crew, the round under way ends with the version it began with and the next one runs the other. Only the small part that waits between rounds stays as it was until you start it again.
 
-With real agents it reserves, starts, follows, messages and stops them through T3 Code's own command, `t3`. It handles agents on this machine only.
+With real agents it reserves, starts, follows, messages and stops them through T3 Code's own command, `t3`: on this machine, and workers and reviewers also on the others you listed (see [A second machine](#a-second-machine)).
 
 - **It holds no key to T3 Code**, and asks for none. Agents are started with a T3 Code workflow. Turn those on once, under Settings, Labs; crew does not do that for you. It puts one file of its own, `crew-agent.ts`, in the `workflows` folder of T3 Code's data folder, and replaces it when crew has a newer one. If workflows are off, or T3 Code is not running, it says so before it reserves anything.
 - **An agent counts as stopped only when its thread says so**, twice in a row. Where `t3` cannot stop an agent (it waits for a command in the background), or has to speak to one at work, crew starts a **helper**: an agent that makes that one call and ends. A small model will do. Name it in `defaults.json`; without it, helpers use the project's reviewer model:
@@ -281,6 +281,10 @@ With real agents it reserves, starts, follows, messages and stops them through T
 { "machine": { "helperModel": { "provider": "<provider instance>", "model": "<model>", "effort": "low" } } }
 ```
 
+- **On another machine** it does the same as an engine thread: work goes where there is most room, and a machine that does not answer is left out for a while. It needs nothing there but the link between the two T3 Codes. `t3` cannot read a thread or the load of another machine, so helpers do; each is started here, costs a short run of the small model, and takes 10 to 30 seconds. An agent there is always stopped by a helper, and counts as stopped once its thread was read as such. Two things differ:
+  - **Manager rounds start on this machine only**, also when `roles` of the other one names `round`. The program could start one there only out of your sight, or risk starting two.
+  - **New directions for a worker there must be short**, about 4,000 characters on Windows, since they go through a command line. Longer ones are refused, never cut off, and the log says so; cancel the task or put them in its brief instead.
+- **An agent on a machine that is not in `machine.hosts`** (any more) is left alone, and the log says so.
 - **Its agents have full access**, since nobody is there to approve anything. T3 Code leaves their threads out of the sidebar; you find them on its Workflows page. The threads meant for you, with questions or a manager round, do stand in the sidebar.
 
 `crew help` lists every command. Agents use them; you rarely will.
@@ -314,10 +318,10 @@ It needs no administrator rights and opens no window. On Windows it starts half 
 
 ### A second machine
 
-One desk machine runs out of memory long before it runs out of work. Workers, reviewers and manager rounds can also run on another machine of yours that T3 Code is linked to, while the engine, the board, merges, jobs and after-merge steps stay where they are. You list such machines under `machine.hosts` in `defaults.json`; [`roles/setup.md`](roles/setup.md), "Add a second machine", has every setting and the steps.
+One desk machine runs out of memory long before it runs out of work. Workers, reviewers and manager rounds (those only with an engine thread) can also run on another machine of yours that T3 Code is linked to, while the engine, the board, merges, jobs and after-merge steps stay where they are. You list such machines under `machine.hosts` in `defaults.json`; [`roles/setup.md`](roles/setup.md), "Add a second machine", has every setting and the steps.
 
 - **Where an agent goes is a rule**, like everything `crew next` plans: of the machines that are in date, answer, serve this project and role and are within their limits, the one with the most memory to spare at that moment. What this tick and the last minutes already sent there is taken off, so a burst of starts is spread. A machine under its reserve gets nothing. Among equals this machine comes last (`machine.mainFirst` turns that round).
-- **Reading the load costs one call per machine**, made by the engine when there is something to start and no project here read it in the last five minutes. Without a reading, or when none came, the fixed numbers decide: the hosts in their order, then this machine.
+- **Reading the load costs one call per machine**, made by the engine (a helper's, where the program runs the project) when there is something to start and no project here read it in the last five minutes. Without a reading, or when none came, the fixed numbers decide: the hosts in their order, then this machine.
 - **A task with the line `Runs on: main machine` stays here**, and so does its review, unless that is by reading.
 - **It comes on top.** The limits above and `machine.maxAgents` count only the agents here; a host has a `maxAgents` of its own over all projects, and each project may have limits there. `maxStartsPerDay`, `crew pause` and `crew limit` are about what the project spends, so they hold for all machines together. `crew board` and `crew overview` show them apart: `Working 4/4 here, 5 on <host>`.
 - **When it does not answer**, the engine marks it down (`crew host down <name>`) and the work goes to another machine with room. A later tick asks for its load again, and once that comes it is in use again; when nothing is heard, it is tried again after 30 minutes. `crew board` says that it is left out and why. `crew host` shows for each machine its load, what runs there and why the last agents went there; `crew host up <name>` clears the mark.

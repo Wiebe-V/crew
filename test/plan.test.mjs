@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG, attemptsOf, fixMainKey } from '../lib/model.mjs';
 import { withKey } from '../lib/import.mjs';
-import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, limitsInForce, mayGetReview, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes, forProgram } from '../lib/plan.mjs';
+import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, limitsInForce, mayGetReview, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes, forProgram, hostsForProgram } from '../lib/plan.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
@@ -396,7 +396,7 @@ test('for the program a lapsed reservation of a task is gone on with, not releas
   assert.deepEqual(planned(reservedAt(9)), []);
   assert.deepEqual(planned(reservedAt(11)), [{ do: 'start', issue: 1, title: 'task 1', reserved: ago(11) }]);
   assert.deepEqual(planned(reservedAt(11), { paused: { at: ago(1), reason: null } }), []);
-  // On another machine, or labelled without any reservation: no agent of this program's.
+  // On a machine the settings do not name, or labelled without any reservation: no agent of this program's.
   assert.deepEqual(forProgram([releaseOf(11)], snap({ runs: { 1: [{ ...reservedAt(11), host: 'h' }] } })), [releaseOf(11)]);
   assert.deepEqual(forProgram([releaseOf(11)], snap({})), [releaseOf(11)]);
   // Any other release stays one.
@@ -417,6 +417,32 @@ test('for the program a review goes on with a reservation nobody completed or ga
   assert.equal(reserved([run], { verdicts: [{ sha: 'sha10', result: 'reject', at: ago(5) }] }), undefined);
   const job = (more) => forProgram([{ do: 'review', issue: 1, job: true, report: ago(20) }], { ...snap({}), jobs: { 1: { reviewRuns: [{ role: 'reviewer', ref: null, report: ago(20), at: ago(11) }], ...more } } })[0].reserved;
   assert.deepEqual([job({}), job({ reviewCleared: [{ at: ago(5) }] })], [ago(11), undefined]);
+});
+
+test('for the program work goes on where it was reserved, whatever machine the plan has for it now', () => {
+  const box = { name: 'box', environmentId: 'env-box', tag: 'aaaa', models: { worker: { provider: 'q', model: 'big' } }, projects: { 'Acme/Tools': { projectId: 'proj-9', roles: ['worker'] } } };
+  const of = (action, over, machine = { hosts: [box] }) => forProgram([action], { ...snap({ ...over, machine }), repo: 'acme/tools' }, { reviewer: { provider: 'p', model: 'r', effort: 'low' } })[0];
+  const at = { environmentId: 'env-box', projectId: 'proj-9' };
+  const there = { ...reservedAt(11), host: 'aaaa' };
+  assert.deepEqual(of(releaseOf(11), { runs: { 1: [there] } }), { do: 'start', issue: 1, title: 'task 1', host: 'box', target: { ...at, providerInstanceId: 'q', model: 'big' }, reserved: ago(11) });
+  assert.equal(forProgram([releaseOf(11)], { ...snap({ runs: { 1: [there] }, machine: { hosts: [box], paused: { at: ago(1) } } }), repo: 'acme/tools' }).length, 0);
+  // The settings name that machine for other projects only: nothing can be started there.
+  assert.deepEqual(of(releaseOf(11), { runs: { 1: [there] } }, { hosts: [{ ...box, projects: {} }] }), releaseOf(11));
+
+  const review = { do: 'review', issue: 1, pr: 10, sha: 'sha10' };
+  const placed = { ...review, host: 'other', target: { environmentId: 'env-other', projectId: 'x' } };
+  const reserved = (host) => ({ prs: [pr(10, 1, { review: { state: 'PENDING', at: ago(11) }, reviewRuns: [{ role: 'reviewer', ref: null, sha: 'sha10', at: ago(11), ...(host ? { host } : {}) }] })] });
+  const its = { ...review, host: 'box', target: { ...at, providerInstanceId: 'p', model: 'r', options: { effort: 'low' } }, reserved: ago(11) };
+  assert.deepEqual([of(review, reserved('aaaa')), of(placed, reserved('aaaa'))], [its, its]);
+  assert.deepEqual(of(placed, reserved(null)), { ...review, reserved: ago(11) });
+  // Reserved on a machine nobody knows here: it is reserved anew, where the plan has it.
+  assert.deepEqual(of(placed, reserved('bbbb')), placed);
+});
+
+test('the program is offered every machine for all it serves but manager rounds', () => {
+  const box = { name: 'box', projects: { 'a/b': { projectId: 'p', roles: ['worker', 'round', 'reviewer'], maxWorkers: 2 }, 'a/c': { projectId: 'q', roles: ['round'] } } };
+  assert.deepEqual(hostsForProgram([box])[0].projects, { 'a/b': { projectId: 'p', roles: ['worker', 'reviewer'], maxWorkers: 2 }, 'a/c': { projectId: 'q', roles: [] } });
+  assert.deepEqual(hostsForProgram(), []);
 });
 
 test('for the program after-merge steps go on with their reservation, those of an earlier commit first', () => {

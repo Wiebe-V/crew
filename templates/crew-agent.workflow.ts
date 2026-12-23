@@ -50,3 +50,48 @@ workflow(
     return yield* agent.try('agent', { ...where, brief: p.brief, timeout: p.timeout });
   }),
 );
+
+workflow(
+  'crew-agent',
+  {
+    version: 3,
+    payload: Schema.Struct({
+      // This version also reaches agents on a linked machine. It takes 2 as well, for one that went back to an older crew.
+      made: Schema.Literals([2, 3]),
+      title: Schema.String,
+      brief: Schema.String,
+      timeout: Schema.String,
+      // A new thread: the project's folder, what its worktree starts from (none: it works in the folder itself), and how.
+      // `environment` is the id of the linked machine it is on (none: this one), and `project` is then the one there.
+      environment: Schema.optional(Schema.String),
+      project: Schema.optional(Schema.String),
+      base: Schema.optional(Schema.String),
+      permissions: Schema.optional(Schema.String),
+      model: Schema.optional(
+        Schema.Struct({
+          instanceId: Schema.String,
+          model: Schema.String,
+          options: Schema.Array(Schema.Struct({ id: Schema.String, value: Schema.String })),
+        }),
+      ),
+      // Or a thread that is there already.
+      thread: Schema.optional(Schema.Struct({ threadId: Schema.String, environment: Schema.optional(Schema.String) })),
+    }),
+  },
+  Effect.fn(function* (p) {
+    yield* title(p.title);
+    const where = p.thread
+      ? { thread: p.thread }
+      : {
+          environment: p.environment,
+          project: p.project,
+          title: p.title,
+          model: p.model,
+          runtimeMode: p.permissions,
+          ...(p.base ? { workspace: { type: 'worktree', baseRef: p.base, startFromOrigin: true } } : {}),
+        };
+    // `agent.try` and not `agent`: a failure ends the run and is its result, where `agent` would leave the run paused
+    // until a person resumes it.
+    return yield* agent.try('agent', { ...where, brief: p.brief, timeout: p.timeout });
+  }),
+);

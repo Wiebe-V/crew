@@ -358,7 +358,35 @@ test('a tick does every action past one that fails, plans again after a merge, a
   const r = await ticking([{ actions: [chore('a'), merging, chore('b')], notes: ['n'] }, { actions: [{ do: 'check', issue: 9, title: 'far', host: null }] }], { fails: (c) => (c === 'chore a' ? 'no such chore' : null) });
   assert.deepEqual(r.commands, ['chore a', 'merge 40', 'chore b', 'cleanup']);
   assert.deepEqual([r.until, r.stopped, r.notes], [null, null, ['n']]);
-  assert.deepEqual(actionLines(r.done), ['FAILED: chore a: crew chore a: no such chore', 'done: merge #40 x', 'done: chore b', 'left alone: check #9 far: its agent is on another machine, which crew run cannot reach yet']);
+  assert.deepEqual(actionLines(r.done), ['FAILED: chore a: crew chore a: no such chore', 'done: merge #40 x', 'done: chore b', "left alone: check #9 far: its agent is on a machine that this one's settings (machine.hosts) do not name"]);
+});
+
+test('a tick reads how busy the machines are that a plan asks for, each once however often it plans, and goes by the plan after that', async () => {
+  const [box, main, other] = [{ host: 'attic-box', environmentId: 'env-1' }, { host: 'main machine' }, { host: 'other', environmentId: 'env-2' }];
+  const plans = [{ loadWanted: [box, main], actions: [chore('never')] }, { loadWanted: [box, other], actions: [chore('nor this')] }, { loadWanted: [other], actions: [merging] }, { loadWanted: [box], actions: [chore('b')] }];
+  const [read, planned, commands] = [[], [], []];
+  const doing = { crew: async (args) => (commands.push(args.join(' ')), '{"merged":true}'), agents: { load: async ({ machines }) => (read.push(machines.map((m) => m.host)), `load ${read.length}`) } };
+  await carryOutTick({ plan: async (loads) => (planned.push(loads), { models, notes: [], ...plans.shift() }), repo: 'acme/tools', doing });
+  assert.deepEqual(read, [['attic-box', 'main machine'], ['other']]);
+  assert.deepEqual(planned, [undefined, 'load 1', 'load 2', undefined]);
+  assert.deepEqual(commands, ['merge 40', 'chore b', 'cleanup']);
+});
+
+test('an agent on another machine is looked at and stopped there, each of a stop on its own machine', async () => {
+  const there = { ref: 'agent-9', thread: 't9', environmentId: 'env-1' };
+  const { calls } = await carry({ do: 'check', role: 'worker', issue: 12, title: 'x', host: 'attic-box', ...there }, { says: { look: { state: 'waiting' } } });
+  assert.deepEqual(calls.slice(0, 2), [['look', there], ['stop', there]]);
+  const stop = await carry({ do: 'stop', issue: 12, title: 'x', refs: ['a', 'b'], threads: ['ta', 'tb'], environmentIds: [null, 'env-1'], host: 'attic-box', environmentId: 'env-1' });
+  assert.deepEqual(stop.calls, [['stop', { ref: 'a', thread: 'ta' }], ['stop', { ref: 'b', thread: 'tb', environmentId: 'env-1' }], 'stopped 12']);
+});
+
+test('a rework whose agent an earlier tick started on another machine than the plan has now is recorded where it is', async () => {
+  const record = async (action, elsewhere) => names((await carry({ do: 'rework', pr: 40, issue: 12, title: 'x', reason: 'checks', ...action }, { says: { start: { ref: 'r', thread: 't', ...elsewhere } } })).calls).at(-1);
+  const line = (host) => `claim 12 --rework --reason checks${host} --ref r --thread t`;
+  assert.equal(await record({}, { elsewhere: 'attic-box' }), line(' --host attic-box'));
+  assert.equal(await record(away, { elsewhere: null }), line(''));
+  assert.equal(await record(away, { elsewhere: 'other' }), line(' --host other'));
+  assert.equal(await record(away, {}), line(' --host attic-box'));
 });
 
 test('whoever listens knows after each action what was done, and which one a tick was cut off in', async () => {
@@ -472,7 +500,7 @@ test('steps in words name each command, and what follows a failure', () => {
   ]);
   assert.ok(stepLines(steps(reviewer)).includes('  if it is working: leave this action'));
   // That a failed step ends its action is said once, at the top.
-  assert.equal(stepLines(steps({ ...rework, thread: null })).filter((l) => l.includes('if it fails')).length, 1);
+  assert.equal(stepLines(steps({ ...rework, thread: null })).filter((l) => /^ {2}if it fails/.test(l)).length, 1);
 });
 
 test('a tick in words: the plan, each action, the statuses it would set, and the end', () => {
