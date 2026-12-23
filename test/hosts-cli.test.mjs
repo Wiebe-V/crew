@@ -174,7 +174,7 @@ describe('the command, end to end', { concurrency: 3 }, () => {
 
   // Per case, by how long ago the pending status was set: what `crew next` does with the pull request, and whether
   // `crew review-start` takes the review. It must take whatever is planned.
-  const past = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const past = (minutes) => new Date(START - minutes * 60_000).toISOString();
   const reviewed = (kind, minutes, data) => ({ ...said(`x ${marker(kind, { ...data, sha: HEAD, at: past(minutes) })}`), createdAt: past(minutes) });
   const byReviewer = (minutes) => reviewed('run', minutes, { role: 'reviewer', ref: 'r1', thread: 't1' });
   const cases = [
