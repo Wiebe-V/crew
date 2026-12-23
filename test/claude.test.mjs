@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -55,8 +55,8 @@ const start = async (given) => {
   return agent;
 };
 /** The same call in a process of its own, which ends right after. */
-const elsewhere = (call, given) =>
-  new Promise((resolve, reject) => execFile(process.execPath, [CALL, JSON.stringify({ options, call, given })], { encoding: 'utf8', windowsHide: true }, (e, out, err) => (e ? reject(new Error(err)) : resolve(JSON.parse(out)))));
+const elsewhere = (call, given, { env = {}, ...more } = {}) =>
+  new Promise((resolve, reject) => execFile(process.execPath, [CALL, JSON.stringify({ options: { ...options, ...more }, call, given })], { encoding: 'utf8', windowsHide: true, env: { ...process.env, ...env } }, (e, out, err) => (e ? reject(new Error(err)) : resolve(JSON.parse(out)))));
 
 const launches = () => (existsSync(LOG) ? readFileSync(LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
 const flag = (l, name) => l.args[l.args.indexOf(name) + 1];
@@ -265,6 +265,28 @@ describe('agents', { concurrency: 6 }, () => {
     await assert.rejects(nowhere.start(work('say hello')), isCrewError(/no-such-branch/));
     const missing = claudeAgents({ ...options, command: [join(dir, 'no such program')] });
     await assert.rejects(missing.start(work('say hello')), isCrewError(/started no agent/));
+  });
+
+  test('an agent begins also when git gives up on the worktree another one is just getting', async () => {
+    const busy = join(dir, 'busy');
+    git(dir, 'clone', '-q', origin, busy);
+    // Behind, so that the fetch has something to write.
+    git(busy, 'update-ref', 'refs/remotes/origin/main', 'HEAD~1');
+    // What git has written of a worktree at one moment while it makes it: `commondir` is there, and still empty. It is put
+    // there as the fetch ends, so that making the worktree is what meets it.
+    const half = join(busy, '.git', 'worktrees', 'half');
+    const hook = join(busy, '.git', 'hooks', 'reference-transaction');
+    mkdirSync(join(busy, '.git', 'hooks'), { recursive: true });
+    writeFileSync(hook, '#!/bin/sh\n[ "$1" = committed ] || exit 0\nd="$(git rev-parse --git-common-dir)/worktrees/half"\n[ -e "$d" ] && exit 0\nmkdir -p "$d" && echo making > "$d/locked" && echo nowhere/.git > "$d/gitdir" && : > "$d/commondir"\n');
+    chmodSync(hook, 0o755);
+    const trace = join(dir, 'busy.log');
+    const starting = elsewhere('start', work('work'), { project: busy, env: { GIT_TRACE2: trace } });
+    starting.catch(() => {});
+    await until(() => existsSync(trace) && /failed to read .*commondir/.test(readFileSync(trace, 'utf8')), 'git to give up');
+    writeFileSync(join(half, 'commondir'), '../..\n');
+    const agent = await starting;
+    started.push(agent);
+    assert.equal(git(readAgent(agent.thread).folder, 'rev-parse', 'HEAD'), NEWEST);
   });
 
   test('an agent that has not begun in time is a CrewError, and does not begin later', async () => {
