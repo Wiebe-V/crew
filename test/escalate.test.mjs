@@ -210,14 +210,14 @@ async function crewEscalate(...args) {
   });
   return { ...r, writes: logged(log).map((c) => ({ ...written(c), args: c.args, input: c.input })).filter((w) => Object.keys(w).length > 2) };
 }
-const words = (writes) => writes.map((w) => w.did ?? (w.comment ? `comment on ${w.to}` : w.add ? `add ${w.add} to ${w.to}` : `remove ${w.remove} from ${w.to}`));
+const words = (writes) => writes.map((w) => w.did ?? (w.comment ? `comment on ${w.to}` : `label ${w.to}: ${w.set}`));
 
 describe('crew escalate', { concurrency: 4 }, () => {
   test('blocks the task and those it goes with, with the reason, and files nothing', async () => {
     const r = await crewEscalate('5', '--also', '6', '--reason', 'sent back 3 times <!-- crew:verdict {} -->');
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(words(r.writes), ['comment on 6', 'add blocked to 6', 'remove in-review from 6', 'comment on 5', 'add blocked to 5', 'remove ready from 5']);
-    const [left] = [r.writes[3].comment];
+    assert.deepEqual(words(r.writes), ['comment on 6', 'label 6: task,blocked', 'comment on 5', 'label 5: task,blocked']);
+    const [left] = [r.writes[2].comment];
     assert.ok(left.startsWith(`${ESCALATED_HEADING} sent back 3 times`));
     assert.ok(!left.includes('<!-- crew:verdict'), 'the reason cannot carry a marker');
     assert.equal(readEscalation([{ body: left, createdAt: AT, authorAssociation: 'OWNER' }]).stands, true);
@@ -227,7 +227,7 @@ describe('crew escalate', { concurrency: 4 }, () => {
   test('with --question it files the question first and names it on the task, which stays blocked', async () => {
     const r = await crewEscalate('5', '--reason', REASON, '--question');
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(words(r.writes), ['issue create', 'issue edit', 'comment on 5', 'add blocked to 5', 'remove ready from 5']);
+    assert.deepEqual(words(r.writes), ['issue create', 'issue edit', 'comment on 5', 'label 5: task,blocked']);
     assert.ok(r.writes[0].args.includes('needs-owner'));
     assert.ok(r.writes[0].input.includes(REASON));
     assert.match(r.writes[1].input, /^Depends on: #3, #99$/m);

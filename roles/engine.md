@@ -20,7 +20,7 @@ Each of your turns is one **tick**. You remember nothing between ticks, and that
 2. Do every action as described under "Actions". If one fails, note it in a word and go on to the next; the board will show the leftover and the next tick will pick it up.
    One failure is different: a `crew` command that says a limit of GitHub's is used up. Nothing else will work before it resets, so leave the other actions, run `crew next` once more (it asks GitHub nothing then) and do the `come-back` it gives.
    Wait for every `crew` command in the foreground, however slow, and act only on the `crew next` this turn ran itself: another turn may be acting on the same board meanwhile.
-3. If you merged or escalated anything, run `crew next` again and do the new actions: a merge unblocks tasks, and a task that was given up needs a manager round. Stop after three times.
+3. If you merged or escalated anything, or opened a stopped line, run `crew next` again and do the new actions: a merge unblocks tasks, an open line lets the held ones start, and a task that was given up needs a manager round. Stop after three times.
 4. Run `crew cleanup`, at the end of every tick. Every worker and reviewer gets a worktree, often hundreds of megabytes, and it can go ten minutes after its agent's run ended: a reviewer's after its verdict, a worker's once its pull request is merged or closed. Agents end all the time, also while nothing merges. It is quick, asks GitHub one or two things however many worktrees there are, and leaves the folder of an agent that is still at work. It prints `removed` and `kept`. A worktree under `kept` needs nothing from you. If `removed` is not empty, say so in your closing line (`cleaned 2 worktrees`). If the command fails, note it in a word and go on.
 5. Set the heartbeat as `heartbeat` says: `"pause"` → `schedule_task({ scheduledTaskId: engine.schedule, enabled: false })`, `"run"` → `enabled: true`. Skip the call when you already know it is in that state from this turn.
 6. End with one line and nothing else, for example: `tick: merged #41 · reviewing #44 · started #45, #46 · 2 questions with the owner`. When there was nothing to do: `tick: idle`.
@@ -148,11 +148,15 @@ If step 3 fails, run `crew after-merge done --sha <sha> --result blocked --note 
 
 An action with `retry` runs steps again that could not run last time (they ended `blocked`). Do it exactly the same way.
 
+### `open-line` (the line is stopped, and the checks the playbook names for it are green on the newest commit, `sha`)
+
+`crew after-merge open --sha <sha>`. It looks at the checks again itself and records the after-merge steps as passed, with those the checks do not cover noted as owed, so the line opens without an agent. If it answers `opened: false`, leave it; the next tick decides.
+
 ### `fix-main` (the after-merge steps found the base branch broken at commit `sha`)
 
 `crew fix-main --sha <sha>`. It files a ready, priority task to fix the branch, from the after-merge agent's note, and returns once the board shows it. A later tick starts it like any other task. If it answers `filed: false`, a task for that commit is open already; leave it.
 
-While the branch is broken, `crew next` plans no start for a task that is not marked priority: every worker would build on a base that does not build. Reviews, reworks and merges go on, since the fix has to get through them. The line starts again by itself once a later commit passes its after-merge steps. Do not start held tasks by hand.
+While the branch is broken, `crew next` plans no start for a task that is not marked priority: every worker would build on a base that does not build. Reviews, reworks and merges go on, since the fix has to get through them. The line starts again by itself once a later commit passes its after-merge steps, or the checks the playbook names for it (`open-line`). `lineWaitsFor` says what it waits for: a `place` for an agent, `checks`, or both. Do not start held tasks by hand.
 
 ### `release` (a task whose pull request is gone, that was reserved and no worker was started, or whose rework went silent on a check it cannot mend)
 

@@ -12,13 +12,13 @@ import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, stateOf, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
-import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, runnerOf, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram } from '../lib/plan.mjs';
+import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, runnerOf, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
-import { NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, editLabels, fetchAround, fetchSnapshot, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
+import { NEWEST_COMMENTS, afterMergeHistory, afterMergeNow, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, dropLeftover, editLabels, fetchAround, fetchSnapshot, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
 import { authorsOf, markedIssue, markedLists, peopleOf } from '../lib/writers.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { CRITERIA_ADVICE, criteriaProblems } from '../lib/criteria.mjs';
@@ -630,13 +630,18 @@ async function runTick(flags) {
   }
 }
 
+/** Has the program look at a project now, where it runs that. */
+const wakeProgram = (slug) => {
+  if (runnerOf(readProjectState(slug)) === 'program') leaveWake(slug);
+};
+
 /**
  * Called when an agent has handed in its work: where the program runs the project it looks at the board now. An engine
  * thread is told by T3 Code when its agent ends, so nothing happens then. The hand-in itself is done, and never fails here.
  */
 function handedIn(slug) {
   try {
-    if (runnerOf(readProjectState(slug)) === 'program') leaveWake(slug);
+    wakeProgram(slug);
   } catch (e) {
     process.stderr.write(`crew: it is handed in, but the program could not be told and finds it at its next look: ${e.message}\n`);
   }
@@ -653,6 +658,25 @@ function signOn(ctx, signs, sign) {
     if (!(e instanceof CrewError) || e instanceof LimitError) throw e;
     return { note: `The engine's sign of life could not be left on the board: ${reasonOf(e)}` };
   }
+}
+
+/**
+ * Takes off the state labels a plan found left over (`repair`): `{ repaired, notes }`, what was taken off as
+ * `{ issue, state, removed }`, and a note for each task where that failed. The next tick finds that one again.
+ */
+function repairStates(ctx, repair) {
+  const repaired = [];
+  const notes = [];
+  for (const r of repair) {
+    try {
+      const removed = dropLeftover(ctx, r);
+      if (removed.length) repaired.push({ issue: r.issue, state: r.state, removed });
+    } catch (e) {
+      if (!(e instanceof CrewError) || e instanceof LimitError) throw e;
+      notes.push(`The leftover label of task #${r.issue} could not be taken off, so the next tick tries again: ${reasonOf(e)}`);
+    }
+  }
+  return { repaired, notes };
 }
 
 /**
@@ -677,15 +701,24 @@ async function tick(ctx, always, { program = false } = {}) {
   if (program) snap.machine.hosts = hostsForProgram(snap.machine.hosts);
   // Verdicts reviewers handed in become statuses first, on a project where only crew's own App sets those.
   const statusNotes = setHandedInStatuses(ctx, snap);
-  const { sign, couldStart: _forWatch, ...planned } = plan(snap, cfg);
+  const { sign, repair, couldStart: _forWatch, ...planned } = plan(snap, cfg);
+  const { repaired, notes: repairNotes } = repairStates(ctx, repair);
   const { signOfLife, note: signNote } = sign ? signOn(ctx, snap.signs, sign) : {};
-  const p = [boardNote, ...statusNotes, signNote].reduce(withNote, planned);
+  const p = [boardNote, ...statusNotes, ...repairNotes, signNote].reduce(withNote, planned);
   // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
   // Its heartbeat says how soon they may take the count for a dead engine's (`othersRunning` in lib/plan.mjs).
   const onHosts = (p.running.hosts ?? []).filter((h) => h.environmentId && h.agents + h.starting > 0);
   recordRunning(ctx.slug, p.running.agents + p.running.starting, snap.now, cfg.heartbeatMinutes, Object.fromEntries(onHosts.map((h) => [h.environmentId, h.agents + h.starting])), p.running.counts, p.placing);
+  // A place here is left to these. The program looks when it is woken; an engine thread finds it at its next heartbeat.
+  for (const repo of p.wake) {
+    try {
+      wakeProgram(repo);
+    } catch (e) {
+      process.stderr.write(`crew: a place is free for another project, but the program could not be told: ${e.message}\n`);
+    }
+  }
   // What was only for that record. The machines to read come first: they are read before any action is done.
-  const { placing: _placing, loadWanted, ...shown } = p;
+  const { placing: _placing, wake: _wake, loadWanted, ...shown } = p;
   const { counts: _counts, ...running } = p.running;
   const book = sections(snap.playbook?.body ?? '');
   return {
@@ -695,6 +728,7 @@ async function tick(ctx, always, { program = false } = {}) {
     running,
     actions: withHostMessages(program ? forProgram(p.actions, snap, cfg.models) : p.actions, ctx, snap, snap.machine.hosts),
     signOfLife,
+    ...(repaired.length ? { repaired } : {}),
     models: cfg.models,
     heartbeatMinutes: cfg.heartbeatMinutes,
     // The version of crew that made this plan (`command`): the rest of the tick runs with it.
@@ -1686,8 +1720,8 @@ const commands = {
     const issue = viewIssue(ctx, n);
     const labels = labelNames(issue);
     if (issue.state !== 'OPEN' || !labels.includes('task')) throw new CrewError(`#${n} is not an open task.`);
-    const state = ['ready', 'in-progress', 'in-review'].find((s) => labels.includes(s));
-    if (!state) throw new CrewError(`#${n} is ${labels.includes('blocked') ? 'blocked' : 'a draft'}: nothing is running for it, so there is nothing to stop. Edit its brief, or close it.`);
+    const state = stateOf(labels);
+    if (!['ready', ...TAKEN_LABELS].includes(state)) throw new CrewError(`#${n} is ${labels.includes('blocked') ? 'blocked' : 'a draft'}: nothing is running for it, so there is nothing to stop. Edit its brief, or close it.`);
     const draft = Boolean(flags.draft);
     comment(ctx, n, `${CANCEL_HEADING} ${flags.reason.trim()}\n\n${marker('cancel', { at: now(), draft })}`);
     print({ cancel: n, state, then: draft ? 'draft' : 'ready', next: 'Wake the engine: it stops the agents on this task and puts it back.' });
@@ -1887,13 +1921,15 @@ const commands = {
    * The playbook's after-merge steps, tracked as the `crew/after-merge` status on a commit of the default branch.
    *   queue                                  steps are due for the head (to run them again)
    *   baseline                               the head counts as done: steps start from here
+   *   open --sha <commit>                    a stopped line: the head's steps count as passed when the checks the playbook
+   *                                          names are green on it, with the steps they do not cover noted as owed
    *   start [--sha <commit>] [--ref <task id> --thread <id>]  reserve that commit's steps (default: the head); with
    *                                          --ref, record the agent on them
    *   done --sha <commit> --result ok|broken|blocked [--note "..."]   (failed: the older word for blocked)
    */
-  'after-merge'({ pos, flags }) {
+  async 'after-merge'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
-    const usage = 'Usage: crew after-merge queue | baseline | start [--sha <commit>] [--ref <task id> --thread <id>] | done --sha <commit> --result ok|broken|blocked [--note "..."]';
+    const usage = 'Usage: crew after-merge queue | baseline | open --sha <commit> | start [--sha <commit>] [--ref <task id> --thread <id>] | done --sha <commit> --result ok|broken|blocked [--note "..."]';
     const sub = pos[0];
     if (sub === 'queue') {
       if (!readAfterMergeSteps(ctx)) throw new CrewError('The playbook has no "After a merge" section with steps in it, so there is nothing to queue.');
@@ -1905,6 +1941,20 @@ const commands = {
       const result = setBaseline(ctx, cfg);
       if (!result.set) throw new CrewError(`No baseline set on ${result.commit ? result.commit.slice(0, 7) : cfg.baseBranch}: ${result.why}`);
       return print({ afterMerge: 'success', description: AFTER_MERGE_BASELINE, commit: result.commit });
+    }
+    if (sub === 'open') {
+      if (typeof flags.sha !== 'string') throw new CrewError(usage);
+      // Read anew, for the head as it is now: that may be a later commit than the plan saw, and then that one counts.
+      const am = await afterMergeNow(ctx, cfg, readPlaybook(ctx));
+      const opening = lineOpening(am, Date.now(), cfg.startTimeoutMinutes);
+      if (opening?.state !== 'green') {
+        const why = !opening ? 'No line is stopped that checks could open now.' : `The checks on ${opening.sha.slice(0, 7)} are ${opening.state}, not green.`;
+        return print({ opened: false, commit: am?.sha ?? null, why });
+      }
+      const { state, description } = afterMergeResultStatus('success', openedNote(opening));
+      setAfterMerge(ctx, opening.sha, state, description);
+      if (readProjectState(ctx.slug).afterMerge?.sha === opening.sha) writeState(ctx.slug, { afterMerge: null });
+      return print({ opened: true, commit: opening.sha, checks: opening.names, owed: opening.owed, description });
     }
     if (sub === 'start') {
       // Without --ref it reserves the steps before their agent is started; with --ref it records that agent.
@@ -2778,6 +2828,8 @@ Engine
   close <issue>                               closes a job whose report is done and approved
   chore <key>                                 file a recurring chore from .crew/chores.json as a ready task
   fix-main --sha S                            file the priority task that fixes a branch broken at S
+  after-merge open --sha S                    open a stopped line when the checks the playbook names ("Opens the line") are
+                                              green on the head; what they do not cover is noted as owed
   after-merge start [--sha S] [--ref R --thread T]   reserve the after-merge steps of S (default: the head); record their agent
   round start [--thread T]                    reserve a manager round (refused if one runs); record its thread
   flag <issue|playbook> --note "..."          leave a note for the manager      unflag <issue...>

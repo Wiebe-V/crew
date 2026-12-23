@@ -167,6 +167,7 @@ Tell the owner first what they are asked for: about five minutes in the browser,
    | Pull requests | Read and write | comments and merging |
    | Commit statuses | Read and write | `crew/review` and `crew/after-merge` |
    | Checks | Read | the CI checks that must be green |
+   | Actions | Read | only when the playbook has an "Opens the line" section: reading the CI workflows it names |
    | Metadata | Read | GitHub sets this one itself |
    | Workflows | Read and write | only when pull requests here change files in `.github/workflows`; GitHub refuses to merge those without it |
 
