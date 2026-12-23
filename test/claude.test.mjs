@@ -2,6 +2,7 @@
 // (testing/fake-claude.mjs), whose first word says what an agent does. Everything lives in a throwaway folder.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -77,12 +78,24 @@ async function until(ready, what) {
   }
   throw new Error(`It took too long: ${what}`);
 }
+/** The id crew gives the agent of a start, and the `n`th one for it. */
+const idOf = ({ work: w, title, attempt }, n = 1) => createHash('sha256').update(`acme/tools ${w ?? `start ${title}`} ${attempt}${n === 1 ? '' : ` /${n}`}`).digest('hex').slice(0, 32);
 const ended = (agent) => until(async () => (await agents.look(agent)).state === 'ended', 'the agent to end');
 const childrenOf = ({ thread }) => {
   const file = join(readAgent(thread).folder, 'children.json');
   return until(() => existsSync(file) && readFileSync(file, 'utf8') && JSON.parse(readFileSync(file, 'utf8')), 'its programs to start');
 };
 const keeperOf = async ({ thread }) => (await tryLock({ name: `agent-${thread}`, what: 'a test' })).holder.pid;
+/** Something that listens where the keeper of an agent does, and never says a word. Gives the function that ends it. */
+async function silentKeeper(id) {
+  const sockets = [];
+  const silent = createServer((s) => sockets.push(s.on('error', () => {})));
+  await new Promise((resolve) => silent.listen(lockAddress(process.env.CREW_HOME, process.platform, `talk-${id}`), resolve));
+  return () => {
+    sockets.forEach((s) => s.destroy());
+    return new Promise((resolve) => silent.close(resolve));
+  };
+}
 const isCrewError = (pattern) => (e) => e instanceof CrewError && pattern.test(e.message);
 
 after(async () => {
@@ -265,16 +278,13 @@ describe('agents', { concurrency: 6 }, () => {
   test('a keeper that does not answer is a CrewError, and nobody takes its agent for ended', async () => {
     const id = 'd'.repeat(32);
     writeAgent({ id, repo: 'acme/other', title: 'x', project, folder: project, worktree: false, session: 's', state: 'going', claude: null, attempts: [] });
-    const sockets = [];
-    const silent = createServer((s) => sockets.push(s.on('error', () => {})));
-    await new Promise((resolve) => silent.listen(lockAddress(process.env.CREW_HOME, process.platform, `talk-${id}`), resolve));
+    const release = await silentKeeper(id);
     try {
       const hasty = claudeAgents({ ...options, answerLimitMs: 300 });
       await assert.rejects(hasty.look({ thread: id }), isCrewError(/did not answer in time/));
       await assert.rejects(hasty.message({ threadId: id, message: 'x' }), isCrewError(/did not say whether the message arrived/));
     } finally {
-      sockets.forEach((s) => s.destroy());
-      await new Promise((resolve) => silent.close(resolve));
+      await release();
     }
   });
 
@@ -285,6 +295,72 @@ describe('agents', { concurrency: 6 }, () => {
     const two = await start(given);
     assert.notEqual(two.thread, one.thread);
     assert.deepEqual(await agents.look(two), { state: 'working' });
+  });
+
+  test('stopStarted: the agent of a start is found by its work, or by its title without any, and another attempt is left alone', async () => {
+    const worker = work('work');
+    const { work: _, ...reviewer } = work('work', { title: 'review #40' });
+    for (const given of [worker, reviewer]) {
+      const [one, next] = await Promise.all([start(given), start({ ...given, attempt: '2026-01-01T13:00:00Z' })]);
+      assert.equal(one.thread, idOf(given));
+      const { claude } = readAgent(one.thread);
+      // As the engine asks it: in a later process, and without what a start says besides.
+      assert.deepEqual(await elsewhere('stopStarted', { work: given.work, ...(given.work ? {} : { title: given.title }), attempt: given.attempt }), {});
+      assert.equal(await isRunning(claude), false);
+      assert.deepEqual(await Promise.all([agents.look(one), agents.look(next)]), [{ state: 'ended' }, { state: 'working' }]);
+    }
+  });
+
+  test('stopStarted: also one that began only after an earlier try failed', async () => {
+    const given = work('refuse');
+    await assert.rejects(agents.start(given), CrewError);
+    const agent = await start({ ...given, message: 'work' });
+    assert.equal(agent.thread, idOf(given, 2));
+    assert.deepEqual(await agents.stopStarted(given), {});
+    assert.deepEqual(await agents.look(agent), { state: 'ended' });
+  });
+
+  test('stopStarted: one that is still starting does not begin after all, wherever its start was cut off', async () => {
+    const given = work('mute');
+    const refused = assert.rejects(agents.start(given), isCrewError(/stopped before it began|started no agent/));
+    const [run] = await until(() => {
+      const its = launches().filter((l) => l.agent === idOf(given));
+      return its.length && its;
+    }, '`claude` to be run');
+    assert.equal(readAgent(idOf(given)).state, 'starting');
+    assert.deepEqual(await agents.stopStarted(given), {});
+    await refused;
+    assert.deepEqual([readAgent(idOf(given)).state, runs(run.pid)], ['stopped', false]);
+
+    // Its keeper was started, and comes up only after the stop.
+    const late = work('say hello');
+    const id = idOf(late);
+    mkdirSync(join(AGENTS, id), { recursive: true });
+    assert.deepEqual(await agents.stopStarted(late), {});
+    const keeper = spawn(process.execPath, [KEEPER], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+    keeper.stdin.end(JSON.stringify({ id, by: 'late', command: options.command, message: late.message, start: { repo: 'acme/tools', title: late.title, project, base: 'main', model: null, effort: null } }));
+    assert.equal(await new Promise((resolve) => keeper.on('exit', resolve)), 0);
+    assert.equal(readAgent(id).state, 'stopped');
+    assert.equal(launches().some((l) => l.agent === id), false);
+    // The work itself can still be started.
+    assert.equal((await start(late)).thread, idOf(late, 2));
+  });
+
+  test('stopStarted: without such an agent nothing is run or written, and a keeper that does not answer is a CrewError', async () => {
+    const none = work('say hello');
+    assert.deepEqual(await agents.stopStarted(none), {});
+    assert.equal(existsSync(join(AGENTS, idOf(none))), false);
+    assert.equal(launches().some((l) => l.agent === idOf(none)), false);
+    const given = work('work');
+    const id = idOf(given);
+    writeAgent({ id, repo: 'acme/tools', title: given.title, project, folder: project, worktree: false, session: 's', state: 'going', claude: null, attempts: [] });
+    const release = await silentKeeper(id);
+    try {
+      await assert.rejects(claudeAgents({ ...options, answerLimitMs: 300, stopLimitMs: 300 }).stopStarted(given), isCrewError(/did not answer in time/));
+      assert.equal(readAgent(id).state, 'going');
+    } finally {
+      await release();
+    }
   });
 
   test('a stop does nothing to another process that got the number of the agent', async () => {
