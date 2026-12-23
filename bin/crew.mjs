@@ -45,6 +45,7 @@ import { isRead, numbersOf, runText } from '../lib/run-ends.mjs';
 import { dropSaved, moveToTrash, saveInOwnFolder, startEmptying } from '../lib/trash.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, requiredReviewApp, waitUntil } from '../lib/setup.mjs';
 import { tryVersion } from '../lib/trial.mjs';
+import { autostartOff, autostartOn, autostartState, runArgs } from '../lib/autostart.mjs';
 import { lastSign, leaveSign, signsNow, watch } from '../lib/watch.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
@@ -2352,6 +2353,23 @@ const commands = {
     print({ installed: join(dir, 'SKILL.md').replace(/\\/g, '/') });
   },
 
+  /**
+   * Whether `crew run` starts when the owner signs in to this machine (lib/autostart.mjs). No other command sets or undoes it.
+   *   crew autostart                              says whether it is set, and what is started
+   *   crew autostart on <what crew run takes>     sets it, in place of what was set before
+   *   crew autostart off                          undoes it
+   */
+  autostart({ pos, flags }) {
+    const [what] = pos;
+    if (pos.length > 1 || ![undefined, 'on', 'off'].includes(what)) throw new CrewError('Usage: crew autostart | crew autostart on --dry-run [--repo owner/name] | crew autostart off');
+    if (!what) return print(autostartState());
+    if (what === 'off') return print(autostartOff());
+    // Refused here what `crew run` would refuse at every sign-in, where nobody sees it.
+    if (!flags['dry-run']) throw new CrewError('`crew run` only runs with --dry-run for now, so this takes it too: `crew autostart on --dry-run [--repo owner/name]`.');
+    const note = typeof flags.repo === 'string' ? {} : { note: 'No --repo was given. At sign-in `crew run` is started in your home folder, not in a project\'s, so it works only where `crew run` finds its projects without that.' };
+    print({ ...autostartOn(checkoutFor(KIT), runArgs(flags)), ...note });
+  },
+
   // ---- versions of crew itself (lib/versions.mjs, lib/trial.mjs) ---------------------------------------------------
 
   /** Which version of crew this machine runs, from where, and which ones `crew upgrade --back` returns to. */
@@ -2569,6 +2587,9 @@ Setup
   role <name>                                 print a role's instructions      template task | question | import
   template watch                              the workflow that runs "crew watch" on GitHub, filled in for this project
   where                                       where crew runs from and keeps this machine's settings
+  autostart                                   whether "crew run" starts when you sign in to this machine, and with what
+  autostart on --dry-run [--repo owner/name]  make it start then, with these options; again: replace what was set
+  autostart off                               undo that
 
 Versions of crew
   version                                     the version this machine runs, and the ones before it
