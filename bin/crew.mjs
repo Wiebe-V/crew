@@ -18,7 +18,7 @@ import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undo
 import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, runnerOf, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
-import { NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, editLabels, fetchAround, fetchSnapshot, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
+import { NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, editLabels, fetchAround, fetchSnapshot, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
 import { authorsOf, markedIssue, markedLists, peopleOf } from '../lib/writers.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { CRITERIA_ADVICE, criteriaProblems } from '../lib/criteria.mjs';
@@ -464,8 +464,9 @@ function stackHoldOf(ctx, cfg, task, sha) {
   const runs = readMarkers(issueComments(ctx, task.number), 'run');
   const stack = stackOf(runs);
   if (!stack) return null;
-  const state = prStateOf(ctx, stack.pr);
-  return stackHold(runs, sha, (m) => (m === stack.pr ? state : null), cfg.baseBranch, task.number);
+  const { state, mergeCommit } = pullNow(ctx, stack.pr);
+  const holds = state === 'MERGED' ? headHolds(ctx, mergeCommit, sha) : null;
+  return stackHold(runs, sha, (m) => (m === stack.pr ? state : null), cfg.baseBranch, task.number, holds);
 }
 
 /**

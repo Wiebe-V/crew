@@ -122,6 +122,28 @@ describe('a project with crew\'s own App, end to end', { concurrency: 3 }, () =>
     assert.deepEqual(m.writes().slice(0, 2), ['app status success', 'app pr merge']);
   });
 
+  test('crew next and crew merge ask GitHub whether a stacked branch holds its base, and answer the same', async () => {
+    const [mine, base] = [SHA, 'e'.repeat(40)];
+    const stacked = (compared) => {
+      const b = board({ state: 'SUCCESS', creator: OWN }, [reviewer(OWN), verdict(LOGIN, 'OWNER')]);
+      b.issues[0].comments = [said(bot('acme-crew'), 'NONE', 60, 'run', { role: 'worker', stackOn: { issue: 3, pr: 39, branch: 't/3-y', sha: 'c'.repeat(40) } }), said(bot('acme-crew'), 'NONE', 59, 'run', { role: 'worker', ref: 'w1', thread: 't1' })];
+      b.prs.push({ ...b.prs[0], number: 39, state: 'MERGED', headRefName: 't/3-y', headRefOid: 'c'.repeat(40), closingIssuesReferences: [], comments: [], mergeCommit: { oid: base } });
+      return { ...b, compared: { [`${base}...${mine}`]: compared } };
+    };
+    const both = async (compared) => {
+      const m = machine(stacked(compared));
+      const p = okay(await m.run('next')).actions.map((a) => a.reason ?? a.do);
+      return [p, okay(await m.run('merge', '40'))];
+    };
+    // In it, not in it, and no answer: no rework was ever handed out, so without an answer it does not merge.
+    const [held, behind, unknown] = await Promise.all([both({ behind_by: 0 }), both({ behind_by: 3 }), both(null)]);
+    assert.deepEqual([held[0], held[1].merged], [['merge'], true]);
+    for (const [does, merge] of [behind, unknown]) {
+      assert.deepEqual([does, merge.merged], [['stack-merged'], false]);
+      assert.match(merge.why, /main was not merged into this branch since/);
+    }
+  });
+
   test('a passing status set by the login or another app merges nothing', async () => {
     for (const creator of [LOGIN, bot('other-app')]) {
       const m = machine(board({ state: 'SUCCESS', creator }, []));
