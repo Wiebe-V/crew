@@ -118,7 +118,7 @@ describe('the commands, end to end', { concurrency: 4 }, () => {
     const body = brief('The owner has approved the text.');
     const c = checkout({ body });
     const file = put('task.md', body);
-    for (const [args, change] of [[['ready', '7'], 'POST repos/acme/tools/issues/7/labels'], [['task', '--title', 'T', '--body-file', file, '--ready'], 'issue create']]) {
+    for (const [args, change] of [[['ready', '7'], 'PUT repos/acme/tools/issues/7/labels'], [['task', '--title', 'T', '--body-file', file, '--ready'], 'issue create']]) {
       const no = await c.crew(...args);
       assert.equal(no.code, 1, args[0]);
       assert.match(no.err, /needs approval or a signature by a person: "The owner has approved the text\."/);

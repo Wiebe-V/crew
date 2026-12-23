@@ -12,13 +12,13 @@ import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, stateOf, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
 import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, runnerOf, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
-import { NEWEST_COMMENTS, afterMergeHistory, afterMergeNow, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, editLabels, fetchAround, fetchSnapshot, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
+import { NEWEST_COMMENTS, afterMergeHistory, afterMergeNow, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, dropLeftover, editLabels, fetchAround, fetchSnapshot, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
 import { authorsOf, markedIssue, markedLists, peopleOf } from '../lib/writers.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { CRITERIA_ADVICE, criteriaProblems } from '../lib/criteria.mjs';
@@ -657,6 +657,25 @@ function signOn(ctx, signs, sign) {
 }
 
 /**
+ * Takes off the state labels a plan found left over (`repair`): `{ repaired, notes }`, what was taken off as
+ * `{ issue, state, removed }`, and a note for each task where that failed. The next tick finds that one again.
+ */
+function repairStates(ctx, repair) {
+  const repaired = [];
+  const notes = [];
+  for (const r of repair) {
+    try {
+      const removed = dropLeftover(ctx, r);
+      if (removed.length) repaired.push({ issue: r.issue, state: r.state, removed });
+    } catch (e) {
+      if (!(e instanceof CrewError) || e instanceof LimitError) throw e;
+      notes.push(`The leftover label of task #${r.issue} could not be taken off, so the next tick tries again: ${reasonOf(e)}`);
+    }
+  }
+  return { repaired, notes };
+}
+
+/**
  * What `crew next` prints when GitHub answers. `always`: what it prints either way. `program`: for `crew run`, which can
  * only start agents on this machine, so no other one is offered any; its actions also say what a tick that was cut off left.
  */
@@ -678,9 +697,10 @@ async function tick(ctx, always, { program = false } = {}) {
   if (program) snap.machine.hosts = (snap.machine.hosts ?? []).map((h) => ({ ...h, projects: {} }));
   // Verdicts reviewers handed in become statuses first, on a project where only crew's own App sets those.
   const statusNotes = setHandedInStatuses(ctx, snap);
-  const { sign, couldStart: _forWatch, ...planned } = plan(snap, cfg);
+  const { sign, repair, couldStart: _forWatch, ...planned } = plan(snap, cfg);
+  const { repaired, notes: repairNotes } = repairStates(ctx, repair);
   const { signOfLife, note: signNote } = sign ? signOn(ctx, snap.signs, sign) : {};
-  const p = [boardNote, ...statusNotes, signNote].reduce(withNote, planned);
+  const p = [boardNote, ...statusNotes, ...repairNotes, signNote].reduce(withNote, planned);
   // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
   // Its heartbeat says how soon they may take the count for a dead engine's (`othersRunning` in lib/plan.mjs).
   const onHosts = (p.running.hosts ?? []).filter((h) => h.environmentId && h.agents + h.starting > 0);
@@ -704,6 +724,7 @@ async function tick(ctx, always, { program = false } = {}) {
     running,
     actions: program ? forProgram(p.actions, snap) : withHostMessages(p.actions, ctx, snap, snap.machine.hosts),
     signOfLife,
+    ...(repaired.length ? { repaired } : {}),
     models: cfg.models,
     heartbeatMinutes: cfg.heartbeatMinutes,
     // The version of crew that made this plan (`command`): the rest of the tick runs with it.
@@ -1695,8 +1716,8 @@ const commands = {
     const issue = viewIssue(ctx, n);
     const labels = labelNames(issue);
     if (issue.state !== 'OPEN' || !labels.includes('task')) throw new CrewError(`#${n} is not an open task.`);
-    const state = ['ready', 'in-progress', 'in-review'].find((s) => labels.includes(s));
-    if (!state) throw new CrewError(`#${n} is ${labels.includes('blocked') ? 'blocked' : 'a draft'}: nothing is running for it, so there is nothing to stop. Edit its brief, or close it.`);
+    const state = stateOf(labels);
+    if (!['ready', ...TAKEN_LABELS].includes(state)) throw new CrewError(`#${n} is ${labels.includes('blocked') ? 'blocked' : 'a draft'}: nothing is running for it, so there is nothing to stop. Edit its brief, or close it.`);
     const draft = Boolean(flags.draft);
     comment(ctx, n, `${CANCEL_HEADING} ${flags.reason.trim()}\n\n${marker('cancel', { at: now(), draft })}`);
     print({ cancel: n, state, then: draft ? 'draft' : 'ready', next: 'Wake the engine: it stops the agents on this task and puts it back.' });
