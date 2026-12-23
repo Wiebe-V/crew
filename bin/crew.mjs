@@ -26,8 +26,11 @@ import { outdatedHere, someFiles } from '../lib/outdated.mjs';
 import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
-import { carryOut, closingSteps, stepsOf, subject, tickText } from '../lib/run.mjs';
+import { actionText, carryOut, closingSteps, stepsOf, tickText } from '../lib/run.mjs';
 import { t3Agents } from '../lib/agents.mjs';
+import { logPath, openLog } from '../lib/run-log.mjs';
+import { takeLock } from '../lib/run-lock.mjs';
+import { endWithParent, goRound, lookAt, runCrew, stayUp, tellParent } from '../lib/stay.mjs';
 import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
 import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
@@ -46,6 +49,7 @@ import { isRead, numbersOf, runText } from '../lib/run-ends.mjs';
 import { dropSaved, moveToTrash, saveInOwnFolder, startEmptying } from '../lib/trash.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, requiredReviewApp, waitUntil } from '../lib/setup.mjs';
 import { tryVersion } from '../lib/trial.mjs';
+import { autostartOff, autostartOn, autostartState, runArgs } from '../lib/autostart.mjs';
 import { lastSign, leaveSign, signsNow, watch } from '../lib/watch.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
@@ -534,7 +538,8 @@ function setHandedInStatuses(ctx, snap, { dry = false } = {}) {
 
 /**
  * One look of `crew run --dry-run`: the board is read and planned as `tick` does, without what `tick` changes, and the steps are
- * printed. Returns when to look again, in milliseconds: at the next heartbeat, or when a limit of GitHub's has reset.
+ * printed. Returns when to look again, in milliseconds (at the next heartbeat, or when a limit of GitHub's has reset), and the
+ * actions in words: `{ again, actions }`.
  */
 async function dryTick(ctx) {
   // A refusal for a limit is remembered as always, or the reads beside the refused one would all still ask; only not in
@@ -548,12 +553,12 @@ async function dryTick(ctx) {
     setHandedInStatuses(ctx, snap, { dry: true });
     const p = plan(snap, cfg);
     print(tickText({ repo: ctx.slug, at: snap.now, p: { ...p, actions: withHostMessages(p.actions, ctx, snap, snap.machine.hosts) }, models: cfg.models, statuses }));
-    return Date.now() + cfg.heartbeatMinutes * 60_000;
+    return { again: Date.now() + cfg.heartbeatMinutes * 60_000, actions: p.actions.map(actionText) };
   } catch (e) {
     if (!(e instanceof LimitError)) throw e;
     const p = planRefused({ repo: ctx.slug, limit: e.limit, until: e.until, why: e.message });
     print(tickText({ repo: ctx.slug, at: now(), p }));
-    return Date.parse(p.actions[0].at);
+    return { again: Date.parse(p.actions[0].at), actions: p.actions.map(actionText) };
   }
 }
 
@@ -597,12 +602,12 @@ async function runTick(flags) {
       for (const a of p.actions) {
         // Also one on a machine the settings do not name (`host: null`). Treating it as gone would start a second agent.
         if (a.host !== undefined) {
-          done.push({ action: subject(a), left: 'its agent is on another machine, which crew run cannot reach yet' });
+          done.push({ action: actionText(a), left: 'its agent is on another machine, which crew run cannot reach yet' });
           continue;
         }
-        process.stderr.write(`crew: ${subject(a)}\n`);
+        process.stderr.write(`crew: ${actionText(a)}\n`);
         const r = await carryOut(stepsOf(a, { repo: slug, models: p.models }), doing);
-        done.push({ action: subject(a), ...(r.failed.length ? { failed: r.failed } : {}) });
+        done.push({ action: actionText(a), ...(r.failed.length ? { failed: r.failed } : {}) });
         again ||= r.again;
       }
       if (!again) break;
@@ -734,34 +739,55 @@ const commands = {
 
   /**
    * The engine as a program. `crew run --once` does one tick, with real agents, on the sandbox project only (`runTick`).
-   * `crew run --dry-run [--once]` prints each step it would take (lib/run.mjs), beside the engine
-   * that takes them, so the two can be compared before anything depends on it. It changes nothing, on GitHub or in this
-   * machine's folder. Without --once it looks again at every heartbeat, until it is stopped. It reads as the `gh` login,
-   * also where crew has its own App: signing in as that is a request to GitHub for a token that may write.
+   *
+   * `crew run --dry-run` prints each step it would take (lib/run.mjs), beside the engine that takes
+   * them, so the two can be compared before anything depends on it. It stays up and goes round every project of this
+   * machine (lib/stay.mjs), or the one of --repo; it writes its log in this machine's folder and nothing else.
+   * With --once as well it is one look at one project, which writes nothing at all and needs no lock. A look reads as the `gh`
+   * login, also where crew has its own App: signing in as that is a request to GitHub for a token that may write.
    */
   async run({ flags }) {
     if (!flags['dry-run']) {
-      if (!flags.once) throw new CrewError('`crew run` cannot stay up yet: it does one tick, with --once. `crew run --dry-run` only prints what it would do, and does stay up.');
+      if (!flags.once) throw new CrewError('`crew run` cannot stay up with real agents yet: it does one tick, with --once. `crew run --dry-run` only prints what it would do, and does stay up.');
       return runTick(flags);
     }
-    keepFolderAsIs();
-    const ctx = context(flags);
-    setOutgoingGuard((args, input) => {
-      if (isWrite(args, input)) throw new CrewError(`Not sent: a dry run changes nothing on GitHub (gh ${args.slice(0, 4).join(' ')}).`);
-    });
-    if (flags.once) return void (await dryTick(ctx));
-    for (;;) {
-      let again = Date.now() + DEFAULT_CONFIG.heartbeatMinutes * 60_000;
-      try {
-        again = await dryTick(ctx);
-      } catch (e) {
-        // GitHub that cannot be reached now may answer at the next heartbeat.
-        if (!(e instanceof CrewError)) throw e;
-        process.stderr.write(`crew: ${e.message}\n`);
-      }
-      print(`\nNext look at ${new Date(again).toISOString().slice(0, 16).replace('T', ' ')} UTC.\n`);
-      await new Promise((resolve) => setTimeout(resolve, Math.max(0, again - Date.now())));
+    if (flags.once) {
+      endWithParent();
+      keepFolderAsIs();
+      const ctx = context(flags);
+      setOutgoingGuard((args, input) => {
+        if (isWrite(args, input)) throw new CrewError(`Not sent: a dry run changes nothing on GitHub (gh ${args.slice(0, 4).join(' ')}).`);
+      });
+      return void (await tellParent({ dry: true, ...(await dryTick(ctx)) }));
     }
+    const release = await takeLock();
+    const log = openLog();
+    log('crew', `started as process ${process.pid} (dry run)`);
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+      process.once(signal, () => {
+        log('crew', `stopped by ${signal}`);
+        release();
+        process.exit(0);
+      });
+    }
+    print(`crew run is up as process ${process.pid}. Its log: ${logPath()}\n`);
+    const args = ['run-round', '--dry-run', ...(typeof flags.repo === 'string' ? ['--repo', flags.repo] : [])];
+    await stayUp({ round: () => runCrew(`${STABLE_KIT}/bin/crew.mjs`, args), log, print });
+  },
+
+  /**
+   * One round of `crew run`, which starts it: a look at every project. A command of its own, not a flag of `run`: a version
+   * that does not know it, after `crew upgrade --back` say, refuses it, where it would take `run` for something else.
+   */
+  async 'run-round'({ flags }) {
+    if (!flags['dry-run']) throw new CrewError('`crew run-round` takes --dry-run, as `crew run` does.');
+    endWithParent();
+    const records = readRecords().sort((a, b) => a.repo.localeCompare(b.repo));
+    const { repo } = flags;
+    const projects = typeof repo === 'string' ? [records.find((r) => r.repo.toLowerCase() === repo.toLowerCase()) ?? { repo }] : records;
+    if (!projects.length) print('No project has a record on this machine yet. Any crew command run in its folder makes one.');
+    const again = await goRound({ projects, look: lookAt(KIT, ['--dry-run']), log: openLog() });
+    await tellParent({ again, version: versionReport(KIT).version ?? "the checkout's own code" });
   },
 
   /** The board in words, for the manager and the owner. */
@@ -2423,6 +2449,23 @@ const commands = {
     print({ installed: join(dir, 'SKILL.md').replace(/\\/g, '/') });
   },
 
+  /**
+   * Whether `crew run` starts when the owner signs in to this machine (lib/autostart.mjs). No other command sets or undoes it.
+   *   crew autostart                              says whether it is set, and what is started
+   *   crew autostart on <what crew run takes>     sets it, in place of what was set before
+   *   crew autostart off                          undoes it
+   */
+  autostart({ pos, flags }) {
+    const [what] = pos;
+    if (pos.length > 1 || ![undefined, 'on', 'off'].includes(what)) throw new CrewError('Usage: crew autostart | crew autostart on --dry-run [--repo owner/name] | crew autostart off');
+    if (!what) return print(autostartState());
+    if (what === 'off') return print(autostartOff());
+    // Refused here what `crew run` would refuse at every sign-in, where nobody sees it.
+    if (!flags['dry-run']) throw new CrewError('`crew run` only runs with --dry-run for now, so this takes it too: `crew autostart on --dry-run [--repo owner/name]`.');
+    const note = typeof flags.repo === 'string' ? {} : { note: 'No --repo was given. At sign-in `crew run` is started in your home folder, not in a project\'s, so it works only where `crew run` finds its projects without that.' };
+    print({ ...autostartOn(checkoutFor(KIT), runArgs(flags)), ...note });
+  },
+
   // ---- versions of crew itself (lib/versions.mjs, lib/trial.mjs) ---------------------------------------------------
 
   /** Which version of crew this machine runs, from where, and which ones `crew upgrade --back` returns to. */
@@ -2539,9 +2582,11 @@ Read the board
   overview [--json]                      every project on this machine: limits, what runs, what waits on the owner, and what is
                                          left of GitHub's hourly limits
   next [--load <json>]                   what the engine should do now (JSON); --load: the load of the machines it asked for
-  run --dry-run [--once]                 only prints: each step the engine would take for that, now and at every heartbeat
-                                         (--once: now). It starts no agent and changes nothing
-  run --once                             does all of that once, as a program, with real agents in T3 Code; only on this
+  run --dry-run [--once]                 only prints: each step the engine would take for that, in every project of this
+                                         machine, now and at every heartbeat, with a log in run.log. One copy at a time.
+                                         (--once: one look at one project). It starts no agent and changes nothing
+  run-round --dry-run                    one round of that, which "run" starts
+  run --once                             does one tick as a program, with real agents in T3 Code; only on this
                                          machine's sandbox project (machine.sandbox)
   show <issue>                           a task or question with its dependencies and answers
   watch [--minutes N] [--tell [<login,...>]]
@@ -2642,6 +2687,9 @@ Setup
   role <name>                                 print a role's instructions      template task | question | import
   template watch                              the workflow that runs "crew watch" on GitHub, filled in for this project
   where                                       where crew runs from and keeps this machine's settings
+  autostart                                   whether "crew run" starts when you sign in to this machine, and with what
+  autostart on --dry-run [--repo owner/name]  make it start then, with these options; again: replace what was set
+  autostart off                               undo that
 
 Versions of crew
   version                                     the version this machine runs, and the ones before it

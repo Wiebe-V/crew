@@ -256,9 +256,17 @@ Its **After a merge** section holds what must happen once a change has landed: a
 
 Steps are never skipped without a trace. If GitHub has not reported the merge commit yet, `crew merge` asks again for a few seconds and then queues the steps on the head of the default branch; if it cannot queue them at all, its output says `afterMerge: "not queued: <why>"` (`null` means the playbook has no steps). And when the head of the default branch has no `crew/after-merge` status while an earlier commit has one, as after a merge made without `crew merge`, the engine runs the head's steps as if they had been queued. So that this does not deploy what was already there when crew was set up, `crew protect` marks the head with a passing `baseline` status when the playbook has steps; `crew after-merge baseline` does the same when they are added later.
 
-The engine is a model that carries out what `crew next` decided. Whether a program could do the same can be looked at first: `crew run --dry-run` only prints. It plans as `crew next` does and lists each step the engine would take, with what follows when one fails; then again at every heartbeat, or once with `--once`. It starts no agent and changes nothing, on GitHub or on the machine, so it can run beside the engine. It does not read how busy other machines are either, so where that decides it goes by the engine's last readings and says that a new one would come first.
+The engine is a model that carries out what `crew next` decided. Whether a program could do the same can be looked at first: `crew run --dry-run` only prints. It plans as `crew next` does and lists each step the engine would take, with what follows when one fails; then again at every heartbeat, or once with `--once`. It starts no agent and changes nothing on GitHub, and on the machine it writes only its own log (with `--once` not even that), so it can run beside the engine. It does not read how busy other machines are either, so where that decides it goes by the engine's last readings and says that a new one would come first.
 
-`crew run --once` does one such tick for real: it reserves, starts, follows, messages and stops agents through T3 Code's own command, `t3`, and prints what it did. For now it works only on the machine's sandbox project (`machine.sandbox`, see "Versions of crew itself"), because every other project has an engine thread that would do the same work a second time. It handles agents on this machine only.
+Once started, it stays up for every project of the machine:
+
+- **Start it** with `crew run --dry-run`, from any folder. It looks at each project that has a record on this machine, one after another, and again when the first of them is due. `--repo owner/name` keeps it to one project. Only one copy runs at a time; a second one says which process has the place, and ends. `crew run --dry-run --once` is one look at the project of the folder you are in, and works while a copy runs.
+- **Stop it** with Ctrl+C. Where it has no window, end the process whose number its log, or a second `crew run --dry-run`, names: `Stop-Process -Id <number>` in PowerShell, `kill <number>` elsewhere. It can be ended at any moment, also by a crash: it keeps nothing, and the next start begins again from the board.
+- **Read its log** in `~/.crew/run.log`: a line for each action, each failure, and each start and change of version, with the time in UTC. `Get-Content ~/.crew/run.log -Tail 20 -Wait` follows it in PowerShell, `tail -F ~/.crew/run.log` elsewhere. At 1 MB it becomes `run.log.old` and a new one begins, so the two together stay under 2 MB. What looks like a key or a password is left out.
+
+A project that fails, or takes longer than ten minutes, is logged and passed over, and tried again in the next round. When the machine moves to another version of crew, the round under way ends with the version it began with and the next one runs the other. Only the small part that waits between rounds stays as it was until you start it again.
+
+`crew run --once` does one tick for real: it reserves, starts, follows, messages and stops agents through T3 Code's own command, `t3`, and prints what it did. For now it works only on the machine's sandbox project (`machine.sandbox`, see "Versions of crew itself"), because every other project has an engine thread that would do the same work a second time. It handles agents on this machine only, and it cannot stay up yet: that takes `--dry-run`.
 
 - **It holds no key to T3 Code**, and asks for none. Agents are started with a T3 Code workflow. Turn those on once, under Settings, Labs; crew does not do that for you. It puts one file of its own, `crew-agent.ts`, in the `workflows` folder of T3 Code's data folder, and replaces it when crew has a newer one. If workflows are off, or T3 Code is not running, it says so before it reserves anything.
 - **An agent counts as stopped only when its thread says so**, twice in a row. Where `t3` cannot stop an agent (it waits for a command in the background), or has to speak to one at work, crew starts a **helper**: an agent that makes that one call and ends. A small model will do. Name it in `defaults.json`; without it, helpers use the project's reviewer model:
@@ -270,6 +278,16 @@ The engine is a model that carries out what `crew next` decided. Whether a progr
 - **Its agents have full access**, since nobody is there to approve anything. T3 Code leaves their threads out of the sidebar; you find them on its Workflows page. The threads meant for you, with questions or a manager round, do stand in the sidebar.
 
 `crew help` lists every command. Agents use them; you rarely will.
+
+### Starting when you sign in
+
+`crew run` can start by itself when you sign in to the machine, so that the crew goes on after a restart. No crew command sets this up on its own; you do, once per machine:
+
+- **Set it up** with `crew autostart on --dry-run --repo owner/name`. What stands after `on` is what `crew run` is started with; `--repo` names the project, since at sign-in it is started in your home folder. Running it again replaces what was set, so there is never a second entry.
+- **See it** with `crew autostart`: whether it is set, and the exact command. The system shows it too: on Windows the task `crew run` in Task Scheduler, on Linux `systemctl --user status crew-run`.
+- **Undo it** with `crew autostart off`. It removes that entry and nothing else. A `crew run` that is up stays up until you sign out or end its `node` process; on Windows, "End" in Task Scheduler does not end it.
+
+It needs no administrator rights and opens no window. On Windows it starts half a minute after you sign in, so that the network is there; on Linux it needs systemd. In both it ends when you sign out. The entry names the folder you cloned crew into and the Node it was set up with, so it goes on working after `crew upgrade`; run `crew autostart on` again after moving that folder or replacing Node.
 
 ### A second machine
 
