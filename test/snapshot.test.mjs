@@ -158,6 +158,7 @@ function labelled(names, meanwhile = null) {
   const run = (method, path, body) => {
     calls.push(`${method} ${path.replace('repos/o/r/issues/12/', '')}${body ? ` ${body.labels}` : ''}`);
     if (method === 'POST') now = [...new Set([...now, ...body.labels])];
+    if (method === 'PUT') now = body.labels;
     if (method === 'DELETE') {
       const gone = decodeURIComponent(path.split('/').pop());
       if (gone === meanwhile) throw new CrewError('gh api\ngh: Label does not exist (HTTP 404)');
@@ -168,12 +169,15 @@ function labelled(names, meanwhile = null) {
   return { run, calls, now: () => now };
 }
 
-test('a task gets its new state before it loses the old one, and labels that are no state stay', () => {
+test('a task gets its new state in one request, and labels that are no state stay', () => {
   const l = labelled(['task', 'ready', 'priority']);
   setState({ slug: 'o/r' }, 12, 'in-progress', l.run);
-  assert.deepEqual(l.calls, ['POST labels in-progress', 'DELETE labels/ready']);
+  assert.deepEqual(l.calls, ['GET labels?per_page=100', 'PUT labels task,priority,in-progress']);
   assert.deepEqual(l.now(), ['task', 'priority', 'in-progress']);
-  // A draft has no state label: what is there is read first.
+  // One that is in that state already is not written.
+  setState({ slug: 'o/r' }, 12, 'in-progress', l.run);
+  assert.equal(l.calls.filter((c) => c.startsWith('PUT')).length, 1);
+  // A draft has no state label.
   setState({ slug: 'o/r' }, 12, 'draft', l.run);
   assert.deepEqual(l.now(), ['task', 'priority']);
 });

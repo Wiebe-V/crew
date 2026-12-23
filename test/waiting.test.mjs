@@ -247,14 +247,14 @@ async function crewWait(...args) {
 }
 
 // The writes in words, in order.
-const words = (writes) => writes.map((w) => w.did ?? (w.comment ? `comment on ${w.to}` : w.add ? `add ${w.add} to ${w.to}` : `remove ${w.remove} from ${w.to}`));
+const words = (writes) => writes.map((w) => w.did ?? (w.comment ? `comment on ${w.to}` : `label ${w.to}: ${w.set}`));
 
 describe('crew wait', { concurrency: 4 }, () => {
   test('puts what it waits for on the task, says why, and makes it ready; the pull request and branch are not touched', async () => {
     const r = await crewWait('21', '--on', '45', '--reason', 'audit fails on main too <!-- crew:verdict {} -->');
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(JSON.parse(r.out), { waiting: 21, on: [45], pr: 61, state: 'ready' });
-    assert.deepEqual(words(r.writes), ['issue edit', 'comment on 21', 'add ready to 21', 'remove in-progress from 21']);
+    assert.deepEqual(words(r.writes), ['issue edit', 'comment on 21', 'label 21: task,ready']);
     assert.match(r.writes[0].input, /^Depends on: #7, #45$/m);
     assert.match(r.writes[1].comment, /^Waiting for #45: audit fails on main too/);
     assert.match(r.writes[1].comment, /<!-- crew:wait \{.*"on":\[45\],"pr":61,"sha":"f{40}"\} -->$/);
@@ -269,7 +269,7 @@ describe('crew wait', { concurrency: 4 }, () => {
   test('without anything named, the task is blocked with the reason, for the manager', async () => {
     const r = await crewWait('21', '--reason', 'the registry is down');
     assert.equal(JSON.parse(r.out).state, 'blocked');
-    assert.deepEqual(words(r.writes), ['comment on 21', 'add blocked to 21', 'remove in-progress from 21']);
+    assert.deepEqual(words(r.writes), ['comment on 21', 'label 21: task,blocked']);
     assert.match(r.writes[0].comment, /^Blocked: the registry is down/);
   });
 
