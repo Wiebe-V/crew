@@ -1614,6 +1614,42 @@ test('once the pull request it was started on has merged, a stacked branch merge
   assert.deepEqual(kinds(plan(snap({ issues, prs: [approved('old')], runs: stackedRuns(twice), ...merged }), stackCfg())), ['escalate:2']);
 });
 
+test('a stacked branch that already holds its base is reviewed without a rework, whoever merged the base in', () => {
+  const issues = [task(2, 'in-review', { deps: [1] })];
+  const merged = { stackPrs: { 10: 'MERGED' }, closed: [1] };
+  const at = (over, extra = [], state = 'in-review') => kinds(plan(snap({ issues: [{ ...issues[0], state }], prs: [pr(11, 2, { branch: 't/2-top', ...over })], runs: stackedRuns(extra), ...merged }), stackCfg()));
+  const asked = (sha, minutes = 30) => ({ role: 'rework', reason: 'stack-merged', sha, at: ago(minutes), ref: 'w2', thread: 'th2' });
+  const passed = { review: { state: 'SUCCESS', at: ago(5) } };
+  // The worker merged it in by itself, before anyone was asked to.
+  assert.deepEqual(at({ holdsStack: true }), ['review:2']);
+  assert.deepEqual(at({ holdsStack: true, ...passed }), ['merge:2']);
+  // A rework handed in on the same head, which had the base already, is done, also after two of them.
+  assert.deepEqual(at({ holdsStack: true }, [asked('sha11')]), ['review:2']);
+  assert.deepEqual(at({ holdsStack: true }, [asked('sha11'), asked('sha11', 10)]), ['review:2']);
+  // Not yet handed in: its worker is still on it.
+  assert.deepEqual(at({ holdsStack: true }, [asked('sha11')], 'in-progress'), []);
+  // The base is not in it: the rework, before a review and before a merge.
+  assert.deepEqual(at({ holdsStack: false }), ['rework:2']);
+  assert.deepEqual(at({ holdsStack: false, ...passed }), ['rework:2']);
+  // Pushed after the rework, but not the base: asked once more, and then it goes to the owner.
+  assert.deepEqual(at({ holdsStack: false, ...passed }, [asked('older')]), ['rework:2']);
+  assert.deepEqual(at({ holdsStack: false }, [asked('oldest'), asked('older', 10)]), ['escalate:2']);
+});
+
+test('while GitHub does not say what a stacked branch holds, the reworks handed out answer for it, and nothing merges early', () => {
+  const issues = [task(2, 'in-review', { deps: [1] })];
+  const asked = (sha) => [{ role: 'rework', reason: 'stack-merged', sha, at: ago(30), ref: 'w2', thread: 'th2' }];
+  for (const over of [{}, { holdsStack: null }]) {
+    const at = (more, extra = []) => kinds(plan(snap({ issues, prs: [pr(11, 2, { branch: 't/2-top', ...over, ...more })], runs: stackedRuns(extra), stackPrs: { 10: 'MERGED' }, closed: [1] }), stackCfg()));
+    const passed = { review: { state: 'SUCCESS', at: ago(5) } };
+    assert.deepEqual(at({}), ['rework:2']);
+    assert.deepEqual(at(passed), ['rework:2']);
+    assert.deepEqual(at(passed, asked('sha11')), ['rework:2']);
+    assert.deepEqual(at({}, asked('older')), ['review:2']);
+    assert.deepEqual(at(passed, asked('older')), ['merge:2']);
+  }
+});
+
 test('a stacked pull request whose dependency closed without its pull request merging waits, and never merges', () => {
   // Task #1 was cancelled and closed as not planned: its issue is closed, and pull request #10 closed unmerged.
   const approved = (sha) => pr(11, 2, { sha, branch: 't/2-top', review: { state: 'SUCCESS', at: ago(5) } });
@@ -1661,6 +1697,12 @@ test('what a task is stacked on comes from its newest reservation', async () => 
   const state = (s) => (n) => (n === 10 ? s : null);
   assert.match(stackHold(stackedRuns()[2], 'sha11', state('OPEN'), 'main'), /has not merged yet: it merges only after #10/);
   assert.match(stackHold(stackedRuns()[2], 'sha11', state('MERGED'), 'main'), /main was not merged into this branch since/);
+  // What GitHub says of the branch goes before what the markers say, but never before the state of the other pull request.
+  const moved = [...stackedRuns()[2], { role: 'rework', reason: 'stack-merged', sha: 'older', at: ago(5) }];
+  assert.equal(stackHold(stackedRuns()[2], 'sha11', state('MERGED'), 'main', 2, true), null);
+  assert.equal(stackHold(moved, 'sha11', state('MERGED'), 'main', 2, null), null);
+  assert.match(stackHold(moved, 'sha11', state('MERGED'), 'main', 2, false), /main was not merged into this branch since/);
+  assert.match(stackHold(stackedRuns()[2], 'sha11', state('OPEN'), 'main', 2, true), /has not merged yet/);
   assert.match(stackHold(stackedRuns()[2], 'sha11', state('CLOSED'), 'main', 2), /closed without merging: .*never merges\. Cancel it \(`crew cancel 2`\)/);
   assert.match(stackHold(stackedRuns()[2], 'sha11', state(null), 'main'), /cannot be found as merged/);
   assert.equal(stackHold([{ role: 'worker', at: ago(5) }], 'sha11', state('OPEN'), 'main'), null);
