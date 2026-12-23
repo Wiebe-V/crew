@@ -162,6 +162,43 @@ describe('crew run --dry-run', { concurrency: 3 }, () => {
   });
 });
 
+describe('crew agent', { concurrency: 3 }, () => {
+  const which = ['--project', folder, '--ref', 'a'.repeat(32), '--thread', 'workflow:made'];
+  const helperModel = { provider: 'p', model: 'small', effort: 'low' };
+
+  test('on the sandbox it starts one with the calls of crew run, on the small model, and looks at it', async () => {
+    const m = machine(board, { sandbox: 'Acme/tools', helperModel });
+    const started = await m.run('agent', 'start', '--project', folder, '--title', 'Trial', '--text', 'Say "hello".');
+    assert.deepEqual(JSON.parse(started.out || started.err), { ref: 'a'.repeat(32), thread: 'workflow:made' });
+    const start = m.t3().find((c) => c.args[0] === 'workflow' && c.args[1] === 'start').args;
+    const { brief, base, project, model } = JSON.parse(start[start.indexOf('--input') + 1]);
+    assert.deepEqual([brief, base, project, model.model], ['Say "hello".', 'main', folder, 'small']);
+    const looked = await m.run('agent', 'look', ...which);
+    assert.deepEqual(JSON.parse(looked.out || looked.err), { state: 'working', said: [] });
+    assert.deepEqual(writes(m), []);
+  });
+
+  test('stop cancels its run and says so when that did not work', async () => {
+    const m = machine(board, { sandbox: 'acme/tools', helperModel }, { FAKE_T3_REFUSES: 'No running T3 Code server uses it.' });
+    const r = await m.run('agent', 'stop', ...which);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /No running T3 Code server/);
+    assert.deepEqual(m.t3().map((c) => c.args.slice(0, 3)), [['workflow', 'cancel', 'a'.repeat(32)], ['thread', 'show', 'workflow:made']]);
+  });
+
+  test('it refuses any project but the sandbox, and a call that does not say which agent', async () => {
+    for (const settings of [{}, { sandbox: 'acme/other' }]) {
+      const m = machine(board, settings);
+      assert.match((await m.run('agent', 'start', '--project', folder, '--title', 'T', '--text', 'x')).err, /sandbox project only; acme\/tools is not that/);
+      assert.deepEqual([m.t3(), m.calls()], [[], []]);
+    }
+    const m = machine(board, { sandbox: 'acme/tools' });
+    assert.match((await m.run('agent', 'stop', '--project', folder)).err, /needs --ref/);
+    assert.match((await m.run('agent', 'list')).err, /Usage: crew agent/);
+    assert.deepEqual(m.t3(), []);
+  });
+});
+
 describe('crew run --once', { concurrency: 3 }, () => {
   const small = { config: { managerRounds: false }, issues: [issue(12, 'Add the field', ['task', 'ready']), issue(30, 'Which colour?', ['needs-owner'])], prs: [] };
   /** A machine on which the program runs the project. */
