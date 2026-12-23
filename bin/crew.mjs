@@ -29,11 +29,12 @@ import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs'
 import { actionText, carryOut, closingSteps, stepsOf, tickText } from '../lib/run.mjs';
 import { t3Agents } from '../lib/agents.mjs';
 import { logPath, openLog } from '../lib/run-log.mjs';
-import { takeLock } from '../lib/run-lock.mjs';
+import { EVERY, takeLock, whoIsUp } from '../lib/run-lock.mjs';
 import { endWithParent, goRound, lookAt, runCrew, stayUp, tellParent } from '../lib/stay.mjs';
+import { leaveWake, takeWake } from '../lib/wake.mjs';
 import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
-import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, withHostMessages, workerBrief } from '../lib/briefs.mjs';
+import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, measureHere, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
 import { readWorkerKey, runWithKey, useWorkerKey, withWorkerKey } from '../lib/worker-key.mjs';
@@ -755,7 +756,7 @@ const commands = {
    * `crew run --dry-run` prints each step it would take (lib/run.mjs), beside the engine that takes
    * them, so the two can be compared before anything depends on it: it prints its plan whoever runs the project
    * (`crew engine --run-by`). It stays up and goes round every project of this machine (lib/stay.mjs), or the one of
-   * --repo; it writes its log in this machine's folder and nothing else.
+   * --repo; in this machine's folder it writes its log and takes away the wakes it saw (`crew wake`), and nothing else.
    * With --once as well it is one look at one project, which writes nothing at all and needs no lock. A look reads as the `gh`
    * login, also where crew has its own App: signing in as that is a request to GitHub for a token that may write.
    */
@@ -773,7 +774,8 @@ const commands = {
       });
       return void (await tellParent({ dry: true, ...(await dryTick(ctx)) }));
     }
-    const release = await takeLock();
+    const only = typeof flags.repo === 'string' ? flags.repo : null;
+    const release = await takeLock({ wakes: only ?? EVERY });
     const log = openLog();
     log('crew', `started as process ${process.pid} (dry run)`);
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
@@ -784,8 +786,11 @@ const commands = {
       });
     }
     print(`crew run is up as process ${process.pid}. Its log: ${logPath()}\n`);
-    const args = ['run-round', '--dry-run', ...(typeof flags.repo === 'string' ? ['--repo', flags.repo] : [])];
-    await stayUp({ round: () => runCrew(`${STABLE_KIT}/bin/crew.mjs`, args), log, print });
+    const round = (woken) => {
+      const repo = woken ?? only;
+      return runCrew(`${STABLE_KIT}/bin/crew.mjs`, ['run-round', '--dry-run', ...(repo ? ['--repo', repo] : [])]);
+    };
+    await stayUp({ round, log, print, wake: () => takeWake(only) });
   },
 
   /**
@@ -801,6 +806,21 @@ const commands = {
     if (!projects.length) print('No project has a record on this machine yet. Any crew command run in its folder makes one.');
     const again = await goRound({ projects, look: lookAt(KIT, ['--dry-run']), log: openLog() });
     await tellParent({ again, version: versionReport(KIT).version ?? "the checkout's own code" });
+  },
+
+  /**
+   * Wakes whoever runs this project on this machine, after a change on the board. The program finds a sign in the machine's
+   * folder (lib/wake.mjs). crew cannot send a message to a thread, so for the engine thread it prints what to send and where.
+   * It asks GitHub nothing, so that it works while a limit of GitHub's is used up.
+   */
+  async wake({ flags }) {
+    const { slug } = repoContext(flags);
+    const { runBy, thread, schedule } = engineState({ slug });
+    // An engine thread without a schedule is sent another message, one that has it make its heartbeat.
+    const message = thread && !schedule ? { bootPrompt: BOOT_PROMPT } : { tickPrompt: TICK_PROMPT };
+    if (runBy === 'thread') return print({ repo: slug, runBy, thread, schedule, ...message, next: wakeStep(slug, { runBy, thread, schedule }) });
+    leaveWake(slug);
+    print({ repo: slug, runBy, next: wakeStep(slug, { runBy }, await whoIsUp()) });
   },
 
   /** The board in words, for the manager and the owner. */
@@ -1950,10 +1970,8 @@ const commands = {
       ...state,
       ...(runBy ? { next: scheduleStep(ctx.slug, runBy, state) } : {}),
       tickPrompt: TICK_PROMPT,
-      // The first message for a new engine thread. It carries the command's full form, so it works in a shell that
-      // does not have `crew` on its path.
       threadTitle: engineThreadTitle(ctx.slug),
-      bootPrompt: `You are the crew engine for this repository. Run \`${STABLE_CREW} role engine\`, read all of it, then do "First run".`,
+      bootPrompt: BOOT_PROMPT,
     });
   },
 
@@ -2607,12 +2625,15 @@ Read the board
                                          project (engine --run-by). --load: the load of the machines it asked for;
                                          --as program: the program asks, not the engine thread
   run --dry-run [--once]                 only prints: each step the engine would take for that, in every project of this
-                                         machine, now and at every heartbeat, with a log in run.log. One copy at a time.
+                                         machine, now, at every heartbeat and when "wake" says so, with a log in run.log.
+                                         One copy at a time.
                                          (--once: one look at one project). It starts no agent and changes nothing,
                                          whoever runs the project
   run-round --dry-run                    one round of that, which "run" starts
   run --once                             does one tick as a program, with real agents in T3 Code; only for a project that
                                          is set to the program (engine --run-by program)
+  wake                                   after a change on the board: wakes whoever runs the project on this machine, the
+                                         engine thread or the program; "next" says what is left for you to do
   show <issue>                           a task or question with its dependencies and answers
   watch [--minutes N] [--tell [<login,...>]]
                                          whether tasks could start and nothing has moved for an hour; --tell: tell the owner

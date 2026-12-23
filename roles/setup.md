@@ -283,5 +283,6 @@ A machine runs one version of crew for all its projects. `crew version` prints i
 
 - **Limits and checks** (`maxWorkers`, `checks`, `titlePattern`, ...) are in the project's `.crew/config.json`. Change them through a task, like any other change to the repository.
 - **Standing rules** for a project are in its playbook: `crew playbook`. Rules for every project on this machine are in the machine's: `crew playbook --machine`.
+- **Waking whoever runs the project**, the engine thread or the program, after a change that should hold at once: `crew wake` in the project folder, then do what `next` in its output says. It is the same for both.
 - **Stopping the crew:** disable its heartbeat (`schedule_task({ scheduledTaskId, enabled: false })`, id from `crew engine`). Workers already running finish; nothing new starts until the engine is woken.
 - **Moving to another machine:** the board is on GitHub and moves by itself. Only the engine thread and `~/.crew` are local: install crew there and do "Start the engine" again.
