@@ -11,6 +11,7 @@ const dir = mkdtempSync(join(tmpdir(), 'crew-limits-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.CREW_HOME = join(dir, 'home');
 
+const { CLOCK } = await import('../testing/clock.mjs');
 const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
 const { LimitError, limitGate, limitSaid, limitsLeft, limitText } = await import('../lib/limits.mjs');
 const { CrewError, MAX_AT_ONCE, limiter, setLimitGate, sh, shAsync } = await import('../lib/sh.mjs');
@@ -210,21 +211,22 @@ test('every brief says to go on without GitHub, then wait, and never to end as b
 const folder = join(dir, 'a project');
 mkdirSync(folder);
 for (const args of [['init', '-q'], ['remote', 'add', 'origin', 'https://github.com/acme/tools.git']]) execFileSync('git', args, { cwd: folder });
-const AT = new Date(Date.now() - 5 * 60_000).toISOString();
-const soon = new Date(Math.ceil(Date.now() / 1000) * 1000 + 12 * 60_000).toISOString();
+const AT = new Date(NOW - 5 * 60_000).toISOString();
+const soon = new Date(NOW + 12 * 60_000).toISOString();
 const task = { number: 12, title: 'Add the field', labels: ['task', 'ready'], body: '## Goal\n\nSomething.\n', comments: [], createdAt: AT, updatedAt: AT };
 
 let machines = 0;
-/** The real command on a machine of its own, on a board whose `refusals` make calls fail. */
+/** The real command on a machine of its own, on a board whose `refusals` make calls fail. Each is run a second after the one before it, however long they take. */
 function crewOn(refusals) {
   const home = join(dir, `machine ${(machines += 1)}`);
   mkdirSync(home);
   const board = join(home, 'board.json');
   const log = join(home, 'gh.log');
   writeFileSync(board, JSON.stringify({ config: {}, issues: [task], prs: [], rateLimit: { limit: 5000, remaining: 0, resetAt: soon }, refusals }));
+  let clock = NOW;
   const crew = (...args) =>
     new Promise((resolve) => {
-      execFile(process.execPath, ['--import', PRELOAD, `${briefs.KIT}/bin/crew.mjs`, ...args], { cwd: folder, encoding: 'utf8', env: { ...process.env, CREW_HOME: home, FAKE_BOARD: board, FAKE_LOG: log }, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out: out.trimEnd(), err: err.trim() }));
+      execFile(process.execPath, ['--import', PRELOAD, '--import', CLOCK, `${briefs.KIT}/bin/crew.mjs`, ...args], { cwd: folder, encoding: 'utf8', env: { ...process.env, CREW_HOME: home, FAKE_BOARD: board, FAKE_LOG: log, FAKE_NOW: String((clock += 1000)) }, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out: out.trimEnd(), err: err.trim() }));
     });
   return { crew, calls: () => logged(log).length };
 }
@@ -245,7 +247,7 @@ describe('the commands, end to end', { concurrency: 3 }, () => {
     // Another agent's command that needs GraphQL: one line, with the time.
     const merge = await crew('brief', 'reviewer', '40');
     assert.equal(merge.code, 1);
-    assert.match(merge.err, /^crew: GitHub's hourly limit for GraphQL is used up\. It resets at [\d-]+ [\d:]+ UTC, in 1[123] minutes\. [^\n]*$/);
+    assert.match(merge.err, /^crew: GitHub's hourly limit for GraphQL is used up\. It resets at [\d-]+ [\d:]+ UTC, in 12 minutes\. [^\n]*$/);
   });
 
   test('the secondary limit ends a tick the same way', async () => {

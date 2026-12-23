@@ -13,13 +13,15 @@ const dir = mkdtempSync(join(tmpdir(), 'crew-hosts-cli-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.CREW_HOME = join(dir, 'home');
 
+const { CLOCK } = await import('../testing/clock.mjs');
 const { PRELOAD, logged, written } = await import('../testing/fake-github.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { jobReportComment, marker, readMarkers } = await import('../lib/model.mjs');
 
 const SHA = 'd'.repeat(40);
 const HEAD = 'f'.repeat(40);
-const AT = new Date(Date.now() - 5 * 60_000).toISOString();
+const START = Date.now();
+const AT = new Date(START - 5 * 60_000).toISOString();
 const said = (body) => ({ body, createdAt: AT, authorAssociation: 'OWNER' });
 const issue = (number, title, labels, comments = [], body = '## Goal\n\nSomething small.\n') => ({ number, title, url: `https://example.test/${number}`, createdAt: AT, updatedAt: AT, author: { __typename: 'User', login: 'acme' }, state: 'OPEN', labels, body, comments });
 
@@ -44,7 +46,10 @@ for (const args of [['init', '-q'], ['remote', 'add', 'origin', 'https://github.
 
 const HOST = { name: 'attic-box', environmentId: 'env-1234-secret', crew: '/srv/kit/bin/crew.mjs', maxAgents: 5, projects: { 'acme/tools': { projectId: 'proj-9', roles: ['worker', 'reviewer', 'round'] } } };
 
-/** A machine of its own (its crew folder), on which each run of the command sees board `b` and is logged. */
+/**
+ * A machine of its own (its crew folder), on which each run of the command sees board `b` and is logged. Its clock is the
+ * test's: each run is a second after the one before it, however long they take. `now()` is the time of the last one.
+ */
 let machines = 0;
 function machine(b, { hosts = null, freeGb = 32 } = {}) {
   const id = (machines += 1);
@@ -55,13 +60,14 @@ function machine(b, { hosts = null, freeGb = 32 } = {}) {
   const boardFile = join(home, 'board.json');
   const set = (next) => writeFileSync(boardFile, JSON.stringify(next));
   set(b);
+  let clock = START;
   const run = (...args) =>
     new Promise((resolve) => {
-      const env = { ...process.env, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log, FAKE_FREE_GB: String(freeGb) };
-      execFile(process.execPath, ['--import', PRELOAD, `${KIT}/bin/crew.mjs`, ...args], { cwd: folder, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out: out.trimEnd(), err: err.trim() }));
+      const env = { ...process.env, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log, FAKE_FREE_GB: String(freeGb), FAKE_NOW: String((clock += 1000)) };
+      execFile(process.execPath, ['--import', PRELOAD, '--import', CLOCK, `${KIT}/bin/crew.mjs`, ...args], { cwd: folder, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out: out.trimEnd(), err: err.trim() }));
     });
   const calls = () => logged(log);
-  return { run, set, calls, comments: () => calls().map(written).filter((w) => w?.comment).map((w) => w.comment) };
+  return { run, set, calls, now: () => clock, comments: () => calls().map(written).filter((w) => w?.comment).map((w) => w.comment) };
 }
 const okay = (r) => {
   assert.equal(r.code, 0, r.err);
@@ -99,7 +105,7 @@ describe('the command, end to end', { concurrency: 3 }, () => {
     const sent = m.calls().map((c) => `${c.args.join(' ')} ${c.input}`).join('\n');
     for (const secret of [HOST.name, HOST.environmentId, HOST.crew, 'proj-9']) assert.equal(sent.includes(secret), false, secret);
 
-    const steer = said(`**New directions from the manager:**\n\nBlue.\n\n${marker('steer', { at: new Date(Date.now() + 1000).toISOString() })}`);
+    const steer = said(`**New directions from the manager:**\n\nBlue.\n\n${marker('steer', { at: new Date(m.now() + 900).toISOString() })}`);
     const then = withRun(written.slice(0, 2));
     then.issues.find((i) => i.number === 12).comments.push(steer);
     m.set(then);
@@ -163,6 +169,41 @@ describe('the command, end to end', { concurrency: 3 }, () => {
     assert.equal(p.actions.some((a) => a.do === 'start' || a.do === 'review'), false);
     assert.match(p.notes.join(' '), /Nothing new starts on this machine for now: 2\.0 GB of memory is free, and 6\.0 GB is to stay free\. Held back: .*task #12/);
   });
+
+  // ---- a review reserved only halfway -------------------------------------------------------------------------------
+
+  // Per case, by how long ago the pending status was set: what `crew next` does with the pull request, and whether
+  // `crew review-start` takes the review. It must take whatever is planned.
+  const past = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const reviewed = (kind, minutes, data) => ({ ...said(`x ${marker(kind, { ...data, sha: HEAD, at: past(minutes) })}`), createdAt: past(minutes) });
+  const byReviewer = (minutes) => reviewed('run', minutes, { role: 'reviewer', ref: 'r1', thread: 't1' });
+  const cases = [
+    ['no run marker', 5, [], null, false],
+    ['no run marker', 11, [], 'review', true],
+    ['an earlier review that was rejected', 5, [byReviewer(50), reviewed('verdict', 40, { result: 'reject' }), reviewed('handed-in', 30, {})], null, false],
+    ['an earlier review that was rejected', 11, [byReviewer(50), reviewed('verdict', 40, { result: 'reject' }), reviewed('handed-in', 30, {})], 'review', true],
+    ['a recorded reviewer', 50, [byReviewer(50)], null, false],
+    ['a verdict whose status call failed', 50, [byReviewer(50), reviewed('verdict', 11, { result: 'approve' })], 'merge', null],
+    ['a verdict that looks older, by a clock that is behind', 1, [byReviewer(1.4), reviewed('verdict', 1.2, { result: 'approve' })], 'merge', null],
+  ];
+  for (const [name, minutes, prComments, does, takes] of cases) {
+    test(`crew next and crew review-start agree on a pending status of ${minutes} minutes with ${name}`, async () => {
+      const statuses = [{ context: 'crew/review', state: 'pending', description: 'x', created_at: past(minutes) }];
+      const m = machine({ ...board({ statuses, prComments }), config: { managerRounds: false } });
+      const p = JSON.parse(okay(await m.run('next')).out);
+      assert.equal(p.actions.find((a) => a.pr === 40)?.do ?? null, does);
+      assert.equal(/The review of #40 was reserved 11 minutes ago, but no reviewer was recorded/.test(p.notes.join(' ')), does === 'review');
+      if (takes == null) return;
+      const before = m.comments().length;
+      const r = await m.run('review-start', '40');
+      assert.equal(r.code, takes ? 0 : 1, r.err);
+      if (takes) assert.equal(readMarkers([said(m.comments().at(-1))], 'run')[0].sha, HEAD);
+      else {
+        assert.match(r.err, /Someone else has the review of #40/);
+        assert.equal(m.comments().length, before);
+      }
+    });
+  }
 
   // ---- a key that may not read checks -------------------------------------------------------------------------------
 

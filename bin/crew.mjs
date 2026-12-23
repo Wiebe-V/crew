@@ -15,7 +15,7 @@ import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
-import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, runnerOf, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram } from '../lib/plan.mjs';
+import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, runnerOf, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
 import { NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, editLabels, fetchAround, fetchSnapshot, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
@@ -1760,7 +1760,9 @@ const commands = {
    * Without --ref, reserves the review of the pull request's head commit before its reviewer is started; with --ref,
    * records that reviewer. Refuses while a review of that commit is held: started within the review time limit, or
    * reserved within `startTimeoutMinutes` with no reviewer recorded, and neither cleared since with `crew review-clear`
-   * nor ended by a verdict on that commit.
+   * nor ended by a verdict on that commit. The status is set before the comment: when only the first lands, it counts
+   * as a reservation (`currentReviewRun` in lib/plan.mjs), where a comment alone would leave the review planned while
+   * this command refuses it.
    */
   async 'review-start'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
@@ -1785,9 +1787,14 @@ const commands = {
     const fresh = { headRefOid: pullNow(ctx, pr.number).headRefOid, comments: issueComments(ctx, pr.number) };
     const sha = fresh.headRefOid;
     const status = commitStatuses(ctx, sha).find((s) => s.context === REVIEW_CONTEXT);
-    const holder = reviewHolder({ sha, runs: readMarkers(fresh.comments, 'run'), verdicts: readMarkers(fresh.comments, 'verdict'), status: status ? { state: status.state, at: status.created_at } : null }, Date.now(), cfg.reviewTimeoutMinutes, cfg.startTimeoutMinutes);
+    const runs = readMarkers(fresh.comments, 'run').filter((r) => r.role === 'reviewer');
+    // As the planner reads it (lib/snapshot.mjs): with crew's own App, a status someone else set says nothing.
+    const review = status ? { state: status.state, at: status.created_at } : null;
+    const app = projectApp(ctx.slug)?.slug;
+    const says = app && review ? ownReview({ review: { ...review, creator: status.creator }, reviewRuns: runs, sha }, app).review : review;
+    const holder = reviewHolder({ sha, runs, verdicts: readMarkers(fresh.comments, 'verdict'), status: says }, Date.now(), cfg.reviewTimeoutMinutes, cfg.startTimeoutMinutes);
     const ref = typeof flags.ref === 'string' ? flags.ref : null;
-    const onHost = hostOnBoard(flags, readMarkers(fresh.comments, 'run').filter((r) => r.role === 'reviewer' && r.sha === sha));
+    const onHost = hostOnBoard(flags, runs.filter((r) => r.sha === sha));
     if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the review of #${pr.number} at ${sha.slice(0, 7)}`, holder);
     ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, { state: 'pending', context: REVIEW_CONTEXT, description: 'A crew reviewer is on it' });
     const words = ref ? 'Review started.' : 'Review reserved: a reviewer is being started.';
