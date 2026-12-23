@@ -24,6 +24,7 @@ const { lockAddress, tryLock } = await import('../lib/run-lock.mjs');
 const { CrewError } = await import('../lib/sh.mjs');
 
 const CALL = fileURLToPath(new URL('../testing/claude-call.mjs', import.meta.url));
+const KEEPER = fileURLToPath(new URL('../lib/claude-keeper.mjs', import.meta.url));
 const FAKE = fileURLToPath(new URL('../testing/fake-claude.mjs', import.meta.url));
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -211,6 +212,19 @@ describe('agents', { concurrency: 6 }, () => {
     assert.equal(more.length, 0);
     assert.deepEqual(again.args, first.args.map((a) => (a === '--session-id' ? '--resume' : a)));
     assert.equal(again.cwd, first.cwd);
+  });
+
+  test('a keeper that comes when the message was taken and the agent is done with it does not give it again', async () => {
+    const agent = await start(work('say one'));
+    await ended(agent);
+    await agents.message({ threadId: agent.thread, message: 'say two', attempt: 'a' });
+    await ended(agent);
+    // As a slower process starts it, which looked before the first one had sent the message.
+    const late = spawn(process.execPath, [KEEPER], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+    late.stdin.end(JSON.stringify({ id: agent.thread, by: 'late', command: options.command, message: 'say two', attempt: 'a' }));
+    assert.equal(await new Promise((resolve) => late.on('exit', resolve)), 0);
+    assert.deepEqual(await agents.said(agent), ['one', 'two']);
+    assert.equal(launchesOf(agent).length, 2);
   });
 
   test('a message that cannot arrive is a CrewError', async () => {
