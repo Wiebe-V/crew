@@ -1613,6 +1613,28 @@ test('a stop names the reviewer too while a review is in progress, and the pull 
   assert.deepEqual(rework.actions[0].refs, ['task-rw', 'task-r']);
 });
 
+test('the program is told of the reservations on a cancelled task that no agent was recorded for', () => {
+  const stopOf = (over) => {
+    const s = { ...snap({ requests: { 1: requests({ cancel: [{ at: ago(1) }] }) }, ...over }), jobs: over.jobs };
+    return forProgram(plan(s, cfg()).actions, s).find((a) => a.do === 'stop').unrecorded;
+  };
+  const reserved = { role: 'worker', at: ago(5) };
+  assert.deepEqual(stopOf({ issues: [task(1, 'in-progress')], runs: { 1: [reserved] } }), [{ role: 'worker', reserved: ago(5) }]);
+  assert.equal(stopOf({ issues: [task(1, 'in-progress')], runs: { 1: [reserved, { ...reserved, ref: 'w', thread: 'T', at: ago(4) }] } }), undefined);
+  assert.equal(stopOf({ issues: [task(1, 'ready')] }), undefined);
+  const review = (reviewRuns, over = {}) => stopOf({ issues: [task(1, 'in-review')], runs: working, prs: [pr(10, 1, { review: { state: 'PENDING', at: ago(5) }, reviewRuns, ...over })] });
+  const reviewer = { role: 'reviewer', ref: null, sha: 'sha10', at: ago(5) };
+  assert.deepEqual(review([reviewer]), [{ role: 'reviewer', reserved: ago(5) }]);
+  assert.equal(review([{ ...reviewer, ref: 'r' }]), undefined);
+  // Its status was set and nothing more, or it was given back.
+  assert.equal(review([]), undefined);
+  assert.equal(review([reviewer], { review: { state: 'ERROR', at: ago(4) } }), undefined);
+  const jobs = (run) => ({ 1: { reports: [{ at: ago(20) }], verdicts: [], reviewCleared: [], reviewRuns: [{ role: 'reviewer', ref: null, report: ago(20), at: ago(5), ...run }] } });
+  const job = (run) => stopOf({ issues: [{ ...task(1, 'in-review'), job: true }], runs: working, jobs: jobs(run) });
+  assert.deepEqual(job({}), [{ role: 'reviewer', reserved: ago(5), job: true }]);
+  assert.equal(job({ ref: 'r' }), undefined);
+});
+
 test('once a cancel is marked stopped it is not repeated', () => {
   const r = requests({ cancel: [{ at: ago(10), reason: 'x', draft: false }], stopped: [{ at: ago(5) }] });
   const p = plan(snap({ issues: [task(1, 'ready')], requests: { 1: r } }), cfg());
