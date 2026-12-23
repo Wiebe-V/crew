@@ -107,7 +107,7 @@ describe('crew run --dry-run', { concurrency: 3 }, () => {
     const r = await m.run('run', '--dry-run', '--once');
     assert.equal(r.code, 0, r.err);
     assert.match(r.out, /- read how busy these are: machines .*"host":"attic-box"/);
-    assert.match(r.out, /- crew next --load <what it gave>/);
+    assert.match(r.out, /- crew next --as program --load <what it gave>/);
     assert.match(r.out, /start #12 Add the field on attic-box/);
     assert.deepEqual(contents(m.home), before);
     assert.deepEqual(JSON.parse((await m.run('next')).out).loadWanted, [{ host: 'attic-box', environmentId: 'env-1' }]);

@@ -65,10 +65,10 @@ test('every action the role names, and every one the planner gives, has steps', 
 test('a plan that wants to know how busy machines are: all are read at once, and the plan is made again with that', async () => {
   const wanted = [{ host: 'attic-box', environmentId: 'env-1' }, { host: 'main machine' }];
   const { calls } = await carry(loadSteps(wanted));
-  assert.deepEqual(calls, [['load', { machines: wanted }], 'next --load {"attic-box":null}']);
+  assert.deepEqual(calls, [['load', { machines: wanted }], 'next --as program --load {"attic-box":null}']);
   assert.deepEqual([loadSteps(undefined), loadSteps([])], [[], []]);
   const text = tickText({ repo: 'a/b', at: '2026-01-01T12:00:00.000Z', p: { loadWanted: wanted, actions: [], heartbeat: 'run', notes: [] }, models });
-  assert.match(text, /- crew next\n- read how busy these are: .*attic-box.*\n- crew next --load <what it gave>\n  that plan takes the place of the one below/);
+  assert.match(text, /- crew next --as program\n- read how busy these are: .*attic-box.*\n- crew next --as program --load <what it gave>\n  that plan takes the place of the one below/);
 });
 
 // ---- start --------------------------------------------------------------------------------------------------------------
