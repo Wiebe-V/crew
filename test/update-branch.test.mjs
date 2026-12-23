@@ -1,5 +1,6 @@
 // An approved pull request whose commit has no run of a required check: the planner has GitHub merge the base branch in,
-// or sends its worker, and `crew update-branch` asks once for each commit, also when two turns run at the same time.
+// or sends its worker, and `crew update-branch` asks once for each commit, also when two turns run at the same time. It
+// does the same for a finished one that is behind; when that is planned is in test/plan.test.mjs.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG, readMarkers } from '../lib/model.mjs';
@@ -91,6 +92,9 @@ test('an update that cannot help is not asked for, and the note says so', () => 
   assert.deepEqual(planned({ updates: [{ sha: OLD, at: ago(300) }] }).did, [update]);
   // Two turns that overlapped left two markers for one update.
   assert.deepEqual(planned({ updates: [{ sha: OLD, at: ago(300) }, { sha: OLD, at: ago(300) }] }).did, [update]);
+  // Nor do those count that brought it up to date before a review.
+  const before = ['1', '2', '3'].map((c) => ({ sha: c.repeat(40), for: 'review', at: ago(300) }));
+  assert.deepEqual(planned({ updates: before }).did, [update]);
   const twice = planned({ updates: [{ sha: OLD, at: ago(300) }, { sha: 'd'.repeat(40), at: ago(200) }] });
   assert.deepEqual(twice.did, []);
   assert.match(twice.notes, /no run of lint.*brought up to date 2 times/);
@@ -153,6 +157,31 @@ test('it asks nothing for another commit, a draft or one that is not approved', 
   const gh = github();
   for (const over of [{ sha: OLD }, { isDraft: true }, { review: null }, { review: { state: 'FAILURE', at: ago(1) } }]) assert.equal(ask(gh, { pr: pr(over) }).updated, false);
   assert.deepEqual([gh.asked, gh.comments()], [[], []]);
+});
+
+test('a finished pull request is updated without an approval, and its marker says what for', () => {
+  const waits = { review: null, handIns: [] };
+  const gh = github();
+  assert.deepEqual(ask(gh, { pr: pr(waits), task: task('in-review') }), { updated: true });
+  assert.deepEqual(gh.asked, [SHA]);
+  assert.deepEqual(readMarkers(gh.comments(), 'update').map((m) => [m.sha, m.for]), [[SHA, 'review']]);
+  assert.match(gh.comments()[0].body, /main has changed files that this pull request changes too.*stays handed in/);
+  assert.equal(ask(gh, { pr: pr(waits), task: task('in-review') }).updated, false);
+});
+
+test('what changed since the plan is looked at again: a worker, a reviewer or a verdict on it stops the update', () => {
+  const gh = github();
+  const reserved = (minutes) => ({ review: { state: 'PENDING', at: ago(minutes) }, reviewRuns: [{ role: 'reviewer', sha: SHA, at: ago(minutes) }] });
+  const no = (over, state = 'in-review') => assert.equal(ask(gh, { pr: pr({ review: null, ...over }), task: task(state), now: Date.parse(NOW) }).updated, false, JSON.stringify([over, state]));
+  no({}, 'in-progress');
+  no({}, 'ready');
+  no({ fork: true });
+  no({ verdicts: [{ result: 'reject', sha: OLD, at: ago(5) }], handIns: [{ sha: OLD, at: ago(50) }] });
+  no({ review: { state: 'PENDING', at: ago(5) }, reviewRuns: [{ role: 'reviewer', ref: 'r', sha: SHA, at: ago(5) }] });
+  no(reserved(2));
+  assert.deepEqual([gh.asked, gh.comments()], [[], []]);
+  // A reservation that got no reviewer in time holds nothing.
+  assert.equal(ask(gh, { pr: pr(reserved(DEFAULT_CONFIG.startTimeoutMinutes + 1)), task: task('in-review'), now: Date.parse(NOW) }).updated, true);
 });
 
 test('a refusal of GitHub\'s is an error, and the commit is not asked for again', () => {

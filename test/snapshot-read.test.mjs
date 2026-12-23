@@ -277,14 +277,14 @@ test('the files both sides changed are read for a pull request that waits for a 
     const fake = fakeGitHub(b);
     const snap = await fetchSnapshot(ctx, cfg, io(fake));
     const asked = fake.calls.flatMap((c) => c.args.filter((a) => a.includes('/compare/'))).length;
-    return { outdated: snap.prs[0].outdated, asked, did: planOf(snap).actions.filter((a) => a.pr === 40).map((a) => a.reason ?? a.do) };
+    return { outdated: snap.prs[0].outdated, asked, did: planOf(snap).actions.filter((a) => a.pr === 40).map((a) => (a.do === 'rework' ? a.reason : a.do)) };
   };
   const ours = { ahead_by: 1, files: ['src/a.js', 'src/old.js'] };
   // Not behind at all: one request.
   assert.deepEqual(await read({}), { outdated: [], asked: 1, did: ['review'] });
   // Behind, on other files only, and behind on its own.
   assert.deepEqual(await read({ [`${head}...main`]: { ahead_by: 2, files: ['src/b.js'] }, [`main...${head}`]: ours }), { outdated: [], asked: 2, did: ['review'] });
-  assert.deepEqual(await read({ [`${head}...main`]: { ahead_by: 2, files: ['src/old.js', 'src/b.js'] }, [`main...${head}`]: ours }), { outdated: ['src/old.js'], asked: 2, did: ['outdated'] });
+  assert.deepEqual(await read({ [`${head}...main`]: { ahead_by: 2, files: ['src/old.js', 'src/b.js'] }, [`main...${head}`]: ours }), { outdated: ['src/old.js'], asked: 2, did: ['update-branch'] });
   // It conflicts, or is approved: nothing to look up.
   assert.deepEqual(await read({}, { mergeable: 'CONFLICTING' }), { outdated: undefined, asked: 0, did: ['conflict'] });
   assert.equal((await read({}, { statusCheckRollup: [{ __typename: 'StatusContext', context: 'crew/review', state: 'SUCCESS' }] })).asked, 0);

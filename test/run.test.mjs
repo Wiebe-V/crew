@@ -315,6 +315,9 @@ test('merge asks for a new plan only when it merged; close does not', async () =
 test('update-branch is one command, for the commit the plan saw, and asks for no new plan', async () => {
   const done = await carry({ do: 'update-branch', pr: 40, issue: 12, title: 'x', sha: SHA });
   assert.deepEqual([done.calls, done.again], [[`update-branch 40 --sha ${SHA}`], false]);
+  // The same for a finished pull request that is only behind: no agent is started or told anything.
+  const behind = await carry({ do: 'update-branch', pr: 40, issue: 12, title: 'x', sha: SHA, reason: 'outdated', detail: 'main has since changed files it changes too: a.js.' });
+  assert.deepEqual([behind.calls, behind.again], [[`update-branch 40 --sha ${SHA}`], false]);
 });
 
 test('fix-main, chore and release are one command each', async () => {
