@@ -11,6 +11,9 @@ import { after, describe, test } from 'node:test';
 const CREW = fileURLToPath(new URL('../bin/crew.mjs', import.meta.url));
 const windowsOnly = process.platform === 'win32' ? false : 'only Windows refuses to rename a folder in use';
 const dir = mkdtempSync(join(tmpdir(), 'crew-trash-'));
+// How long anything here waits for another process. Only there to end a test that hangs: with the whole suite running on a
+// busy machine, processes take many times as long to start as alone.
+const WAIT_MS = 5 * 60_000;
 // Processes a failed test may have left; each is one this file started.
 const started = new Set();
 const stop = (pid) => {
@@ -64,7 +67,7 @@ if (process.env.STEPS && /crew\\.mjs$/.test(process.argv[1] ?? '')) {
     const file = process.env.STEPS + '/' + name;
     if (existsSync(file)) return; // only the first time
     writeFileSync(file, '');
-    for (const end = Date.now() + 60_000; !existsSync(file + '.go') && Date.now() < end; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    for (const end = Date.now() + ${WAIT_MS}; !existsSync(file + '.go') && Date.now() < end; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   };
   fs.mkdirSync = (p, o) => {
     if (/leftovers.*t__/.test(p)) step('mkdir');
@@ -82,7 +85,7 @@ if (process.env.HOLD && /trash\\.mjs$/.test(process.argv[1] ?? '')) {
     if (left === 0) {
       fs.writeFileSync(process.env.HOLD + '.part', String(process.pid));
       fs.renameSync(process.env.HOLD + '.part', process.env.HOLD);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${WAIT_MS});
     }
     left -= 1;
     unlinkSync(p);
@@ -92,9 +95,9 @@ syncBuiltinESMExports();
 `);
 
 async function until(what, fn) {
-  const end = Date.now() + 30_000;
+  const end = Date.now() + WAIT_MS;
   while (!fn()) {
-    assert.ok(Date.now() < end, `waited 30 seconds for: ${what}`);
+    assert.ok(Date.now() < end, `waited ${WAIT_MS / 60_000} minutes for: ${what}`);
     await new Promise((r) => setTimeout(r, 25));
   }
 }
@@ -241,6 +244,19 @@ describe('crew cleanup', { concurrency: 4 }, () => {
     assert.equal(readFileSync(join(p.trash, 'not-from-crew', 'mine.txt'), 'utf8'), 'mine');
     await until('its notes to be gone', () => !readdirSync(join(p.home, 'crew', 'trash')).length);
     assert.equal((await p.cleanup()).deletingInBackground, undefined);
+  });
+
+  test('the number of a process that was stopped while it emptied the trash holds nothing back when another program has it', async () => {
+    const p = project();
+    const path = p.tree('t/10-number');
+    // As a stopped process left it when the lock was a file with its number, which this program now has.
+    mkdirSync(join(p.home, 'crew', 'trash'), { recursive: true });
+    writeFileSync(join(p.home, 'crew', 'trash', 'emptying.pid'), String(process.pid));
+    const done = join(p.home, 'done');
+    assert.equal((await p.cleanup({ DONE: done })).removed.length, 1);
+    assert.equal(existsSync(path), false);
+    await until('the emptying to end', () => existsSync(done));
+    assert.deepEqual(p.inTrash(), []);
   });
 
   test('changes left in a worktree are saved before it goes', async () => {

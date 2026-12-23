@@ -162,6 +162,7 @@ test('the address of the lock fits every system, however long the path of the fo
   assert.match(lockAddress(home, 'win32'), /^\\\\\.\\pipe\\crew-run-[0-9a-f]{24}$/);
   assert.match(lockAddress(home, 'linux'), /^\/tmp\/crew-run-[0-9a-f]{24}\.sock$/);
   assert.notEqual(lockAddress(home, 'win32'), lockAddress(dir, 'win32'));
+  for (const system of ['win32', 'linux']) assert.notEqual(lockAddress(home, system, 'trash'), lockAddress(home, system), 'each lock has its own');
 });
 
 // ---- the command --------------------------------------------------------------------------------------------------
