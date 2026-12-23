@@ -108,6 +108,8 @@ test('Linux: the service has the PATH it was set up with, and special characters
   assert.match(m.text(), /^Environment="PATH=\/opt\/my tools:\/usr\/bin"$/m);
   assert.match(m.text(), /^ExecStart="\/usr\/bin\/node" "\/home\/ann\/50%% \$\$HOME\/bin\/crew\.mjs" run /m);
   assert.match(m.text(), /^WantedBy=default\.target$/m);
+  // Else systemd would end the agents crew run started when it is stopped.
+  assert.match(m.text(), /^\[Service\]\n(?:.+\n)*KillMode=process$/m);
   assert.equal(state.command, '"/usr/bin/node" "/home/ann/50% $HOME/bin/crew.mjs" run --dry-run --repo acme/tools');
 });
 

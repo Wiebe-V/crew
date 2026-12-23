@@ -15,6 +15,8 @@ const LOG = join(dir, 'claude.log');
 Object.assign(process.env, { CREW_HOME: join(dir, 'crew home'), FAKE_CLAUDE_LOG: LOG, FAKE_CLAUDE_SESSIONS: join(dir, 'sessions') });
 // crew run by an agent: its own settings, and the owner's.
 Object.assign(process.env, { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'outer', CLAUDE_EFFORT: 'max', T3CODE_THREAD_ID: 'outer', CREW_PINNED: 'somewhere', CREW_AGENT: 'outer', CLAUDE_CONFIG_DIR: join(dir, 'config'), ANTHROPIC_BASE_URL: 'https://example.test' });
+// Where T3 Code is goes along (below), and whoever runs the tests may be in it.
+for (const name of ['T3CODE_HOME', 'T3CODE_CLI_PATH']) delete process.env[name];
 mkdirSync(process.env.FAKE_CLAUDE_SESSIONS);
 
 const { claudeAgents, envFor, findClaude } = await import('../lib/claude.mjs');
@@ -502,7 +504,7 @@ test('`claude` is found on the PATH, else where its installer puts it, and runs 
 });
 
 test('the settings of the owner go along, those of the agent that runs crew do not', () => {
-  const owner = { PATH: 'x', CLAUDE_CONFIG_DIR: 'c', CLAUDE_CODE_OAUTH_TOKEN: 't', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_SKIP_BEDROCK_AUTH: '1', CLAUDE_CODE_GIT_BASH_PATH: 'b', ANTHROPIC_API_KEY: 'k', T3CODE_HOME: 'h' };
+  const owner = { PATH: 'x', CLAUDE_CONFIG_DIR: 'c', CLAUDE_CODE_OAUTH_TOKEN: 't', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_SKIP_BEDROCK_AUTH: '1', CLAUDE_CODE_GIT_BASH_PATH: 'b', ANTHROPIC_API_KEY: 'k', T3CODE_HOME: 'h', T3CODE_CLI_PATH: 'f' };
   const agent = { CLAUDECODE: '1', CLAUDE_PID: '1', CLAUDE_CODE_SESSION_ID: 's', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CODE_MESSAGING_TOKEN: 't', CLAUDE_CODE_EFFORT_LEVEL: 'max', CLAUDE_CODE_ENTRYPOINT: 'e', AI_AGENT: 'a', T3CODE_THREAD_ID: 't', ELECTRON_RUN_AS_NODE: '1', CREW_AGENT: 'a', CREW_PINNED: 'p' };
   assert.deepEqual(envFor({ ...owner, ...agent }), owner);
 });

@@ -11,9 +11,10 @@
 // default branch's, `steps` (the after-merge status by commit), `branchRuns` (the CI runs on commits of the default branch) with `workflows` (`{ id, name }`), `history` (its newest commits), `cards` (of the GitHub Project),
 // `keys` (what GitHub tells of each key, by who calls: `{ login, worker }`, see `rightsOf`), and
 // `refuse(args)`, which makes a call fail with what it returns, and `elsewhere`, the boards of other repositories by
-// `owner/name`.
+// `owner/name`. With FAKE_LIVE the program keeps what is written on the board (`apply`); without it, writes change nothing.
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const hash = (text) => createHash('sha256').update(text).digest('hex');
@@ -271,6 +272,72 @@ export function answer(b, args, input = '', who = 'login') {
   return out('', `unexpected request: ${args.join(' ')}`, 1);
 }
 
+/**
+ * Does on the board what a writing call asks, for a test in which the board goes on by itself (FAKE_LIVE). Returns what
+ * GitHub answers to one that makes something, or null. `origin` on the board is the repository pull requests come from.
+ */
+export function apply(b, args, input) {
+  const at = new Date().toISOString();
+  const all = [...b.issues, ...(b.prs ?? [])];
+  const item = (n) => all.find((i) => i.number === Number(n));
+  const next = () => Math.max(...all.map((i) => i.number)) + 1;
+  const after = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
+  const close = (i) => Object.assign(i, { state: 'CLOSED', closedAt: at, updatedAt: at });
+  const [a, c, n] = args;
+  if (a === 'issue' && c === 'close') return void close(item(n));
+  if (a === 'issue' && c === 'create') {
+    const number = next();
+    b.issues.push({ number, title: after('--title'), labels: after('--label').split(','), body: input, comments: [], state: 'OPEN', createdAt: at, updatedAt: at });
+    return `https://example.test/${number}`;
+  }
+  if (a === 'pr' && c === 'merge') {
+    const pr = item(n);
+    if (pr.headRefOid !== after('--match-head-commit')) throw new Error('merged another commit than its head');
+    Object.assign(pr, { state: 'MERGED', updatedAt: at, mergeCommit: { oid: 'c'.repeat(40) } });
+    return void pr.closingIssuesReferences.forEach((i) => close(item(i.number)));
+  }
+  const method = after('-X');
+  if (a !== 'api' || !method || method === 'GET') return null;
+  const path = args.find((x) => x.startsWith('repos/')).split('?')[0].split('/').slice(3);
+  const sent = input ? JSON.parse(input) : {};
+  if (path[0] === 'pulls' && method === 'POST') {
+    const number = next();
+    const headRefOid = execFileSync('git', ['rev-parse', sent.head], { cwd: b.origin, encoding: 'utf8' }).trim();
+    b.prs.push({ number, title: sent.title, url: `https://example.test/pr/${number}`, body: sent.body, headRefName: sent.head, baseRefName: sent.base, headRefOid, isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', state: 'OPEN', createdAt: at, updatedAt: at, comments: [], closingIssuesReferences: [...sent.body.matchAll(/Closes #(\d+)/g)].map((m) => ({ number: Number(m[1]) })) });
+    return { number, html_url: `https://example.test/pr/${number}` };
+  }
+  if (path[0] === 'statuses') {
+    const key = (b.prs ?? []).some((p) => p.headRefOid === path[1]) ? 'prStatuses' : 'statuses';
+    b[key] = [{ ...sent, created_at: at }, ...(b[key] ?? []).filter((s) => s.context !== sent.context)];
+  }
+  if (path[0] !== 'issues' || !path[2]) return null;
+  const i = item(path[1]);
+  i.updatedAt = at;
+  if (path[2] === 'comments') i.comments.push({ body: sent.body, createdAt: at, authorAssociation: 'OWNER' });
+  else if (method === 'DELETE') i.labels = i.labels.filter((l) => l !== decodeURIComponent(path[3]));
+  else i.labels = method === 'PUT' ? sent.labels : [...new Set([...(i.labels ?? []), ...sent.labels])];
+  return null;
+}
+
+/** Runs `fn` while no other call to this GitHub does: a live board is read and written by one at a time. */
+async function alone(file, fn) {
+  const lock = `${file}.lock`;
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (e) {
+      if (!['EEXIST', 'EPERM'].includes(e.code)) throw e;
+      await new Promise((resolve) => setTimeout(resolve, 5 + Math.random() * 20));
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    rmSync(lock, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 /** What a call wrote, or null: `{ to, comment }`, `{ to, add }`, `{ to, remove }`, `{ to, set }` (all its labels), else its method and path or its words. */
 export function written({ args, input }) {
   const at = args.indexOf('-X');
@@ -289,6 +356,9 @@ export function written({ args, input }) {
 /** The file to load before crew (`--import`), after which every `gh` it starts is this program. FAKE_BOARD names the board's file, FAKE_LOG where to log each call. */
 export const PRELOAD = new URL('./preload.mjs', import.meta.url).href;
 
+/** The environment of a machine without T3 Code, whose home folder is `home`: agents, which get no T3CODE_CLI_PATH, find none there either. */
+export const noT3 = (home) => ({ FAKE_NO_T3: '1', HOME: home, USERPROFILE: home, T3CODE_HOME: `${home}/.t3`, T3CODE_CLI_PATH: `${home}/.t3/bin/t3.cmd` });
+
 /** The calls logged in a file: `[{ args, input, as }]`, `as` being 'worker' for one made with a fine-grained key, as the workers' is, and 'app' for one with another token. */
 export const logged = (file) => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
@@ -298,13 +368,26 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const token = process.env.GH_TOKEN;
   const who = !token ? 'login' : token.startsWith('github_pat_') ? 'worker' : 'app';
   if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ args, input, as: who })}\n`);
-  const board = JSON.parse(readFileSync(process.env.FAKE_BOARD, 'utf8'));
+  const file = process.env.FAKE_BOARD;
+  const live = Boolean(process.env.FAKE_LIVE);
+  let made = null;
+  const board = live
+    ? await alone(file, () => {
+        const b = JSON.parse(readFileSync(file, 'utf8'));
+        made = apply(b, args, input);
+        if (written({ args, input })) {
+          writeFileSync(`${file}.new`, JSON.stringify(b));
+          renameSync(`${file}.new`, file);
+        }
+        return b;
+      })
+    : JSON.parse(readFileSync(file, 'utf8'));
   // A refusal in a file: the first of `refusals` whose `match` is in the call, until a call names its limit.
   const hit = (board.refusals ?? []).find((r) => (!r.as || r.as === who) && args.join(' ').includes(r.match) && !(r.except && args.join(' ').includes(r.except)));
   // gh does not do this; if it, or anything it calls, ever repeats its token, crew must not pass it on (FAKE_LEAK).
   const leak = process.env.FAKE_LEAK && args[0] === 'pr' ? { stderr: `bad credentials: ${token} ${token}` } : null;
   const bad = leak ?? hit;
-  const r = bad ? { status: 1, stdout: bad.stdout ?? '', stderr: bad.stderr } : answer(board, args, input, who);
+  const r = bad ? { status: 1, stdout: bad.stdout ?? '', stderr: bad.stderr } : made ? { status: 0, stdout: typeof made === 'string' ? made : JSON.stringify(made), stderr: '' } : answer(board, args, input, who);
   process.stdout.write(r.stdout);
   process.stderr.write(r.stderr);
   process.exitCode = r.status;
