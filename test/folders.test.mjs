@@ -41,8 +41,8 @@ function project(name) {
   git(['remote', 'add', 'origin', origin]);
   git(['commit', '-q', '--allow-empty', '-m', 'Start']);
   git(['push', '-q', 'origin', 'main']);
-  const tree = (id) => {
-    const path = join(dir, name, '.t3', 'worktrees', 'tools', id);
+  const tree = (id, folder = join(dir, name, '.t3', 'worktrees', 'tools')) => {
+    const path = join(folder, id);
     git(['worktree', 'add', '-q', '--detach', path]);
     return path;
   };
@@ -122,6 +122,29 @@ test('from the first command in a worktree to its end: what is known of each fol
   assert.equal(readdirSync(join(home, 'worktrees', 'acme__tools')).length, 1, 'what is gone is forgotten');
 });
 
+test('a worktree in crew\'s own folder stays while its run goes on, and goes once that has ended', async () => {
+  const p = project('own');
+  const folder = join(home, 'worktrees', 'acme__own');
+  const [working, reviewed] = ['working', 'reviewed'].map((id) => p.tree(id, folder));
+  const sha = p.git(['rev-parse', 'HEAD']);
+  const board = {
+    issues: [issue(12, ['task', 'in-progress'], run('worker', 0)), issue(15, ['task', 'in-review'], run('worker', -40))],
+    prs: [pull(45, 15, sha, { comments: run('reviewer', 0, { sha }) })],
+  };
+  await p.crew(['brief', 'worker', '12'], { board, cwd: working });
+  await p.crew(['brief', 'reviewer', '45'], { board, cwd: reviewed });
+  // Both are clean, on a commit of the base branch and old enough: only what is noted of them tells them apart.
+  const later = { ...board, prs: [{ ...board.prs[0], comments: [...board.prs[0].comments, said(`No. ${marker('verdict', { sha, result: 'reject', at: at(240) })}`, 240)] }] };
+  const { removed, kept } = JSON.parse((await p.crew(['cleanup'], { board: later, minutes: 300 })).out);
+  assert.deepEqual(removed.map(nameOf), ['reviewed']);
+  assert.match(removed[0].reason, /its verdict is given/);
+  assert.match(byName(kept).working.why, /#12 is in progress, and its run has not ended/);
+  assert.deepEqual([working, reviewed].map((path) => existsSync(path)), [true, false]);
+  // The notes lie beside the worktrees: the one of what is gone is forgotten, the other is still there.
+  assert.equal(folderNote(p.slug, working).runs[0].issue, 12);
+  assert.equal(readdirSync(folder).filter((f) => f.endsWith('.json')).length, 1);
+});
+
 test('thirty worktrees cost GitHub one request, whatever runs they are of', async () => {
   const p = project('many');
   const sha = p.git(['rev-parse', 'HEAD']);
@@ -172,7 +195,7 @@ test('a brief read again changes nothing, and a rework is noted anew each round'
   assert.deepEqual(folderNote(where.slug, other).runs, []);
   // Git, the shell and Windows each write a folder their own way.
   if (process.platform === 'win32') assert.equal(folderNote(where.slug, root.toUpperCase().replace(/\\/g, '/')).runs.length, 2);
-  // Only where T3 Code puts worktrees: nothing else is ever cleared.
+  // Only where T3 Code or crew puts worktrees: nothing else is ever cleared.
   noteRun({ slug: where.slug, root: dir }, { role: 'worker', issue: 7 });
   assert.equal(folderNote(where.slug, dir), null);
 });
