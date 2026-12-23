@@ -178,6 +178,7 @@ describe('the command, end to end', { concurrency: 3 }, () => {
     ['an earlier review that was rejected', 11, [byReviewer(50), reviewed('verdict', 40, { result: 'reject' }), reviewed('handed-in', 30, {})], 'review', true],
     ['a recorded reviewer', 50, [byReviewer(50)], null, false],
     ['a verdict whose status call failed', 50, [byReviewer(50), reviewed('verdict', 11, { result: 'approve' })], 'merge', null],
+    ['a verdict that looks older, by a clock that is behind', 1, [byReviewer(1.4), reviewed('verdict', 1.2, { result: 'approve' })], 'merge', null],
   ];
   for (const [name, minutes, prComments, does, takes] of cases) {
     test(`crew next and crew review-start agree on a pending status of ${minutes} minutes with ${name}`, async () => {
