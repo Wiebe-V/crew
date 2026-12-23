@@ -55,7 +55,8 @@ function server({ threads = {}, on = () => null, helped = () => {} } = {}) {
       const list = threads[id];
       if (!list) return no(`Thread ${id} is no longer available. Thread ids belong to one environment: for a thread on a linked one, ...`);
       const now = list.length > 1 ? list.shift() : list[0];
-      return ok({ thread: { pendingRequestCount: 0, ...(typeof now === 'string' ? { status: now } : now) }, messages: sent[id] ?? [] });
+      const thread = typeof now === 'string' ? { status: now } : now;
+      return ok({ thread: { pendingRequestCount: 0, activeRunId: thread.status === 'running' ? 'run:1' : null, ...thread }, messages: sent[id] ?? [] });
     }
     if (what === 'thread' && verb === 'start') return ok({ threadId: 'opened-1' });
     return ok([]);
@@ -317,6 +318,18 @@ test('message to an agent at work: a helper steers it, and it counts once it is 
   assert.ok(s.started()[0].brief.includes(`\n${text}\n`));
   const lost = server({ threads: { [THREAD]: ['running'] } });
   await assert.rejects(lost.agents().message({ threadId: THREAD, message: text }), (e) => e instanceof CrewError && /did not arrive/.test(e.message));
+});
+
+test('message to an agent that only waits for a command in the background: a new turn, since T3 Code steers a running one only', async () => {
+  for (const waits of [background, unmarked]) {
+    const s = server({ threads: { [THREAD]: [waits] } });
+    assert.deepEqual(await s.agents().message({ threadId: THREAD, message: 'Rework it.', attempt: 'a' }), { ref: runId(1) });
+    assert.deepEqual(s.started().map((x) => x.thread), [{ threadId: THREAD }]);
+  }
+  // Its turn ends while the helper is on its way.
+  const s = server({ threads: { [THREAD]: ['running'] }, helped: (brief, { threads }) => (threads[THREAD] = [unmarked]) });
+  assert.deepEqual(await s.agents().message({ threadId: THREAD, message: 'Rework it.', attempt: 'a' }), { ref: runId(2) });
+  assert.deepEqual(s.started().map((x) => x.thread), [undefined, { threadId: THREAD }]);
 });
 
 test('a text too long for the command line goes through stdin, whole', async () => {
