@@ -6,7 +6,7 @@
 // lastEditedAt?, createdAt, updatedAt, closedAt?, readyAt? }` (`readyAt`: when it was labelled ready); a comment: `{ body, createdAt, updatedAt?, id?, authorAssociation,
 // author? }`. A pull request as GraphQL gives it, with `comments` and `statusCheckRollup` as plain lists. What was left
 // out is by the owner. Also: `config` (the settings on the default branch), `files` (other files there, by path), `sha`
-// (its head), `base` (that commit with its checks, as GraphQL gives it), `statuses` (of a commit of it), `rights` (login to permission), `compared`, `visibility`, `limited` (a key
+// (its head), `base` (that commit with its checks, as GraphQL gives it), `statuses` (of a commit of it), `rights` (login to permission), `rules` (the names of the checks the default branch's ruleset requires) and `protection` (those of its branch protection), `compared`, `visibility`, `limited` (a key
 // that may not read checks) with `prStatuses`, `jobs` and `actions` of the pull requests' commits and `baseJobs` of the
 // default branch's, `steps` (the after-merge status by commit), `cards` (of the GitHub Project),
 // `keys` (what GitHub tells of each key, by who calls: `{ login, worker }`, see `rightsOf`), and
@@ -105,6 +105,9 @@ function rest(b, path) {
   // says otherwise. `null` there: GitHub does not know one of the two.
   if ((m = /^compare\/(.+)$/.exec(p))) return b.compared?.[m[1]] === null ? none : ok(b.compared?.[m[1]] ?? { ahead_by: 0, behind_by: 0, files: [] });
   if (p === 'rulesets') return ok([]);
+  // What `--jq` leaves of these two (`ruledChecks` in lib/reads.mjs).
+  if (/^rules\/branches\/[^/]+$/.test(p)) return ok(b.rules ?? []);
+  if (/^branches\/[^/]+$/.test(p)) return ok(b.protection ?? []);
   if (p === 'actions/runs') {
     if (!isHead(get('head_sha'))) return ok({ workflow_runs: b.baseJobs ? [{ id: 9, workflow_id: 1, event: 'push', run_number: 9 }] : [] });
     // The older run of the same workflow failed, and does not count.

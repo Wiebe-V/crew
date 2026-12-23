@@ -290,6 +290,37 @@ test('the files both sides changed are read for a pull request that waits for a 
   assert.equal((await read({}, { statusCheckRollup: [{ __typename: 'StatusContext', context: 'crew/review', state: 'SUCCESS' }] })).asked, 0);
 });
 
+test('what a check without a run needs is read only for an approved pull request that lacks one', async () => {
+  const head = 'f'.repeat(40);
+  const review = { __typename: 'StatusContext', context: 'crew/review', state: 'SUCCESS', createdAt: at(60) };
+  const ran = (name, status = 'COMPLETED') => ({ __typename: 'CheckRun', name, status, conclusion: status === 'COMPLETED' ? 'SUCCESS' : null, completedAt: null });
+  const read = async (requiredChecks, checks, over = {}, more = {}) => {
+    const b = { ...board(), rules: ['crew/review', 'ruled'], protection: ['guarded'], compared: { [`${head}...main`]: { ahead_by: 3, files: [] } }, ...more };
+    Object.assign(b.prs[0], { mergeStateStatus: 'CLEAN', statusCheckRollup: [review, ...checks], ...over });
+    const fake = fakeGitHub(b);
+    const mine = { ...cfg, requiredChecks };
+    const snap = await fetchSnapshot(ctx, mine, io(fake));
+    const asked = fake.calls.map((c) => c.op).filter((op) => /^(compare|rules|branches)\//.test(op)).map((op) => op.split('?')[0]).sort();
+    return { asked, did: plan({ ...snap, now: NOW }, mine).actions.filter((a) => a.pr === 40).map((a) => a.reason ?? a.do) };
+  };
+  const [compare, rules] = [`compare/${head}...main`, ['branches/main', 'rules/branches/main']];
+  // Everything required has run: nothing is asked.
+  assert.deepEqual(await read(['ci'], [ran('ci')]), { asked: [], did: ['merge'] });
+  assert.deepEqual(await read(['ci'], [ran('ci', 'IN_PROGRESS')]), { asked: [], did: [] });
+  // The project's own setting names it.
+  assert.deepEqual(await read(['ci'], []), { asked: [compare], did: ['update-branch'] });
+  assert.deepEqual(await read(['ci'], [], { mergeable: 'CONFLICTING' }), { asked: [], did: ['outdated'] });
+  // Only the base branch's rules name them, by a ruleset or by branch protection.
+  const blocked = { mergeStateStatus: 'BLOCKED' };
+  assert.deepEqual(await read([], [ran('guarded')], blocked), { asked: [...rules, compare].sort(), did: ['update-branch'] });
+  assert.deepEqual(await read([], [ran('ruled')], blocked), { asked: [...rules, compare].sort(), did: ['update-branch'] });
+  assert.deepEqual(await read([], [ran('ruled'), ran('guarded')], blocked), { asked: rules, did: ['merge'] });
+  // Not approved: it is not merged now, so nothing is asked but what its review needs.
+  assert.ok(!(await read(['ci'], [], { ...blocked, statusCheckRollup: [] })).did.includes('update-branch'));
+  // A key that sees only some checks cannot tell that one did not run.
+  assert.deepEqual((await read([], [], blocked, { limited: true, prStatuses: [{ context: 'crew/review', state: 'success', created_at: at(60) }], jobs: [] })).asked, []);
+});
+
 test('whether a stacked branch holds the merge of the pull request it was started on is asked once for each head', async () => {
   const merge = 'e'.repeat(40);
   const [head, next] = ['f'.repeat(40), '9'.repeat(40)];
