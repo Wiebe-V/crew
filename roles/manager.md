@@ -100,7 +100,7 @@ The engine is a thread in T3 Code or a program, whichever the owner set for this
 
 **Run `crew wake`, and do what `next` in its output says.**
 
-The program finds the sign that command leaves, so `next` then asks nothing of you. A thread needs a message, which crew cannot send: `next` gives the calls to make, with `tickPrompt` as the message, word for word. Where neither is there to wake, `next` says that and what to do. Wake it once, after your last change, not after each.
+The program finds the sign that command leaves, so `next` then asks nothing of you. A thread needs a message, which crew cannot send: `next` gives the calls to make and names the message, which the same output holds: send it word for word. Where neither is there to wake, `next` says that and what to do. Wake it once, after your last change, not after each.
 
 ## When the owner changes their mind about work under way
 

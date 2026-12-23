@@ -33,7 +33,7 @@ import { endWithParent, goRound, lookAt, runCrew, stayUp, tellParent } from '../
 import { leaveWake, takeWake } from '../lib/wake.mjs';
 import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
-import { CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief } from '../lib/briefs.mjs';
+import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
 import { readWorkerKey, runWithKey, useWorkerKey, withWorkerKey } from '../lib/worker-key.mjs';
@@ -743,7 +743,9 @@ const commands = {
   async wake({ flags }) {
     const { slug } = repoContext(flags);
     const { runBy, thread, schedule } = engineState({ slug });
-    if (runBy === 'thread') return print({ repo: slug, runBy, thread, schedule, tickPrompt: TICK_PROMPT, next: wakeStep(slug, { runBy, thread, schedule }) });
+    // An engine thread without a schedule is sent another message, one that has it make its heartbeat.
+    const message = thread && !schedule ? { bootPrompt: BOOT_PROMPT } : { tickPrompt: TICK_PROMPT };
+    if (runBy === 'thread') return print({ repo: slug, runBy, thread, schedule, ...message, next: wakeStep(slug, { runBy, thread, schedule }) });
     leaveWake(slug);
     print({ repo: slug, runBy, next: wakeStep(slug, { runBy }, await whoIsUp()) });
   },
@@ -1895,10 +1897,8 @@ const commands = {
       ...state,
       ...(runBy ? { next: scheduleStep(ctx.slug, runBy, state) } : {}),
       tickPrompt: TICK_PROMPT,
-      // The first message for a new engine thread. It carries the command's full form, so it works in a shell that
-      // does not have `crew` on its path.
       threadTitle: engineThreadTitle(ctx.slug),
-      bootPrompt: `You are the crew engine for this repository. Run \`${STABLE_CREW} role engine\`, read all of it, then do "First run".`,
+      bootPrompt: BOOT_PROMPT,
     });
   },
 

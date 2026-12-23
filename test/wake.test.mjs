@@ -13,7 +13,7 @@ after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
 process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
-const { KIT, TICK_PROMPT, wakeStep } = await import('../lib/briefs.mjs');
+const { BOOT_PROMPT, KIT, TICK_PROMPT, wakeStep } = await import('../lib/briefs.mjs');
 const { EVERY, takeLock, whoIsUp } = await import('../lib/run-lock.mjs');
 const { WAKE_EVERY_MS, stayUp, untilDue } = await import('../lib/stay.mjs');
 const { leaveWake, takeWake } = await import('../lib/wake.mjs');
@@ -45,9 +45,10 @@ test('a sign that cannot be taken away does not stop the program, nor hide the n
 
 /**
  * The program's loop on a clock of its own, with real signs. `during[i]()` happens in round i. `events` are
- * `[minutes, what]`, done while the loop waits. A round `takes` that many minutes. Gives what each round looked at, and when.
+ * `[minutes, what]`, done while the loop waits. A round `takes` that many minutes, and
+ * asks for the next after `every`, or `wokenEvery` when it was for a project that was woken. Gives what each round looked at, and when.
  */
-async function loop({ rounds, during = {}, events = [], every = 30, takes = 0, only = null }) {
+async function loop({ rounds, during = {}, events = [], every = 30, wokenEvery = every, takes = 0, only = null }) {
   let clock = NOW;
   const looks = [];
   const lines = [];
@@ -61,7 +62,7 @@ async function loop({ rounds, during = {}, events = [], every = 30, takes = 0, o
       looks.push([woken ?? 'all', (clock - NOW) / MINUTE]);
       during[looks.length - 1]?.();
       clock += takes * MINUTE;
-      return { said: { again: clock + every * MINUTE, version: 'v0.0.1' }, failed: null };
+      return { said: { again: clock + (woken ? wokenEvery : every) * MINUTE, version: 'v0.0.1' }, failed: null };
     },
     log: (who, text) => lines.push(`${who}: ${text}`),
     print: () => {},
@@ -114,8 +115,8 @@ test('a project that is woken again and again does not keep the others from thei
 });
 
 test('a woken project that asks to be looked at sooner than the others are due gets that', async () => {
-  const { looks } = await loop({ rounds: 3, every: 5, events: [[1, () => leaveWake('acme/zoo')]] });
-  assert.deepEqual([looks[2][0], looks[2][1]], ['all', 5]);
+  const { looks } = await loop({ rounds: 3, every: 30, wokenEvery: 5, events: [[10, () => leaveWake('acme/zoo')]] });
+  assert.deepEqual(looks, [['all', 0], ['acme/zoo', 10], ['all', 15]]);
 });
 
 // ---- the words ----------------------------------------------------------------------------------------------------
@@ -128,7 +129,7 @@ test('what is left to do says who is up, and never names an id this machine does
   for (const up of [{ pid: 7, wakes: 'acme/zoo' }, { pid: 7 }, {}]) assert.match(program(up), /does not look for wakes of this project.*stopped and started again/);
   assert.match(program(null), /not up on this machine.*Tell the owner/);
   assert.match(wakeStep('acme/tools', { runBy: 'thread' }), /knows no engine thread.*manager round.*do nothing.*crew role setup/);
-  assert.match(wakeStep('acme/tools', { runBy: 'thread', thread: 't' }), /threadId: "t".*knows no schedule/);
+  assert.match(wakeStep('acme/tools', { runBy: 'thread', thread: 't' }), /knows no schedule.*"crew tick · tools".*crew engine --schedule.*threadId: "t", message: <bootPrompt/);
   for (const text of [program(null), program({}), wakeStep('acme/tools', { runBy: 'thread' }), wakeStep('acme/tools', { runBy: 'thread', thread: 't' })]) assert.doesNotMatch(text, /null|undefined/);
 });
 
@@ -192,11 +193,25 @@ describe('crew wake', { concurrency: 2 }, () => {
   test('with the thread set it prints what to send and where, asks GitHub nothing and leaves no sign', async () => {
     const m = machine('thread', { 'acme/tools': { thread: 'thread-1', schedule: 'schedule-1' } });
     const r = await m.json('wake', '--repo', 'acme/tools');
+    assert.deepEqual(m.calls(), []);
     assert.deepEqual([r.runBy, r.thread, r.schedule, r.tickPrompt], ['thread', 'thread-1', 'schedule-1', TICK_PROMPT]);
     assert.match(r.next, /t3_thread_send\(\{ threadId: "thread-1", message: <tickPrompt, word for word>, mode: "auto" \}\).*schedule_task\(\{ scheduledTaskId: "schedule-1", enabled: true \}\)/);
     const shown = await m.json('engine', '--repo', 'acme/tools');
     assert.deepEqual([shown.thread, shown.schedule, shown.tickPrompt], [r.thread, r.schedule, r.tickPrompt]);
     assert.deepEqual(m.signs(), []);
+  });
+
+  test('a thread without a schedule is sent what has it make one, and following that ends in the usual wake', async () => {
+    const m = machine('no schedule', { 'acme/tools': { thread: 'thread-1' } });
+    const r = await m.json('wake', '--repo', 'acme/tools');
+    assert.deepEqual([r.bootPrompt, r.tickPrompt], [BOOT_PROMPT, undefined]);
+    assert.match(r.next, /t3_thread_send\(\{ threadId: "thread-1", message: <bootPrompt, word for word>/);
+    // What that message asks for is in the engine's role: the heartbeat is made, and recorded with this command.
+    assert.match(readFileSync(join(KIT, 'roles', 'engine.md'), 'utf8').split('## First run\n')[1], /Create your heartbeat, unless[\s\S]*crew engine --thread <this thread id> --schedule <scheduledTaskId>/);
+    await m.json('engine', '--repo', 'acme/tools', '--schedule', 'schedule-1');
+    const then = await m.json('wake', '--repo', 'acme/tools');
+    assert.deepEqual([then.bootPrompt, then.tickPrompt], [undefined, TICK_PROMPT]);
+    assert.match(then.next, /^Two calls/);
   });
 
   test('with the program set and not up it leaves the sign, says so, and asks GitHub nothing', async () => {
