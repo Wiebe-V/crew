@@ -8,7 +8,7 @@ test('the inbox brief has the manager sort questions before putting them to the 
   assert.match(text, /#7 Which colour\?/);
   assert.match(text, /3\. Sort the questions first/);
   assert.match(text, /put only the owner's questions to them/);
-  assert.match(text, /If none are the owner's, say so in one line and settle the thread/);
+  assert.match(text, /If none are the owner's, say so in one line, and this thread is done: settle it/);
 });
 
 test('the step the inbox brief points to exists in the manager role', () => {

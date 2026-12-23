@@ -345,7 +345,7 @@ test('the round\'s brief says everything a round does', () => {
     /wake the engine/,
     /crew round done --note/,
     /no longer counts as an agent/,
-    /settle the thread/,
+    /this thread is done: settle it/,
     /does not cancel or steer work under way, change limits, pause/,
     /never answers a question that is the owner's/,
     /crew role manager/,

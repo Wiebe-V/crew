@@ -90,7 +90,7 @@ One unanswered question can hold a project up for days. So an owner can say: whe
 2. If the answer changes tasks already on the board, update their briefs (`gh issue edit`), or file new ones.
    A task the crew could not get done stays blocked whatever the answer is (`crew show <question>` lists it as waiting), so act on it now. Try again: `crew ready <issue>`. Change it: edit the brief or split it, then `crew ready <issue>`. Drop it: `gh issue close <issue> --reason "not planned" --comment "..."`, and close its pull request if it has one.
 3. Wake the engine.
-4. If this thread was opened only to ask questions and all are answered, say what happens next in one line and settle the thread (`t3_thread_organize` with `action: "settle"`).
+4. If this thread was opened only to ask questions and all are answered, say what happens next in one line, and this thread is done: settle it with `t3_thread_organize` (`action: "settle"`) if you have that tool; if not, just end.
 
 If an answer is unclear, ask again rather than guess. A wrong decision on the board is built on by every task after it.
 
