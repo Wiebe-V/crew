@@ -148,7 +148,7 @@ test('crew autostart names the folder crew was cloned into, not the folder of th
   // With real agents: the same, and it says what that needs.
   const real = (await crew(checkout, 'on', '--repo', 'acme/tools')).json();
   assert.equal(real.command, `"${process.execPath}" "${join(checkout, 'bin', 'crew.mjs')}" run --repo acme/tools`);
-  assert.match(real.note, /acme\/tools, with real agents.*crew engine --run-by program/);
+  assert.match(real.note, /With real agents it runs acme\/tools, .*crew engine --run-by program/);
   assert.equal((await crew(checkout, 'on')).json().starts, 'crew run');
   assert.match((await crew(checkout)).json().starts, /^crew run$/);
   assert.match((await crew(checkout, 'of')).err, /Usage: crew autostart/);

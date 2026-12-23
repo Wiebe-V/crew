@@ -2577,7 +2577,7 @@ const commands = {
     if (!what) return print(autostartState());
     if (what === 'off') return print(autostartOff());
     const which = typeof flags.repo === 'string' ? flags.repo : 'every project of this machine';
-    const note = flags['dry-run'] ? `It only prints what it would do, for ${which}.` : `It runs ${which}, with real agents, as far as set to the program (\`crew engine --run-by program\`). The others stay with their engine threads.`;
+    const note = flags['dry-run'] ? `It only prints what it would do, for ${which}.` : `With real agents it runs ${which}, where that is set to the program (\`crew engine --run-by program\`). Engine threads go on with the rest.`;
     print({ ...autostartOn(checkoutFor(KIT), runArgs(flags)), note });
   },
 
