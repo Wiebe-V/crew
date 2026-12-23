@@ -181,7 +181,7 @@ describe('crew run --once', { concurrency: 3 }, () => {
     const m = machine(board, mine);
     const r = await m.run('run');
     assert.equal(r.code, 1);
-    assert.match(r.err, /cannot stay up yet/);
+    assert.match(r.err, /cannot stay up with real agents yet/);
     assert.deepEqual([m.calls(), m.t3()], [[], []]);
   });
 
