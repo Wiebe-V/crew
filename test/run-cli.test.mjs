@@ -1,6 +1,6 @@
-// `crew run --dry-run`, the real command against a made-up GitHub (testing/fake-github.mjs): it plans what `crew next`
-// plans, asks GitHub to change nothing and leaves the machine's folder exactly as it was. Everything lives in a
-// throwaway folder.
+// `crew run`, the real command against a made-up GitHub (testing/fake-github.mjs). With `--dry-run` it plans what `crew next`
+// plans, asks GitHub to change nothing and leaves the machine's folder exactly as it was. With `--once` it does a tick, for
+// a project that is set to the program, with a made-up T3 Code (testing/fake-t3.mjs). Everything lives in a throwaway folder.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
@@ -14,6 +14,7 @@ after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
 process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
+const { fakeT3 } = await import('../testing/fake-t3.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { marker } = await import('../lib/model.mjs');
 const { isWrite } = await import('../lib/writes.mjs');
@@ -43,8 +44,10 @@ writeFileSync(keyFile, generateKeyPairSync('rsa', { modulusLength: 2048, private
 const HOST = { name: 'attic-box', environmentId: 'env-1', crew: '/srv/kit/bin/crew.mjs', maxAgents: 0, projects: { 'acme/tools': { projectId: 'p', roles: ['worker'] } } };
 const APP = { slug: 'acme-crew', id: 42, keyFile, projects: { 'acme/tools': { installation: 7 } } };
 
+const T3 = fakeT3(dir);
+
 let machines = 0;
-function machine(b, settings = {}) {
+function machine(b, settings = {}, more = {}) {
   const name = `machine ${(machines += 1)}`;
   const home = join(dir, name);
   mkdirSync(home);
@@ -52,10 +55,13 @@ function machine(b, settings = {}) {
   const boardFile = join(dir, `${name}.json`);
   writeFileSync(boardFile, JSON.stringify(b));
   const log = join(dir, `${name}.log`);
-  const env = { ...process.env, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log };
-  const command = (args) => ['--import', PRELOAD, `${KIT}/bin/crew.mjs`, ...args];
+  const t3Log = join(dir, `${name}.t3.log`);
+  const t3Home = join(dir, `${name} t3`);
+  // The commands `crew run` starts get the made-up GitHub from NODE_OPTIONS. No git command reaches the network.
+  const env = { ...process.env, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log, NODE_OPTIONS: `--import=${PRELOAD}`, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.proxy', GIT_CONFIG_VALUE_0: 'http://127.0.0.1:9', T3CODE_CLI_PATH: T3, T3CODE_HOME: t3Home, FAKE_T3_LOG: t3Log, ...more };
+  const command = (args) => [`${KIT}/bin/crew.mjs`, ...args];
   const run = (...args) => new Promise((resolve) => execFile(process.execPath, command(args), { cwd: folder, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err })));
-  return { home, run, calls: () => logged(log), start: (...args) => spawn(process.execPath, command(args), { cwd: folder, env, windowsHide: true }) };
+  return { home, t3Home, run, calls: () => logged(log), t3: () => logged(t3Log), start: (...args) => spawn(process.execPath, command(args), { cwd: folder, env, windowsHide: true }) };
 }
 
 /** Every file under a folder with its content and when it was written. */
@@ -150,13 +156,101 @@ describe('crew run --dry-run', { concurrency: 3 }, () => {
     assert.deepEqual(writes(m), []);
   });
 
-  test('without --dry-run it refuses, before it reads anything; help and the README say that it only prints', async () => {
-    const m = machine(board);
+  test('help and the README say that it only prints', async () => {
+    assert.match((await machine(board).run('help')).out, /run --dry-run \[--once\] +only prints/);
+    assert.match(readFileSync(`${KIT}/README.md`, 'utf8'), /`crew run --dry-run`[^\n]*only prints/);
+  });
+});
+
+describe('crew run --once', { concurrency: 3 }, () => {
+  const small = { config: { managerRounds: false }, issues: [issue(12, 'Add the field', ['task', 'ready']), issue(30, 'Which colour?', ['needs-owner'])], prs: [] };
+  /** A machine on which the program runs the project. */
+  const byProgram = (b, settings, more) => {
+    const m = machine(b, settings, more);
+    mkdirSync(join(m.home, 'projects'));
+    writeFileSync(join(m.home, 'projects', 'acme__tools.json'), JSON.stringify({ runBy: 'program' }));
+    return m;
+  };
+  const comments = (m) => writes(m).filter((c) => c.args.some((a) => a.endsWith('/comments'))).map((c) => JSON.parse(c.input).body);
+
+  test('it refuses a project that is not set to the program, before it reads or starts anything', async () => {
+    // Also the sandbox: the setting alone says who runs a project.
+    for (const settings of [{}, { sandbox: 'acme/tools' }]) {
+      const m = machine(board, settings);
+      const r = await m.run('run', '--once');
+      assert.equal(r.code, 1);
+      assert.match(r.err, /did nothing for acme\/tools\. The engine thread runs this project/);
+      assert.match(r.err, /crew engine --run-by program/);
+      assert.deepEqual([m.calls(), m.t3(), contents(m.t3Home)], [[], [], []]);
+    }
+  });
+
+  test('without --once it refuses: it cannot stay up yet', async () => {
+    const m = byProgram(board, {});
     const r = await m.run('run');
     assert.equal(r.code, 1);
-    assert.match(r.err, /the part that starts, stops and messages agents does not exist yet/);
-    assert.deepEqual(m.calls(), []);
-    assert.match((await m.run('help')).out, /run --dry-run \[--once\] +only prints/);
-    assert.match(readFileSync(`${KIT}/README.md`, 'utf8'), /`crew run --dry-run`[^\n]*only prints/);
+    assert.match(r.err, /cannot stay up with real agents yet/);
+    assert.deepEqual([m.calls(), m.t3()], [[], []]);
+  });
+
+  test('it reserves, starts and records a worker, opens the thread with questions, and says what it did', async () => {
+    const m = byProgram(small, {});
+    const r = await m.run('run', '--once');
+    assert.equal(r.code, 0, r.err);
+    const { done } = JSON.parse(r.out);
+    assert.deepEqual(done.slice(0, 2), [{ action: 'start #12 Add the field' }, { action: 'ask-owner #30' }]);
+    // It ends with `crew cleanup`, which cannot fetch from a repository that is not there.
+    assert.deepEqual(done.slice(2).map((d) => [d.action, d.failed[0].step]), [['cleanup', 'crew cleanup']]);
+
+    const [reserved, started] = comments(m).filter((b) => b.includes('"role":"worker"'));
+    assert.doesNotMatch(reserved, /"ref"/);
+    assert.match(started, /"ref":"a{32}","thread":"workflow:made"/);
+
+    // The message went through the shell of the system as it was.
+    const start = m.t3().find((c) => c.args[1] === 'start' && c.args[0] === 'workflow').args;
+    const input = JSON.parse(start[start.indexOf('--input') + 1]);
+    assert.match(input.brief, /Run this command first[^]*bin\/crew\.mjs" brief worker 12\n/);
+    assert.equal(input.title, '#12 Add the field');
+    assert.equal(input.base, 'main');
+    const asked = m.t3().find((c) => c.args[1] === 'start' && c.args[0] === 'thread');
+    assert.ok(asked.args.includes('Questions for you · tools'));
+    assert.match(asked.input, /brief inbox/);
+    assert.ok(existsSync(join(m.t3Home, 'workflows', 'crew-agent.ts')));
+  });
+
+  test('when T3 Code cannot start agents it says why, and nothing is reserved', async () => {
+    for (const why of ['Workflows are off on this server. Turn them on in its Settings > Labs > Workflows', 'No running T3 Code server uses C:/x. Start T3 Code, then retry.']) {
+      const m = byProgram(small, {}, { FAKE_T3_REFUSES: why });
+      const r = await m.run('run', '--once');
+      assert.equal(r.code, 1);
+      assert.ok(r.err.includes(why), r.err);
+      assert.deepEqual(writes(m), []);
+    }
+    const m = byProgram(small, {}, { T3CODE_CLI_PATH: join(dir, 'nowhere', 't3.cmd') });
+    const r = await m.run('run', '--once');
+    assert.match(r.err, /`t3` was not found/);
+    assert.deepEqual(writes(m), []);
+  });
+
+  test('a helper model that is mistyped is refused by name, before anything starts', async () => {
+    for (const helperModel of ['small', { provider: 'p' }, { provider: 'p', model: 'm', effort: 3 }]) {
+      const m = byProgram(small, { helperModel });
+      assert.match((await m.run('run', '--once')).err, /machine\.helperModel in .* must be/);
+      assert.deepEqual([writes(m), m.t3()], [[], []]);
+    }
+  });
+
+  test('no work goes to another machine, and an agent there is left alone', async () => {
+    const away = { ...HOST, maxAgents: 5 };
+    const m = byProgram(small, { hosts: [away] });
+    const r = await m.run('run', '--once');
+    assert.deepEqual(JSON.parse(r.out).done[0], { action: 'start #12 Add the field' }, r.err);
+
+    // One its settings do not name, silent for a day.
+    const run = { role: 'worker', ref: 'r', thread: 't', host: 'unknown', at: ago(1440) };
+    const other = byProgram({ ...small, issues: [issue(12, 'Add the field', ['task', 'in-progress'], [said(`x ${marker('run', run)}`, 1440)])] }, {});
+    const left = await other.run('run', '--once');
+    assert.match(JSON.parse(left.out).done[0]?.left ?? left.out + left.err, /another machine/);
+    assert.deepEqual(writes(other).filter((c) => c.args.some((a) => a.includes('/issues/12'))), []);
   });
 });
