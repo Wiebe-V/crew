@@ -170,6 +170,13 @@ const at = new Date(Date.now() - 5 * 60_000).toISOString();
 const task = (number, title) => ({ number, title, url: `https://example.test/${number}`, createdAt: at, updatedAt: at, labels: ['task', 'ready'], body: '## Goal\n\nSomething small.\n', comments: [] });
 const boardOf = (title, heartbeatMinutes = 30) => ({ config: { managerRounds: false, heartbeatMinutes }, issues: [task(12, title)], prs: [] });
 
+/**
+ * How long a started program may take to print what a test waits for. Only there to end a test whose program hangs: each
+ * round is several processes one after another, and with the whole suite running on a busy machine those take many times
+ * as long as alone.
+ */
+const PRINT_LIMIT_MS = 5 * 60_000;
+
 /** A machine with records of `projects`, and the board `b` behind `gh`. */
 function machine(name, b, projects, kit = KIT) {
   const home = join(dir, name);
@@ -181,7 +188,7 @@ function machine(name, b, projects, kit = KIT) {
   const env = { ...inherited, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: calls };
   const command = (args) => ['--import', PRELOAD, `${kit}/bin/crew.mjs`, ...args];
   const run = (...args) => new Promise((resolve) => execFile(process.execPath, command(args), { cwd: dir, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err })));
-  /** Starts it; `until(re)` waits for what it prints, `kill()` ends it as a crash would. */
+  /** Starts it; `until(re)` waits for what it prints and fails at once if it ends without, `kill()` ends it as a crash would. */
   const start = (...args) => {
     const child = spawn(process.execPath, command(args), { cwd: dir, env, windowsHide: true });
     let out = '';
@@ -190,7 +197,9 @@ function machine(name, b, projects, kit = KIT) {
     const ended = new Promise((resolve) => child.on('close', resolve));
     const until = (re) =>
       new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`It did not print ${re}: ${out}`)), 60_000);
+        const fail = (why) => reject(new Error(`It did not print ${re} ${why}: ${out}`));
+        const timer = setTimeout(() => fail(`within ${PRINT_LIMIT_MS / 60_000} minutes`), PRINT_LIMIT_MS);
+        ended.then(() => (clearTimeout(timer), fail('before it ended')));
         const look = () => re.test(out) && (clearTimeout(timer), listeners.delete(look), resolve(out));
         listeners.add(look);
         look();
