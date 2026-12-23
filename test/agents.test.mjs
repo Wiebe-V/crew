@@ -102,10 +102,12 @@ test('start: a run of the workflow, in a worktree from the base branch, with the
   const s = server();
   assert.deepEqual(await s.agents().start(START), { ref: runId(1), thread: THREAD });
   assert.deepEqual(s.calls[0].slice(0, 3), ['workflow', 'start', 'crew-agent']);
-  const [{ key, made, timeout, ...input }] = s.started();
+  const [{ key, made, tag, timeout, ...input }] = s.started();
   assert.deepEqual(input, { title: START.title, brief: START.message, project: 'C:/work/tools', base: 'main', permissions: 'full-access', model: { instanceId: 'p', model: 'm', options: [{ id: 'effort', value: 'high' }] } });
   assert.ok(key.includes('acme/tools') && key.includes(START.title));
-  assert.equal(made, 3);
+  assert.equal(made, 4);
+  // How it is found again without starting it.
+  assert.equal(tag, key);
   assert.ok(timeout);
   // Without a model of its own the agent takes what is usual in the project.
   const usual = server();
@@ -285,6 +287,69 @@ test('said: what the agent itself has said; going: the runs of crew that have no
 
 // ---- stop -------------------------------------------------------------------------------------------------------------
 
+/** T3 Code's list of runs: `lists` are the answers without a tag, the last of which stays; `tagged` that with one. */
+const listing = (tagged, lists = [[]]) => (args) => (args[1] === 'list' && args[0] === 'workflow' ? { code: 0, out: JSON.stringify(args.includes('--tag') ? tagged : lists.length > 1 ? lists.shift() : lists[0]), err: '' } : null);
+const NAME = 'acme/tools start #12 2026-01-01T12:00:00Z';
+const LOOKED = { work: 'start #12', attempt: START.attempt };
+const named = (n, over = {}) => ({ runId: runId(n), workflow: 'crew-agent', version: 4, title: START.title, endedAt: null, tags: [NAME], ...over });
+
+test('stopStarted: the agent of a start is found by the name it was given, and stopped; none is started, also when there is none', async () => {
+  const started = server();
+  await started.agents().start({ ...START, work: LOOKED.work });
+  assert.equal(started.started()[0].tag, NAME);
+
+  const none = server({ on: listing([]) });
+  assert.deepEqual(await none.agents().stopStarted(LOOKED), {});
+  assert.deepEqual(none.calls, [['workflow', 'list', '--limit', '500'], ['workflow', 'list', '--tag', NAME]]);
+
+  // The run may be over while its agent goes on: only the thread says that it stopped.
+  for (const endedAt of [null, 'now']) {
+    const s = server({ on: listing([named(1, { endedAt })]), threads: { [THREAD]: ['running', 'interrupted'] } });
+    s.runs.set(NAME, { ...named(1, { endedAt }), threadId: THREAD });
+    assert.deepEqual(await s.agents().stopStarted(LOOKED), {});
+    assert.ok(s.calls.some((c) => c[1] === 'cancel' && c[2] === runId(1)));
+    assert.equal(s.started().length, 0);
+  }
+  const goes = server({ on: listing([named(1)]), threads: { [THREAD]: ['running'] } });
+  goes.runs.set(NAME, { ...named(1), threadId: THREAD });
+  await assert.rejects(goes.agents().stopStarted(LOOKED), /goes on/);
+});
+
+test('stopStarted: a run with another name is never touched, whatever T3 Code lists', async () => {
+  const theirs = [named(1, { tags: ['acme/tools-two start #12 2026-01-01T12:00:00Z'] }), named(2, { tags: [`${NAME}0`] }), named(3, { tags: undefined, version: 3 }), named(4, { workflow: 'theirs' })];
+  const s = server({ on: listing(theirs, [theirs]) });
+  assert.deepEqual(await s.agents().stopStarted(LOOKED), {});
+  assert.deepEqual(s.verbs(), ['workflow list', 'workflow list']);
+});
+
+test('stopStarted: a run that has not begun has no name yet, so it is waited for, and is no answer when that takes long', async () => {
+  const fresh = named(1, { tags: undefined });
+  const s = server({ on: listing([named(1)], [[fresh], [fresh], [named(1)]]) });
+  s.runs.set(NAME, { ...named(1), threadId: null, environmentId: 'here' });
+  assert.deepEqual(await s.agents().stopStarted(LOOKED), {});
+  assert.equal(s.verbs().filter((v) => v === 'workflow list').length, 4);
+  const stuck = server({ on: listing([], [[fresh]]) });
+  await assert.rejects(stuck.agents().stopStarted(LOOKED), (e) => e instanceof CrewError && /not begun yet/.test(e.message));
+  await assert.rejects(server({ on: () => silent }).agents().stopStarted(LOOKED), CrewError);
+  // The second answer is the one that matters.
+  await assert.rejects(server({ on: (args) => (args.includes('--tag') ? silent : null) }).agents().stopStarted(LOOKED), CrewError);
+});
+
+test('stopStarted: an agent on another machine is found here and stopped there; not on a machine the settings do not name', async () => {
+  const far = () => {
+    const s = server({ on: listing([named(1)]), away: { [THREAD]: ['running'] }, helped: (brief, { away }) => brief.includes('t3_thread_interrupt') && (away[THREAD] = ['interrupted']) });
+    s.runs.set(NAME, { ...named(1), status: 'running', threadId: THREAD, environmentId: FAR });
+    return s;
+  };
+  const s = far();
+  assert.deepEqual(await s.agents({ hosts: [{ name: 'attic-box', environmentId: FAR }] }).stopStarted(LOOKED), {});
+  assert.match(s.started()[0].brief, /`t3_thread_interrupt` with environmentId "env-far", threadId "workflow:t1", stop true/);
+  assert.ok(s.started().every((r) => r.title.startsWith('helper: ')));
+  const unnamed = far();
+  await assert.rejects(unnamed.agents().stopStarted(LOOKED), /machine\.hosts/);
+  assert.equal(unnamed.verbs().includes('workflow cancel'), false);
+});
+
 test('stop: the run is cancelled, and that is enough when the thread then says so', async () => {
   const s = server({ threads: { [THREAD]: ['running', 'interrupted'] } });
   assert.deepEqual(await s.agents().stop({ ref: runId(1), thread: THREAD }), {});
@@ -417,7 +482,7 @@ test('start there: the same workflow with its machine, and the project and model
   assert.deepEqual(await s.agents().start(farStart), { ref: runId(1), thread: THREAD });
   assert.deepEqual(await s.agents().start(farStart), { ref: runId(1), thread: THREAD });
   assert.equal(s.runs.size, 1);
-  const [{ key: _, made: __, timeout: ___, ...input }] = s.started();
+  const [{ key: _, made: __, tag: ___, timeout: ____, ...input }] = s.started();
   assert.deepEqual(input, { title: START.title, brief: START.message, environment: FAR, project: 'proj-9', base: 'main', permissions: 'full-access', model: { instanceId: 'there', model: 'm', options: [{ id: 'effort', value: 'high' }] } });
   // A host without a model of its own, on a project without one.
   const usual = server();
@@ -603,7 +668,7 @@ test('the workflow file is put there when missing or older, and nothing else in 
   assert.equal(installWorkflow(home), true);
   assert.equal(readFileSync(file, 'utf8'), OURS);
   // A newer crew put it there, and an older one runs again.
-  const newer = OURS.replace('version: 3,', 'version: 10,');
+  const newer = OURS.replace('version: 4,', 'version: 10,');
   writeFileSync(file, newer);
   assert.equal(installWorkflow(home), false);
   assert.equal(readFileSync(file, 'utf8'), newer);
@@ -634,7 +699,7 @@ test('the workflow a tried version of crew put there is taken back: the one befo
 test('a version of the workflow, once shipped, stays as it is: a change is a new version beside it', () => {
   // The definition of each version, by its hash. Do not change one: add a version to the file, and its hash here. The
   // file's first lines say why.
-  const SHIPPED = { 2: '4fc6ae5f9aad88f1', 3: '993adf29801459e4' };
+  const SHIPPED = { 2: '4fc6ae5f9aad88f1', 3: '993adf29801459e4', 4: '9bfa783b484f6bd9' };
   const parts = OURS.split(/^(?=workflow\($)/m).slice(1);
   const found = Object.fromEntries(parts.map((p) => [/version: (\d+),/.exec(p)[1], createHash('sha256').update(p.trim()).digest('hex').slice(0, 16)]));
   assert.deepEqual(found, SHIPPED);
