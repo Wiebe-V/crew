@@ -138,14 +138,17 @@ describe('crew run --dry-run', { concurrency: 3 }, () => {
     writeFileSync(join(m.home, 'projects', 'acme__tools.json'), '{}');
     const child = m.start('run', '--dry-run');
     let out = '';
+    const ended = new Promise((resolve) => child.on('exit', resolve));
     const twice = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`It did not look twice: ${out}`)), 60_000);
+      const fail = () => reject(new Error(`It did not look twice: ${out}`));
+      // Only there to end the test when the program hangs: on a busy machine each of its processes takes many times as long.
+      const timer = setTimeout(fail, 5 * 60_000);
+      ended.then(() => (clearTimeout(timer), fail()));
       child.stdout.setEncoding('utf8').on('data', (d) => {
         out += d;
         if (out.split('a dry run: nothing below is done').length > 2) resolve(clearTimeout(timer));
       });
     });
-    const ended = new Promise((resolve) => child.on('exit', resolve));
     try {
       await twice;
     } finally {

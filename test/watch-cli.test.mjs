@@ -11,11 +11,14 @@ const dir = mkdtempSync(join(tmpdir(), 'crew-watch-cli-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.CREW_HOME = join(dir, 'home');
 
+const { CLOCK } = await import('../testing/clock.mjs');
 const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { readSigns, signBody } = await import('../lib/model.mjs');
 
-const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+// Every command runs at this time, however long the ones before it took.
+const NOW = Date.now();
+const ago = (minutes) => new Date(NOW - minutes * 60_000).toISOString();
 const user = (login) => ({ __typename: 'User', login });
 const bot = (login) => ({ __typename: 'Bot', login });
 const issue = (number, labels, over = {}) => ({ number, title: `Issue ${number}`, createdAt: ago(3000), updatedAt: ago(50), labels, body: '## Goal\n\nSmall.\n', comments: [], ...over });
@@ -36,9 +39,9 @@ async function run(b, args, { defaults = null, on = null } = {}) {
   if (defaults) writeFileSync(join(home, 'defaults.json'), JSON.stringify(defaults));
   writeFileSync(join(home, 'board.json'), JSON.stringify(b));
   const log = join(home, `gh ${Math.random()}.log`);
-  const env = { ...process.env, CREW_HOME: home, FAKE_BOARD: join(home, 'board.json'), FAKE_LOG: log };
+  const env = { ...process.env, CREW_HOME: home, FAKE_BOARD: join(home, 'board.json'), FAKE_LOG: log, FAKE_NOW: String(NOW) };
   const r = await new Promise((resolve) => {
-    execFile(process.execPath, ['--import', PRELOAD, `${KIT}/bin/crew.mjs`, ...args], { cwd: folder, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err }));
+    execFile(process.execPath, ['--import', PRELOAD, '--import', CLOCK, `${KIT}/bin/crew.mjs`, ...args], { cwd: folder, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err }));
   });
   const writes = logged(log).filter((c) => c.args.includes('-X')).map(({ args: a, input }) => ({ to: a.slice(2, 4).join(' ').replace('repos/acme/tools/', ''), ...(input ? { body: JSON.parse(input) } : {}) }));
   return { ...r, home, writes, json: () => (assert.equal(r.code, 0, r.err), JSON.parse(r.out)) };
@@ -55,7 +58,7 @@ describe('the sign of life and the watcher, end to end', { concurrency: 4 }, () 
     assert.deepEqual(later.writes.map((w) => w.to), ['PATCH issues/90']);
     const sign = signIn(later.writes[0].body.body);
     assert.deepEqual([sign.back, sign.held], [true, []]);
-    assert.ok(Date.now() - Date.parse(sign.at) < 60_000);
+    assert.ok(Math.abs(Date.parse(sign.at) - NOW) < 60_000);
   });
 
   test('crew next writes nothing when nothing is ready and nothing runs', async () => {

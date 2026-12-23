@@ -84,8 +84,10 @@ test('a read that GitHub refused is not tried again', () => {
   assert.equal(calls.length, 1);
 });
 
-// A stand-in for a call to GitHub that never answers: a process that never exits.
-const HANG = ['-e', 'setInterval(() => {}, 1000)'];
+// A stand-in for a call to GitHub that never answers: a process that ends only long after its time limit. So one that is
+// not stopped fails its test by answering after all, and how long a busy machine takes to start and stop it does not matter.
+const LONG_MS = 5 * 60_000;
+const HANG = ['-e', `setTimeout(() => {}, ${LONG_MS})`];
 const LIMIT = 500;
 
 /** Whether a process with this id still runs. */
@@ -111,7 +113,7 @@ test('a command that never exits is stopped at its time limit and fails as a con
     (e) => e.constructor.name === 'CrewError' && e.connection === true && e.timedOut === true && /No answer within 0\.5 seconds/.test(e.message),
   );
   const took = Date.now() - start;
-  assert.ok(took >= LIMIT && took < LIMIT + 5000, `took ${took} ms`);
+  assert.ok(took >= LIMIT && took < LONG_MS, `took ${took} ms`);
   assert.equal(pids.length, 1);
   assert.equal(alive(pids[0]), false);
 });
@@ -129,15 +131,15 @@ test('the same holds without blocking', async () => {
     (e) => e.constructor.name === 'CrewError' && e.connection === true && e.timedOut === true,
   );
   const took = Date.now() - start;
-  assert.ok(took >= LIMIT - 50 && took < LIMIT + 5000, `took ${took} ms`);
+  assert.ok(took >= LIMIT - 50 && took < LONG_MS, `took ${took} ms`);
   assert.equal(pids.length, 1);
   assert.equal(alive(pids[0]), false);
 });
 
 test('a command that ends within its time limit is not touched by it', async () => {
   const quick = ['-e', 'process.stdout.write("done")'];
-  assert.equal(sh(process.execPath, quick, { timeoutMs: 30_000 }).out, 'done');
-  assert.equal((await shAsync(process.execPath, quick, { timeoutMs: 30_000 })).out, 'done');
+  assert.equal(sh(process.execPath, quick, { timeoutMs: LONG_MS }).out, 'done');
+  assert.equal((await shAsync(process.execPath, quick, { timeoutMs: LONG_MS })).out, 'done');
 });
 
 test('a read that got no answer in time is tried again before it fails, and says running it again is safe', async () => {

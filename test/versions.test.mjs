@@ -142,31 +142,43 @@ test('the prompt of a heartbeat names the checkout, whichever version prints it'
 
 test('whoever reads which version is in use while it changes reads one or the other, never half', async () => {
   // Far more often than commands read it, but not without a pause: Windows refuses to replace a file someone has open.
+  // They read until the moves are over, and say when they have seen both: how long that takes is the machine's affair.
+  const over = join(dir, 'the moves are over');
   const reader = `
+    import { existsSync } from 'node:fs';
     import { readPointer } from ${JSON.stringify(pathToFileURL(join(KIT, 'lib', 'versions.mjs')).href)};
     const seen = {}; let n = 0; const rest = new Int32Array(new SharedArrayBuffer(4));
     process.stdout.write('ready\\n');
-    for (const end = Date.now() + 1500; Date.now() < end; n += 1) { const v = readPointer().current; seen[v] = (seen[v] ?? 0) + 1; Atomics.wait(rest, 0, 0, 1); }
+    for (let both = false; !existsSync(${JSON.stringify(over)}); n += 1) {
+      const v = readPointer().current; seen[v] = (seen[v] ?? 0) + 1;
+      if (!both && Object.keys(seen).length > 1) both = process.stdout.write('both\\n') || true;
+      Atomics.wait(rest, 0, 0, 1);
+    }
     process.stdout.write(JSON.stringify({ n, seen }));`;
   const children = [1, 2].map(() => {
     const p = spawn(process.execPath, ['--input-type=module', '-e', reader], { env: process.env, windowsHide: true });
-    const r = { out: '', err: '' };
+    const r = { out: '', err: '', ended: false };
     p.stdout.on('data', (d) => (r.out += d));
     p.stderr.on('data', (d) => (r.err += d));
-    return Object.assign(r, { done: new Promise((resolve) => p.on('close', (code) => resolve(code))) });
+    return Object.assign(r, { done: new Promise((resolve) => p.on('close', (code) => ((r.ended = true), resolve(code)))) });
   });
-  while (children.some((c) => !c.out.includes('ready') && !c.err)) await new Promise((r) => setTimeout(r, 10));
+  const waitsFor = (word) => children.some((c) => !c.out.includes(word)) && !children.some((c) => c.ended);
+  while (waitsFor('ready')) await new Promise((r) => setTimeout(r, 10));
   let moves = 0;
-  for (const end = Date.now() + 1200; Date.now() < end; moves += 2) {
+  // For a while, and on until there were enough moves and each reader saw both. The five minutes only end a test that hangs.
+  const from = Date.now();
+  const enough = () => Date.now() - from >= 1200 && moves >= 10 && !waitsFor('both');
+  for (; !enough() && Date.now() - from < 5 * 60_000; moves += 2) {
     // A pause after each: readers woken by the same clock would otherwise only ever see the one before it.
     moveTo(checkout, 'v9.0.1');
     await new Promise((r) => setTimeout(r, 1));
     moveBack();
     await new Promise((r) => setTimeout(r, 1));
   }
+  writeFileSync(over, '');
   for (const c of children) {
     assert.equal(await c.done, 0, c.err);
-    const { n, seen } = JSON.parse(c.out.split('\n')[1]);
+    const { n, seen } = JSON.parse(c.out.split('\n').at(-1));
     assert.deepEqual(Object.keys(seen).sort(), ['v9.0.0', 'v9.0.1'], `${n} reads during ${moves} moves`);
   }
   assert.ok(moves >= 10, `only ${moves} moves`);
