@@ -1,0 +1,201 @@
+// `crew run` with real agents that stays up, and what wakes it: the real commands against a made-up GitHub
+// (testing/fake-github.mjs) and a made-up T3 Code (testing/fake-t3.mjs). Everything lives in a throwaway folder.
+import assert from 'node:assert/strict';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, test } from 'node:test';
+
+const dir = mkdtempSync(join(tmpdir(), 'crew-run-real-'));
+after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+process.env.CREW_HOME = join(dir, 'home');
+
+const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
+const { fakeT3 } = await import('../testing/fake-t3.mjs');
+const { KIT } = await import('../lib/briefs.mjs');
+const { ROUNDS_LABEL, marker } = await import('../lib/model.mjs');
+const { T3_AGAIN_MS, runCrew } = await import('../lib/stay.mjs');
+const { isWrite } = await import('../lib/writes.mjs');
+
+const MINUTE = 60_000;
+const SHA = 'f'.repeat(40);
+const T3 = fakeT3(dir);
+const BIN = `${KIT}/bin/crew.mjs`;
+const ago = (minutes) => new Date(Date.now() - minutes * MINUTE).toISOString();
+const said = (kind, data, minutes) => ({ body: `x ${marker(kind, { ...data, at: ago(minutes) })}`, createdAt: ago(minutes), authorAssociation: 'OWNER' });
+const issue = (number, title, labels, comments = []) => ({ number, title, url: `https://example.test/${number}`, createdAt: ago(100), updatedAt: ago(5), state: 'OPEN', labels, body: '## Goal\n\nSomething small.\n', comments });
+const config = { managerRounds: false };
+
+/** A checkout of acme/tools whose origin is a folder, on the branch of a task, with a commit to hand in. */
+function checkout(name) {
+  const [origin, cwd] = [join(dir, `${name}.git`), join(dir, name)];
+  mkdirSync(cwd);
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  execFileSync('git', ['init', '-q', '--bare', origin]);
+  git('init', '-q', '-b', 'main');
+  git('remote', 'add', 'origin', origin);
+  git('commit', '-q', '--allow-empty', '-m', 'Begin');
+  git('push', '-q', 'origin', 'main');
+  git('switch', '-q', '-c', 't/12-add-the-field');
+  git('commit', '-q', '--allow-empty', '-m', 'Add the field');
+  return cwd;
+}
+
+let machines = 0;
+/** A machine with these records of projects and the board `b` behind `gh`; `board(b)` replaces that. */
+function machine(b, records) {
+  const name = `machine ${(machines += 1)}`;
+  const home = join(dir, name);
+  const cwd = checkout(`${name} checkout`);
+  mkdirSync(join(home, 'projects'), { recursive: true });
+  for (const [repo, record] of Object.entries(records)) writeFileSync(join(home, 'projects', `${repo.replace('/', '__')}.json`), JSON.stringify({ folder: cwd, ...record }));
+  const [boardFile, log, t3Log] = ['json', 'log', 't3.log'].map((x) => join(dir, `${name}.${x}`));
+  const board = (now) => writeFileSync(boardFile, JSON.stringify(now));
+  board(b);
+  const { CREW_PINNED: _, ...inherited } = process.env;
+  const env = { ...inherited, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log, NODE_OPTIONS: `--import=${PRELOAD}`, T3CODE_CLI_PATH: T3, T3CODE_HOME: join(dir, `${name} t3`), FAKE_T3_LOG: t3Log };
+  const run = (...args) => new Promise((resolve) => execFile(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err })));
+  return {
+    board,
+    run,
+    start: (more, ...args) => spawn(process.execPath, [BIN, ...args], { cwd, env: { ...env, ...more }, windowsHide: true }),
+    /** One tick as `crew run` starts it: what it told, and why it failed. */
+    look: (more = {}) => runCrew(BIN, ['run', '--once', '--repo', 'acme/tools'], { cwd, env: { ...env, ...more } }),
+    calls: () => logged(log),
+    writes: () => logged(log).filter((c) => isWrite(c.args, c.input)),
+    t3: () => logged(t3Log).map((c) => c.args),
+    log: () => (existsSync(join(home, 'run.log')) ? readFileSync(join(home, 'run.log'), 'utf8') : ''),
+    signs: () => (existsSync(join(home, 'wakes')) ? readdirSync(join(home, 'wakes')) : []),
+  };
+}
+
+/** Waits until `ready()` gives something. The limit only ends a test that hangs: a busy machine takes many times as long. */
+async function until(ready, what) {
+  for (const from = Date.now(); Date.now() - from < 5 * MINUTE; await new Promise((resolve) => setTimeout(resolve, 100))) {
+    const found = ready();
+    if (found) return found;
+  }
+  throw new Error(`It took too long: ${what()}`);
+}
+const starts = (m) => m.t3().filter(([what, verb]) => what === 'workflow' && verb === 'start');
+const keyOf = (args) => args[args.indexOf('--key') + 1];
+const commentsOn = (m, n) => m.writes().filter((c) => c.args.some((a) => a.endsWith(`/issues/${n}/comments`))).map((c) => JSON.parse(c.input).body);
+
+describe('crew run with real agents', { concurrency: 4 }, () => {
+  test('it stays up, ticks for the projects set to the program past one that fails, and looks again at a hand-in', async () => {
+    const job = issue(20, 'Move it', ['task', 'job', 'in-progress'], [said('run', { role: 'worker', ref: 'r', thread: 't' }, 5)]);
+    const m = machine(
+      { config, issues: [issue(12, 'Add the field', ['task', 'ready']), job], prs: [], elsewhere: { 'acme/zoo': { config, issues: [issue(12, 'Feed the lion', ['task', 'ready'])], prs: [] } }, refusals: [{ match: 'acme/gone', stderr: 'gh: Not Found (HTTP 404)' }] },
+      { 'acme/gone': { runBy: 'program' }, 'acme/tools': { runBy: 'program' }, 'acme/zoo': {} },
+    );
+    const child = m.start({}, 'run');
+    let out = '';
+    for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
+    const ended = new Promise((resolve) => child.on('close', resolve));
+    const rounds = (n) => until(() => (out.match(/Next look at/g) ?? []).length >= n || child.exitCode !== null, () => out);
+    try {
+      await rounds(1);
+      const log = m.log();
+      assert.match(log, /Z crew: started as process \d+ \(with real agents\)\n/);
+      assert.match(log, /Z acme\/gone: FAILED, tried again in the next round: /);
+      assert.match(log, /Z acme\/tools: done: start #12 Add the field\n/);
+      // `crew cleanup` cannot fetch: there is no repository of this name at the made-up origin's host.
+      assert.equal(starts(m).length, 1);
+      // An engine thread runs the other: no line about it, and nothing asked about it.
+      assert.doesNotMatch(log, /acme\/zoo/);
+      assert.deepEqual(m.calls().filter((c) => JSON.stringify(c).includes('zoo')), []);
+
+      const second = await m.run('run', '--dry-run');
+      assert.equal(second.code, 1);
+      assert.match(second.err, new RegExp(`already up on this machine \\(process ${child.pid}, since .*with real agents`));
+
+      const from = Date.now();
+      const r = await m.run('report', '20', '--result', 'done', '--text', 'Moved.', '--repo', 'acme/tools');
+      const given = Date.now();
+      assert.equal(r.code, 0, r.err);
+      await rounds(2);
+      const noticed = Date.parse(/^(\S+) acme\/tools: woken$/m.exec(m.log())[1]);
+      assert.ok(noticed >= from && noticed < given + 10_000, `noticed ${noticed - given} ms after the hand-in ended`);
+      assert.deepEqual(m.signs(), []);
+    } finally {
+      child.kill('SIGKILL');
+      await ended;
+    }
+  });
+
+  test('a tick says when to look again: at the heartbeat, when a limit has reset, or soon when T3 Code is not there', async () => {
+    const small = { config: { ...config, heartbeatMinutes: 7 }, issues: [], prs: [] };
+    const records = { 'acme/tools': { runBy: 'program' } };
+    const near = (at, minutes) => Math.abs(at - Date.now() - minutes * MINUTE) < 2 * MINUTE;
+    const [fine, away, limited] = await Promise.all([
+      machine(small, records).look(),
+      machine(small, records).look({ FAKE_T3_REFUSES: 'No running T3 Code server uses it.' }),
+      machine({ ...small, refusals: [{ match: 'issues?', stderr: 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' }] }, records).look(),
+    ]);
+    assert.equal(fine.failed, null);
+    assert.ok(near(fine.said.again, 7), `${fine.said.again}`);
+    assert.match(away.failed, /No running T3 Code server/);
+    assert.ok(near(away.said.again, T3_AGAIN_MS / MINUTE), `${away.said.again}`);
+    assert.equal(limited.failed, null);
+    assert.ok(limited.said.again > Date.now(), 'when the limit resets');
+  });
+
+  test('a tick killed after the start and before its record: the next finds that agent, reserves nothing and records it', async () => {
+    const b = { config: { ...config, startTimeoutMinutes: 0 }, issues: [issue(12, 'Add the field', ['task', 'ready'])], prs: [] };
+    const m = machine(b, { 'acme/tools': { runBy: 'program' } });
+    // T3 Code has taken the start, and the program is gone before it hears so.
+    const child = m.start({ FAKE_T3_HANGS: 'workflow start' }, 'run', '--once', '--repo', 'acme/tools');
+    let out = '';
+    for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
+    const ended = new Promise((resolve) => child.on('close', resolve));
+    await until(() => starts(m).length || child.exitCode !== null, () => out);
+    assert.equal(starts(m).length, 1, out);
+    child.kill('SIGKILL');
+    await ended;
+    const [reservation, ...others] = commentsOn(m, 12);
+    assert.match(reservation, /"role":"worker"/);
+    assert.deepEqual(others, []);
+
+    // The board as that left it. A title that was changed meanwhile does not hide the agent.
+    m.board({ ...b, issues: [issue(12, 'Add the other field', ['task', 'in-progress'], [{ body: reservation, createdAt: ago(1), authorAssociation: 'OWNER' }])] });
+    const next = await m.look();
+    assert.equal(next.failed, null);
+    assert.ok(next.said.actions.includes('done: start #12 Add the other field'), next.said.actions.join('\n'));
+    const keys = starts(m).map(keyOf);
+    assert.equal(keys.length, 2);
+    assert.equal(keys[1], keys[0], 'the same name, so T3 Code gives the agent that has it');
+    const [record, ...more] = commentsOn(m, 12).slice(1);
+    assert.match(record, /"ref":"a{32}"/);
+    assert.deepEqual(more, []);
+  });
+});
+
+describe('a hand-in', { concurrency: 4 }, () => {
+  const pull = { number: 40, title: 'x', url: 'https://example.test/pr/40', body: 'Closes #15', headRefName: 't/15-x', headRefOid: SHA, isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', updatedAt: ago(5), closingIssuesReferences: [{ number: 15 }], comments: [], state: 'OPEN', statusCheckRollup: [] };
+  const jobReviewed = [said('report', { result: 'done' }, 9)];
+  const b = { config, issues: [issue(12, 'Add the field', ['task', 'in-progress']), issue(15, 'Add the footer', ['task', 'in-review']), issue(20, 'Move it', ['task', 'job', 'in-progress']), issue(21, 'Copy it', ['task', 'job', 'in-review'], jobReviewed), issue(9, 'Rounds', [ROUNDS_LABEL], [said('round', { reserved: true }, 9)])], prs: [pull] };
+  const handIns = {
+    'a pull request': ['submit', '12', '--title', 'Add the field', '--text', 'Done.'],
+    'a verdict': ['verdict', '40', '--sha', SHA, '--approve', '--text', 'Fine.'],
+    'a report': ['report', '20', '--result', 'done', '--text', 'Moved.'],
+    'a verdict on a report': ['verdict', '--job', '21', '--approve', '--text', 'Fine.'],
+    'a manager round that is done': ['round', 'done', '--note', 'Nothing to do.'],
+    'the result of the after-merge steps': ['after-merge', 'done', '--sha', SHA, '--result', 'ok'],
+  };
+  /** What it wrote on GitHub, without the times and commits that differ from one run to the next. */
+  const wrote = (m) => m.writes().map((c) => [...c.args, c.input].join(' ').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'then').replace(/"sha":"\w+"/g, 'sha'));
+  for (const [what, args] of Object.entries(handIns)) {
+    test(`${what} wakes the program where that runs the project, and does what it did where the engine thread does`, async () => {
+      const [program, thread] = [machine(b, { 'acme/tools': { runBy: 'program' } }), machine(b, { 'acme/tools': { thread: 'thread-1' } })];
+      const [one, other] = await Promise.all([program, thread].map((m) => m.run(...args, '--repo', 'acme/tools')));
+      assert.equal(one.code, 0, one.err);
+      assert.equal(other.code, 0, other.err);
+      assert.deepEqual([program.signs(), thread.signs()], [['acme__tools'], []]);
+      assert.deepEqual(Object.keys(JSON.parse(one.out)), Object.keys(JSON.parse(other.out)));
+      assert.ok(wrote(thread).length > 0);
+      assert.deepEqual(wrote(program), wrote(thread));
+      assert.deepEqual([program.t3(), thread.t3()], [[], []]);
+    });
+  }
+});

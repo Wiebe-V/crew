@@ -222,14 +222,6 @@ describe('crew run --once', { concurrency: 3 }, () => {
     }
   });
 
-  test('without --once it refuses: it cannot stay up yet', async () => {
-    const m = byProgram(board, {});
-    const r = await m.run('run');
-    assert.equal(r.code, 1);
-    assert.match(r.err, /cannot stay up with real agents yet/);
-    assert.deepEqual([m.calls(), m.t3()], [[], []]);
-  });
-
   test('it reserves, starts and records a worker, opens the thread with questions, and says what it did', async () => {
     const m = byProgram(small, {});
     const r = await m.run('run', '--once');

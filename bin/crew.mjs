@@ -15,7 +15,7 @@ import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
-import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, runnerOf, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, withAttempts } from '../lib/plan.mjs';
+import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, jobReviewHolder, limitsInForce, mayReserve, othersRunning, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, runnerOf, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
 import { NEWEST_COMMENTS, afterMergeHistory, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, editLabels, fetchAround, fetchSnapshot, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
@@ -27,11 +27,11 @@ import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { updateOnce } from '../lib/update-branch.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
-import { actionText, carryOut, closingSteps, stepsOf, targetOf, tickText } from '../lib/run.mjs';
+import { actionLines, actionText, carryOutTick, targetOf, tickText } from '../lib/run.mjs';
 import { t3Agents } from '../lib/agents.mjs';
 import { logPath, openLog } from '../lib/run-log.mjs';
-import { EVERY, takeLock, whoIsUp } from '../lib/run-lock.mjs';
-import { endWithParent, goRound, lookAt, runCrew, stayUp, tellParent } from '../lib/stay.mjs';
+import { EVERY, takeLock, takeTick, whoIsUp } from '../lib/run-lock.mjs';
+import { T3_AGAIN_MS, TICK_BEGIN_MS, endWithParent, goRound, lookAt, runCrew, stayUp, tellParent } from '../lib/stay.mjs';
 import { leaveWake, takeWake } from '../lib/wake.mjs';
 import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
@@ -569,64 +569,73 @@ async function dryTick(ctx) {
 /** The calls on real agents (lib/agents.mjs) for the project whose folder is `project`. */
 const agentsFor = (slug, project, { models, baseBranch }) => t3Agents({ repo: slug, project, base: baseBranch, helper: machineHelperModel() ?? models.reviewer, measure: measureHere });
 
-/** The most often one tick plans: a merge makes other work startable, and that may merge something again. */
-const TICK_ROUNDS = 3;
-
 /**
  * One tick of the engine as a program: the plan of `crew next`, each action done by its steps (lib/run.mjs) with real
  * agents (lib/agents.mjs). Every crew command runs on its own, as an engine would run it, so each signs in as whoever it is
- * for. Prints what was done.
+ * for. Prints what was done. Started by `crew run` it ends when that does, and tells it all along what was done and when to
+ * look again: at the next heartbeat, when a limit of GitHub's has reset, or at once when it left actions for lack of time.
  */
 async function runTick(flags) {
+  endWithParent();
+  const from = Date.now();
   const { slug } = repoContext(flags);
-  const aside = standAside({ runBy: runnerOf(readProjectState(slug)), as: 'program' });
-  if (aside) throw new CrewError(`\`crew run --once\` did nothing for ${slug}. ${aside.notes.join(' ')} \`crew run --dry-run --once\` prints what it would do.`);
-  const ctx = context(flags);
-  const project = ctx.ownFolder ? mainCheckout(ctx.root) : readProjectState(slug).folder;
-  if (!project) throw new CrewError(`The folder of ${slug} on this machine is not known. Run this in its checkout.`);
-  const agents = agentsFor(slug, project, await loadConfigFresh(ctx));
-  await agents.ready();
-  await signIn('next', { pos: [], flags }, slug);
-
-  const crew = async (args) => {
-    const r = await shAsync(process.execPath, [`${KIT}/bin/crew.mjs`, ...args, ...(typeof flags.repo === 'string' ? ['--repo', slug] : [])], { cwd: project, allowFail: true });
-    if (r.code === 0) return r.out.trimEnd();
-    const why = r.err.trim().replace(/^crew: /, '');
-    throw limitSaid(why) ?? new CrewError(why || `crew ${args[0]} ended with code ${r.code}`);
-  };
-  const back = { at: null };
-  const doing = { crew, agents, wait: (at) => void (back.at = at) };
-
-  const done = [];
-  const notes = new Set();
+  const aside = () => standAside({ runBy: runnerOf(readProjectState(slug)), as: 'program' });
+  if (aside()) throw new CrewError(`\`crew run --once\` did nothing for ${slug}. ${aside().notes.join(' ')} \`crew run --dry-run --once\` prints what it would do.`);
+  const release = await takeTick(slug);
   try {
-    for (let round = 1; round <= TICK_ROUNDS; round += 1) {
-      const p = await tick(ctx, {}, { program: true });
-      p.notes.forEach((n) => notes.add(n));
-      let again = false;
-      for (const a of p.actions) {
-        // Also one on a machine the settings do not name (`host: null`). Treating it as gone would start a second agent.
-        if (a.host !== undefined) {
-          done.push({ action: actionText(a), left: 'its agent is on another machine, which crew run cannot reach yet' });
-          continue;
-        }
-        process.stderr.write(`crew: ${actionText(a)}\n`);
-        const r = await carryOut(stepsOf(a, { repo: slug, models: p.models }), doing);
-        done.push({ action: actionText(a), ...(r.failed.length ? { failed: r.failed } : {}) });
-        again ||= r.again;
-      }
-      if (!again) break;
+    const ctx = context(flags);
+    const project = ctx.ownFolder ? mainCheckout(ctx.root) : readProjectState(slug).folder;
+    if (!project) throw new CrewError(`The folder of ${slug} on this machine is not known. Run this in its checkout.`);
+    const cfg = await loadConfigFresh(ctx);
+    const agents = agentsFor(slug, project, cfg);
+    try {
+      await agents.ready();
+    } catch (e) {
+      await tellParent({ again: Date.now() + T3_AGAIN_MS, actions: [] });
+      throw e;
     }
-    const { failed } = await carryOut(closingSteps([]), doing);
-    if (failed.length) done.push({ action: 'cleanup', failed });
+    await signIn('next', { pos: [], flags }, slug);
+
+    const crew = async (args) => {
+      const r = await shAsync(process.execPath, [`${KIT}/bin/crew.mjs`, ...args, ...(typeof flags.repo === 'string' ? ['--repo', slug] : [])], { cwd: project, allowFail: true });
+      if (r.code === 0) return r.out.trimEnd();
+      const why = r.err.trim().replace(/^crew: /, '');
+      throw limitSaid(why) ?? new CrewError(why || `crew ${args[0]} ended with code ${r.code}`);
+    };
+    const { done, notes, until, stopped } = await carryOutTick({
+      plan: () => tick(ctx, {}, { program: true }),
+      repo: slug,
+      doing: { crew, agents },
+      stop: () => {
+        if (aside()) return 'The project was given to the engine thread in the middle of this tick, so the rest is left to that.';
+        return Date.now() - from > TICK_BEGIN_MS ? 'This tick took long, so the rest is left to the next, which begins at once.' : null;
+      },
+      say: (actions) => tellParent({ again: null, actions }),
+    });
+    pruneAnswers(slug);
+    print({ repo: slug, done, ...(until ? { comeBack: until } : {}), notes });
+    const again = until ? Date.parse(until) : stopped ? Date.now() : Date.now() + cfg.heartbeatMinutes * 60_000;
+    await tellParent({ again, actions: actionLines(done) });
   } catch (e) {
     if (!(e instanceof LimitError)) throw e;
-    // Nothing works before it resets. What was reserved without an agent frees itself.
-    back.at = new Date(e.until).toISOString();
-    notes.add(e.message);
+    // Refused before it could plan. That is no failure: there is nothing to do before the limit resets.
+    print({ repo: slug, done: [], comeBack: new Date(e.until).toISOString(), notes: [e.message] });
+    await tellParent({ again: e.until, actions: [`left alone: everything: ${e.message}`] });
+  } finally {
+    release();
   }
-  pruneAnswers(slug);
-  print({ repo: slug, done, ...(back.at ? { comeBack: back.at } : {}), notes: [...notes] });
+}
+
+/**
+ * Called when an agent has handed in its work: where the program runs the project it looks at the board now. An engine
+ * thread is told by T3 Code when its agent ends, so nothing happens then. The hand-in itself is done, and never fails here.
+ */
+function handedIn(slug) {
+  try {
+    if (runnerOf(readProjectState(slug)) === 'program') leaveWake(slug);
+  } catch (e) {
+    process.stderr.write(`crew: it is handed in, but the program could not be told and finds it at its next look: ${e.message}\n`);
+  }
 }
 
 /**
@@ -644,7 +653,7 @@ function signOn(ctx, signs, sign) {
 
 /**
  * What `crew next` prints when GitHub answers. `always`: what it prints either way. `program`: for `crew run`, which can
- * only start agents on this machine, so no other one is offered any; it gets the `attempt` of each start as well.
+ * only start agents on this machine, so no other one is offered any; its actions also say what a tick that was cut off left.
  */
 async function tick(ctx, always, { program = false } = {}) {
   // The machine's GitHub Project, brought in line first. It is for people: whatever goes wrong there is one note,
@@ -680,7 +689,7 @@ async function tick(ctx, always, { program = false } = {}) {
     ...(loadWanted ? { loadWanted } : {}),
     ...shown,
     running,
-    actions: program ? withAttempts(p.actions, snap) : withHostMessages(p.actions, ctx, snap, snap.machine.hosts),
+    actions: program ? forProgram(p.actions, snap) : withHostMessages(p.actions, ctx, snap, snap.machine.hosts),
     signOfLife,
     models: cfg.models,
     heartbeatMinutes: cfg.heartbeatMinutes,
@@ -753,21 +762,19 @@ const commands = {
   },
 
   /**
-   * The engine as a program. `crew run --once` does one tick, with real agents, on a project that is set to the program
-   * (`runTick`).
+   * The engine as a program. It stays up and goes round every project of this machine that is set to the program
+   * (`crew engine --run-by`), or the one of --repo (lib/stay.mjs), with a tick for each (`runTick`). `crew run --once` does
+   * one tick and ends.
    *
    * `crew run --dry-run` prints each step it would take (lib/run.mjs), beside the engine that takes
-   * them, so the two can be compared before anything depends on it: it prints its plan whoever runs the project
-   * (`crew engine --run-by`). It stays up and goes round every project of this machine (lib/stay.mjs), or the one of
-   * --repo; in this machine's folder it writes its log and takes away the wakes it saw (`crew wake`), and nothing else.
+   * them, so the two can be compared before anything depends on it: it goes round every project and prints its plan whoever
+   * runs that; in this machine's folder it writes its log and takes away the wakes it saw (`crew wake`), and nothing else.
    * With --once as well it is one look at one project, which writes nothing at all and needs no lock. A look reads as the `gh`
    * login, also where crew has its own App: signing in as that is a request to GitHub for a token that may write.
    */
   async run({ flags }) {
-    if (!flags['dry-run']) {
-      if (!flags.once) throw new CrewError('`crew run` cannot stay up with real agents yet: it does one tick, with --once. `crew run --dry-run` only prints what it would do, and does stay up.');
-      return runTick(flags);
-    }
+    const dry = Boolean(flags['dry-run']);
+    if (flags.once && !dry) return runTick(flags);
     if (flags.once) {
       endWithParent();
       keepFolderAsIs();
@@ -778,9 +785,9 @@ const commands = {
       return void (await tellParent({ dry: true, ...(await dryTick(ctx)) }));
     }
     const only = typeof flags.repo === 'string' ? flags.repo : null;
-    const release = await takeLock({ wakes: only ?? EVERY });
+    const release = await takeLock({ wakes: only ?? EVERY, dry });
     const log = openLog();
-    log('crew', `started as process ${process.pid} (dry run)`);
+    log('crew', `started as process ${process.pid} (${dry ? 'dry run' : 'with real agents'})`);
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
       process.once(signal, () => {
         log('crew', `stopped by ${signal}`);
@@ -788,26 +795,30 @@ const commands = {
         process.exit(0);
       });
     }
-    print(`crew run is up as process ${process.pid}. Its log: ${logPath()}\n`);
+    print(`crew run is up as process ${process.pid}, ${dry ? 'as a dry run' : 'with real agents'}. Its log: ${logPath()}\n`);
     const round = (woken) => {
       const repo = woken ?? only;
-      return runCrew(`${STABLE_KIT}/bin/crew.mjs`, ['run-round', '--dry-run', ...(repo ? ['--repo', repo] : [])]);
+      return runCrew(`${STABLE_KIT}/bin/crew.mjs`, ['run-round', ...(dry ? ['--dry-run'] : []), ...(repo ? ['--repo', repo] : [])]);
     };
     await stayUp({ round, log, print, wake: () => takeWake(only) });
   },
 
   /**
-   * One round of `crew run`, which starts it: a look at every project. A command of its own, not a flag of `run`: a version
+   * One round of `crew run`, which starts it: a look at every project, or without --dry-run a tick for each that is set to
+   * the program. An engine thread runs the others, so they are passed over. A command of its own, not a flag of `run`: a version
    * that does not know it, after `crew upgrade --back` say, refuses it, where it would take `run` for something else.
    */
   async 'run-round'({ flags }) {
-    if (!flags['dry-run']) throw new CrewError('`crew run-round` takes --dry-run, as `crew run` does.');
+    const dry = Boolean(flags['dry-run']);
     endWithParent();
     const records = readRecords().sort((a, b) => a.repo.localeCompare(b.repo));
     const { repo } = flags;
     const projects = typeof repo === 'string' ? [records.find((r) => r.repo.toLowerCase() === repo.toLowerCase()) ?? { repo }] : records;
     if (!projects.length) print('No project has a record on this machine yet. Any crew command run in its folder makes one.');
-    const again = await goRound({ projects, look: lookAt(KIT, ['--dry-run']), log: openLog() });
+    // Read when its turn comes: it may be given to the other while those before it are looked at.
+    const mine = (p) => dry || runnerOf(readProjectState(p.repo)) === 'program';
+    if (projects.length && !projects.some((p) => !p.broken && mine(p))) print('No project here is set to the program, so there is nothing to do: `crew engine --run-by program` sets one.');
+    const again = await goRound({ projects, look: lookAt(KIT, dry ? ['--dry-run'] : []), mine, log: openLog() });
     await tellParent({ again, version: versionReport(KIT).version ?? "the checkout's own code" });
   },
 
@@ -1553,7 +1564,7 @@ const commands = {
     if (!attach && !flags.rework) recordStart(ctx.slug, data.at);
     // A rework is claimed once, with its agent; a start twice, and counted when it is reserved.
     if (!attach || flags.rework) recordPlaced(ctx.slug, `worker:${n}`, data.at);
-    print({ claimed: n, ...(also.length ? { also } : {}), role, ref: data.ref ?? null, ...(data.numbers ? { numbers: data.numbers, took } : {}), ...(data.stackOn ? { stackOn: data.stackOn } : {}) });
+    print({ claimed: n, ...(also.length ? { also } : {}), role, ref: data.ref ?? null, at: data.at, ...(data.numbers ? { numbers: data.numbers, took } : {}), ...(data.stackOn ? { stackOn: data.stackOn } : {}) });
   },
 
   /**
@@ -1759,9 +1770,10 @@ const commands = {
       const holder = jobReviewHolder({ report: report.at, job }, Date.now(), cfg.reviewTimeoutMinutes, cfg.startTimeoutMinutes);
       if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the review of job #${jobN}'s report of ${report.at}`, holder);
       const words = ref ? 'Review started.' : 'Review reserved: a reviewer is being started.';
-      comment(ctx, jobN, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, report: report.at, at: now() })}`);
+      const at = now();
+      comment(ctx, jobN, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, report: report.at, at })}`);
       if (!ref) recordPlaced(ctx.slug, `reviewer:job-${jobN}`);
-      return print({ reviewing: jobN, job: true, report: report.at, reserved: !ref });
+      return print({ reviewing: jobN, job: true, report: report.at, reserved: !ref, at });
     }
     const prN = number(pos[0], 'a pull request number');
     const { pr, task, others } = findPr(await fetchAround(ctx, cfg, { pr: prN }), prN);
@@ -1775,11 +1787,12 @@ const commands = {
     if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the review of #${pr.number} at ${sha.slice(0, 7)}`, holder);
     ghApi('POST', `repos/${ctx.slug}/statuses/${sha}`, { state: 'pending', context: REVIEW_CONTEXT, description: 'A crew reviewer is on it' });
     const words = ref ? 'Review started.' : 'Review reserved: a reviewer is being started.';
-    comment(ctx, pr.number, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, sha, at: now(), ...onHost })}`);
+    const at = now();
+    comment(ctx, pr.number, `${words} ${marker('run', { role: 'reviewer', ref, thread: typeof flags.thread === 'string' ? flags.thread : null, sha, at, ...onHost })}`);
     if (!ref) recordPlaced(ctx.slug, `reviewer:${pr.number}`);
     // Every task it covers is in review, also one whose pull request was opened by hand.
     for (const t of [task, ...others]) if (t.state !== 'in-review') setState(ctx, t.number, 'in-review');
-    print({ reviewing: pr.number, sha, reserved: !ref });
+    print({ reviewing: pr.number, sha, reserved: !ref, at });
   },
 
   /** A reviewer died without a verdict: clear the pending mark so the next tick starts another. */
@@ -1893,9 +1906,10 @@ const commands = {
       if (!mayReserve(holder, Boolean(ref))) refuseHeld(`the after-merge steps of ${sha.slice(0, 7)}`, holder);
       setAfterMerge(ctx, sha, 'pending', AFTER_MERGE_RUNNING);
       // A T3 Code task id does not fit in a status description, and means nothing on another machine.
-      writeState(ctx.slug, { afterMerge: { sha, ref, thread: typeof flags.thread === 'string' ? flags.thread : null, at: now() } });
+      const at = now();
+      writeState(ctx.slug, { afterMerge: { sha, ref, thread: typeof flags.thread === 'string' ? flags.thread : null, at } });
       if (!ref) recordPlaced(ctx.slug, 'after-merge');
-      return print({ afterMerge: AFTER_MERGE_RUNNING, commit: sha, ref, reserved: !ref });
+      return print({ afterMerge: AFTER_MERGE_RUNNING, commit: sha, ref, reserved: !ref, at });
     }
     if (sub === 'done') {
       // broken: what was merged is at fault, and the line stops until it is fixed. blocked: the steps could not run for
@@ -1906,6 +1920,7 @@ const commands = {
       const { state, description } = afterMergeResultStatus(result, typeof flags.note === 'string' ? flags.note : '');
       setAfterMerge(ctx, sha, state, description);
       if (readProjectState(ctx.slug).afterMerge?.sha === sha) writeState(ctx.slug, { afterMerge: null });
+      handedIn(ctx.slug);
       return print({ afterMerge: result, commit: sha, description });
     }
     throw new CrewError(usage);
@@ -1950,6 +1965,7 @@ const commands = {
       const at = now();
       // The note is the agent's own words: made unable to carry a marker of its own.
       comment(ctx, issues[0].number, `${ROUND_DONE_HEADING} ${inertMarkers(note)}\n\n${marker('round-done', { at, basis })}`);
+      handedIn(ctx.slug);
       return print({ round: 'done', issue: issues[0].number, at, note });
     }
     throw new CrewError(usage);
@@ -2245,6 +2261,7 @@ const commands = {
     }
     notePullRequest(ctx, n, Number(url.split('/').pop()));
     for (const m of tasks) setState(ctx, m, 'in-review');
+    handedIn(ctx.slug);
     print({ submitted: n, ...(tasks.length > 1 ? { also: tasks.slice(1) } : {}), pr: url, commit: git(['rev-parse', 'HEAD'], { cwd: ctx.root }) });
   },
 
@@ -2264,6 +2281,7 @@ const commands = {
     // The record holds output from outside; jobReportComment makes any marker in it inert.
     comment(ctx, n, jobReportComment(flags.result, body, at));
     setState(ctx, n, 'in-review');
+    handedIn(ctx.slug);
     print({ reported: n, result: flags.result, at, state: 'in-review' });
   },
 
@@ -2295,6 +2313,7 @@ const commands = {
       const body = readText(flags).trim();
       const result = flags.approve ? 'approve' : 'reject';
       comment(ctx, jobN, jobVerdictComment(result, report, body, now()));
+      handedIn(ctx.slug);
       return print({ verdict: result, job: jobN, report: report.at, result: report.result });
     }
     if (typeof flags.sha !== 'string') throw new CrewError('Pass --sha <the commit you reviewed>.');
@@ -2317,6 +2336,7 @@ const commands = {
       comment: (text) => comment(ctx, pr.number, text),
       setStatus: engineSets ? null : (status) => ghApi('POST', `repos/${ctx.slug}/statuses/${pr.sha}`, status),
     });
+    handedIn(ctx.slug);
     const already = engineSets ? 'already there from an earlier run' : 'already there from an earlier run; only the status was set';
     print({ verdict: result, pr: pr.number, sha: pr.sha, ...(commented ? {} : { comment: already }), ...(engineSets ? { status: "handed in: the engine sets it as crew's own GitHub App on its next tick" } : {}) });
   },
@@ -2553,13 +2573,12 @@ const commands = {
    */
   autostart({ pos, flags }) {
     const [what] = pos;
-    if (pos.length > 1 || ![undefined, 'on', 'off'].includes(what)) throw new CrewError('Usage: crew autostart | crew autostart on --dry-run [--repo owner/name] | crew autostart off');
+    if (pos.length > 1 || ![undefined, 'on', 'off'].includes(what)) throw new CrewError('Usage: crew autostart | crew autostart on [--dry-run] [--repo owner/name] | crew autostart off');
     if (!what) return print(autostartState());
     if (what === 'off') return print(autostartOff());
-    // Refused here what `crew run` would refuse at every sign-in, where nobody sees it.
-    if (!flags['dry-run']) throw new CrewError('`crew run` only runs with --dry-run for now, so this takes it too: `crew autostart on --dry-run [--repo owner/name]`.');
-    const note = typeof flags.repo === 'string' ? {} : { note: 'No --repo was given. At sign-in `crew run` is started in your home folder, not in a project\'s, so it works only where `crew run` finds its projects without that.' };
-    print({ ...autostartOn(checkoutFor(KIT), runArgs(flags)), ...note });
+    const which = typeof flags.repo === 'string' ? flags.repo : 'every project of this machine';
+    const note = flags['dry-run'] ? `It only prints what it would do, for ${which}.` : `It runs ${which}, with real agents, as far as set to the program (\`crew engine --run-by program\`). The others stay with their engine threads.`;
+    print({ ...autostartOn(checkoutFor(KIT), runArgs(flags)), note });
   },
 
   // ---- versions of crew itself (lib/versions.mjs, lib/trial.mjs) ---------------------------------------------------
@@ -2681,14 +2700,14 @@ Read the board
   next [--load <json>] [--as program]    what the engine should do now (JSON); nothing for the one that does not run the
                                          project (engine --run-by). --load: the load of the machines it asked for;
                                          --as program: the program asks, not the engine thread
-  run --dry-run [--once]                 only prints: each step the engine would take for that, in every project of this
-                                         machine, now, at every heartbeat and when "wake" says so, with a log in run.log.
-                                         One copy at a time.
-                                         (--once: one look at one project). It starts no agent and changes nothing,
-                                         whoever runs the project
-  run-round --dry-run                    one round of that, which "run" starts
-  run --once                             does one tick as a program, with real agents in T3 Code; only for a project that
-                                         is set to the program (engine --run-by program)
+  run [--repo owner/name]                the engine as a program: stays up and does that, with real agents in T3 Code, for
+                                         every project of this machine that is set to the program (engine --run-by program):
+                                         now, at every heartbeat, when an agent hands in and when "wake" says so, with a
+                                         log in run.log. One copy at a time
+  run --once                             one tick of that, for one project
+  run --dry-run [--once]                 only prints: each step it would take, whoever runs the project. It starts no agent
+                                         and changes nothing (--once: one look at one project)
+  run-round [--dry-run]                  one round of either, which "run" starts
   wake                                   after a change on the board: wakes whoever runs the project on this machine, the
                                          engine thread or the program; "next" says what is left for you to do
   show <issue>                           a task or question with its dependencies and answers
@@ -2795,7 +2814,8 @@ Setup
   template watch                              the workflow that runs "crew watch" on GitHub, filled in for this project
   where                                       where crew runs from and keeps this machine's settings
   autostart                                   whether "crew run" starts when you sign in to this machine, and with what
-  autostart on --dry-run [--repo owner/name]  make it start then, with these options; again: replace what was set
+  autostart on [--dry-run] [--repo owner/name]
+                                              make it start then, with these options; again: replace what was set
   autostart off                               undo that
 
 Versions of crew

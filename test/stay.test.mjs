@@ -16,7 +16,7 @@ const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { isWrite } = await import('../lib/writes.mjs');
 const { logLine, openLog, withoutSecrets } = await import('../lib/run-log.mjs');
-const { lockAddress, takeLock } = await import('../lib/run-lock.mjs');
+const { lockAddress, takeLock, takeTick } = await import('../lib/run-lock.mjs');
 const { goRound, runCrew, stayUp, whyFailed } = await import('../lib/stay.mjs');
 
 const NOW = Date.parse('2026-06-01T12:00:00Z');
@@ -58,6 +58,23 @@ test('a project that throws, fails or has a broken record is logged, and the nex
   assert.equal(again, NOW + 60_000);
   assert.equal(await goRound({ projects: [{ repo: 'acme/a', broken: 'x' }], look: null, log: () => {}, now: () => NOW }), NOW + HEARTBEAT);
   assert.equal(await goRound({ projects: [], look: null, log: () => {}, now: () => NOW }), NOW + HEARTBEAT);
+});
+
+test('a project that is not the program\'s is passed over without a look or a line, asked when its turn comes', async () => {
+  const lines = [];
+  const looked = [];
+  const given = new Set(['acme/a', 'acme/b']);
+  const again = await goRound({
+    projects: [{ repo: 'acme/a' }, { repo: 'acme/b' }, { repo: 'acme/c' }, { repo: 'acme/d', broken: 'not valid JSON' }],
+    // The first look takes long, and meanwhile the next project is given back to its engine thread.
+    look: async ({ repo }) => (looked.push(repo), given.delete('acme/b'), { said: { again: NOW + 5 * HEARTBEAT, actions: ['done: merge #41 x', 'FAILED: start #12 y: crew claim 12: no'] }, failed: null }),
+    mine: ({ repo }) => given.has(repo),
+    log: (who, text) => lines.push(`${who}: ${text}`),
+    now: () => NOW,
+  });
+  assert.deepEqual(looked, ['acme/a']);
+  assert.deepEqual(lines, ['acme/a: done: merge #41 x', 'acme/a: FAILED: start #12 y: crew claim 12: no', 'acme/d: FAILED, tried again in the next round: not valid JSON']);
+  assert.equal(again, NOW + HEARTBEAT);
 });
 
 test('a look that crashes, ends by itself or hangs is a failure with its reason, and no more than that', async () => {
@@ -135,10 +152,31 @@ test('a second copy is told who has the lock, and one given back can be taken ag
   const home = join(dir, 'locked');
   const release = await takeLock({ home });
   await assert.rejects(takeLock({ home }), new RegExp(`already up on this machine \\(process ${process.pid}, since `));
-  // Another folder is another machine, as far as crew knows.
-  (await takeLock({ home: join(dir, 'other') }))();
   release();
+  // It says which kind is up, whichever kind asks: the two share the one place.
+  for (const [dry, words] of [[true, 'as a dry run, which only prints'], [false, 'with real agents']]) {
+    const free = await takeLock({ home, dry });
+    for (const other of [true, false]) await assert.rejects(takeLock({ home, dry: other }), (e) => e.message.includes(words));
+    free();
+  }
+  // Another folder is another machine, as far as crew knows.
+  const again = await takeLock({ home });
+  (await takeLock({ home: join(dir, 'other') }))();
+  again();
   (await takeLock({ home }))();
+});
+
+test('ticks with real agents are one at a time: a second waits for the first, and after a while says which it waits for', async () => {
+  const home = join(dir, 'ticks');
+  const release = await takeTick('acme/tools', { home });
+  await assert.rejects(takeTick('acme/zoo', { home, waitMs: 0 }), new RegExp(`Another tick .*process ${process.pid}, for acme/tools`));
+  const second = takeTick('acme/zoo', { home });
+  release();
+  (await second)();
+  // It has nothing to do with the one place of `crew run`, which its own ticks run beside.
+  const up = await takeLock({ home });
+  (await takeTick('acme/tools', { home, waitMs: 0 }))();
+  up();
 });
 
 test('a lock whose process is gone is taken over, by one of those that try', async () => {
@@ -227,7 +265,9 @@ describe('crew run --dry-run', { concurrency: 2 }, () => {
       assert.match(log, /Z acme\/zoo: dry run, not done: start #12 Feed the lion\n/);
 
       const before = contents(m.home);
-      const [second, once] = await Promise.all([m.run('run', '--dry-run'), m.run('run', '--dry-run', '--once', '--repo', 'acme/tools')]);
+      const [second, real, once] = await Promise.all([m.run('run', '--dry-run'), m.run('run'), m.run('run', '--dry-run', '--once', '--repo', 'acme/tools')]);
+      assert.equal(real.code, 1);
+      assert.match(real.err, /already up on this machine .*as a dry run, which only prints/);
       assert.equal(second.code, 1);
       assert.match(second.err, new RegExp(`already up on this machine \\(process ${first.child.pid}, since .*This one ends`));
       assert.equal(second.out, '');
@@ -279,5 +319,5 @@ describe('crew run --dry-run', { concurrency: 2 }, () => {
 
 test('the README says how to start it, stop it and read its log', () => {
   const readme = readFileSync(join(KIT, 'README.md'), 'utf8');
-  for (const words of ['`crew run --dry-run`', '`~/.crew/run.log`', 'Ctrl+C', 'Stop-Process -Id']) assert.ok(readme.includes(words), words);
+  for (const words of ['`crew run`', '`crew run --dry-run`', '`~/.crew/run.log`', 'Ctrl+C', 'Stop-Process -Id']) assert.ok(readme.includes(words), words);
 });

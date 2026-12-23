@@ -123,8 +123,10 @@ test('a woken project that asks to be looked at sooner than the others are due g
 
 test('what is left to do says who is up, and never names an id this machine does not know', () => {
   const program = (up) => wakeStep('acme/tools', { runBy: 'program' }, up);
-  assert.match(program({ pid: 7, wakes: EVERY }), /^Nothing: the program \(process 7\) looks at this project within seconds/);
-  assert.match(program({ pid: 7, wakes: 'Acme/Tools' }), /^Nothing: /);
+  assert.match(program({ pid: 7, wakes: EVERY, dry: false }), /^Nothing: the program \(process 7\) looks at this project within seconds/);
+  assert.match(program({ pid: 7, wakes: 'Acme/Tools', dry: false }), /^Nothing: /);
+  // A dry run sees the wake and does nothing; one from before there was another kind does not say that it is one.
+  for (const dry of [true, undefined]) assert.match(program({ pid: 7, wakes: EVERY, dry }), /\(process 7\) is a dry run.*nobody acts on the board now\. Tell the owner/);
   // One of another project, and one started before crew looked for wakes.
   for (const up of [{ pid: 7, wakes: 'acme/zoo' }, { pid: 7 }, {}]) assert.match(program(up), /does not look for wakes of this project.*stopped and started again/);
   assert.match(program(null), /not up on this machine.*Tell the owner/);
@@ -240,7 +242,7 @@ describe('crew wake', { concurrency: 2 }, () => {
       const from = Date.now();
       const r = await m.json('wake', '--repo', 'acme/zoo');
       const given = Date.now();
-      assert.match(r.next, new RegExp(`^Nothing: the program \\(process ${child.pid}\\)`));
+      assert.match(r.next, new RegExp(`\\(process ${child.pid}\\) is a dry run`));
       const out = await until((text) => count(text, /Next look at/g) === 2);
       assert.deepEqual([count(out, /^acme\/zoo · /gm), count(out, /^acme\/tools · /gm)], [2, 1]);
       assert.deepEqual(m.signs(), []);
