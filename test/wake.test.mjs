@@ -45,9 +45,9 @@ test('a sign that cannot be taken away does not stop the program, nor hide the n
 
 /**
  * The program's loop on a clock of its own, with real signs. `during[i]()` happens in round i. `events` are
- * `[minutes, what]`, done while the loop waits. Gives what each round looked at, and when.
+ * `[minutes, what]`, done while the loop waits. A round `takes` that many minutes. Gives what each round looked at, and when.
  */
-async function loop({ rounds, during = {}, events = [], every = 30, only = null }) {
+async function loop({ rounds, during = {}, events = [], every = 30, takes = 0, only = null }) {
   let clock = NOW;
   const looks = [];
   const lines = [];
@@ -60,6 +60,7 @@ async function loop({ rounds, during = {}, events = [], every = 30, only = null 
     round: async (woken) => {
       looks.push([woken ?? 'all', (clock - NOW) / MINUTE]);
       during[looks.length - 1]?.();
+      clock += takes * MINUTE;
       return { said: { again: clock + every * MINUTE, version: 'v0.0.1' }, failed: null };
     },
     log: (who, text) => lines.push(`${who}: ${text}`),
@@ -103,6 +104,13 @@ test('a round over all answers the wakes from before it, and one kept to a proje
   leaveWake('acme/zoo');
   assert.deepEqual((await loop({ rounds: 2 })).looks, [['all', 0], ['all', 30]]);
   assert.equal(takeWake(), null);
+});
+
+test('a project that is woken again and again does not keep the others from their turn', async () => {
+  const again = () => leaveWake('acme/tools');
+  const { looks } = await loop({ rounds: 4, takes: 20, during: { 0: again, 1: again, 2: again } });
+  // All were due at 50, in the middle of the third round.
+  assert.deepEqual(looks, [['all', 0], ['acme/tools', 20], ['acme/tools', 40], ['all', 60]]);
 });
 
 test('a woken project that asks to be looked at sooner than the others are due gets that', async () => {
@@ -161,14 +169,19 @@ function machine(name, records) {
   return { crew, json, signs, calls: () => (existsSync(log) ? logged(log) : []), start: (...args) => spawn(process.execPath, command(args), options), log: () => readFileSync(join(home, 'run.log'), 'utf8') };
 }
 
-/** What `child` prints; `until(test)` waits for the first text that `test` holds for. */
+/** Only there to end a test whose program hangs: on a busy machine each of its processes takes many times as long as alone. */
+const PRINT_LIMIT_MS = 5 * MINUTE;
+
+/** What `child` prints; `until(test)` waits for the first text that `test` holds for, and fails at once if it ends without. */
 function reading(child) {
   let out = '';
   const listeners = new Set();
   for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => ((out += d), listeners.forEach((l) => l())));
   return (test) =>
     new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`It did not print what was waited for: ${out}`)), 60_000);
+      const fail = () => reject(new Error(`It did not print what was waited for: ${out}`));
+      const timer = setTimeout(fail, PRINT_LIMIT_MS);
+      child.on('close', () => (clearTimeout(timer), fail()));
       const look = () => test(out) && (clearTimeout(timer), listeners.delete(look), resolve(out));
       listeners.add(look);
       look();
@@ -209,15 +222,16 @@ describe('crew wake', { concurrency: 2 }, () => {
       await new Promise((resolve) => setTimeout(resolve, 3 * WAKE_EVERY_MS));
       assert.equal(m.calls().length, before, 'looking for a wake asked GitHub something');
 
-      const r = await m.json('wake', '--repo', 'acme/zoo');
-      assert.match(r.next, new RegExp(`^Nothing: the program \\(process ${child.pid}\\)`));
       const from = Date.now();
+      const r = await m.json('wake', '--repo', 'acme/zoo');
+      const given = Date.now();
+      assert.match(r.next, new RegExp(`^Nothing: the program \\(process ${child.pid}\\)`));
       const out = await until((text) => count(text, /Next look at/g) === 2);
-      // The look itself is in this too; without the wake it would be half an hour.
-      assert.ok(Date.now() - from < 30_000);
       assert.deepEqual([count(out, /^acme\/zoo · /gm), count(out, /^acme\/tools · /gm)], [2, 1]);
       assert.deepEqual(m.signs(), []);
-      assert.match(m.log(), /Z acme\/zoo: woken\n/);
+      // Noticed, by the log: how long the look then takes is the machine's affair.
+      const noticed = Date.parse(/^(\S+) acme\/zoo: woken$/m.exec(m.log())[1]);
+      assert.ok(noticed >= from && noticed < given + 10_000, `noticed ${noticed - given} ms after the command ended`);
     } finally {
       child.kill('SIGKILL');
       await ended;
