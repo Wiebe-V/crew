@@ -16,6 +16,7 @@ process.env.CREW_HOME = join(dir, 'home');
 const { KIT } = await import('../lib/briefs.mjs');
 const { CrewError } = await import('../lib/sh.mjs');
 const { TRIAL_TITLE, clearWorktrees, runTrial, stopLeftAgents, triesAgent } = await import('../lib/trial.mjs');
+const { noT3 } = await import('../testing/fake-github.mjs');
 const { fakeT3 } = await import('../testing/fake-t3.mjs');
 
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -37,6 +38,7 @@ function fakeVersion(broken = {}) {
     if (cmd === 'task') return ok({ issue: (on[args.includes('--job') ? 'job' : 'task'] = next++) });
     if (cmd === 'ask') return ok({ question: (on[args.includes('--undo') ? 'undoable' : 'question'] = next++) });
     if (cmd === 'decide') return ok({ left: Number(a) });
+    if (cmd === 'asked') return ok({ onBoard: [Number(a)] });
     if (cmd === 'submit') return ok({ pr: `https://example.test/pull/${(on.pr = next++)}` });
     if (cmd === 'verdict' && a !== '--job') on.approved = true;
     if (cmd === 'review-start') return ok({ sha: 'a'.repeat(40) });
@@ -86,7 +88,7 @@ test('a version that works passes its trial: a plan, a brief of each kind, a sta
   assert.equal(r.ok, true);
   const briefs = new Set(r.calls.filter((c) => c.args[0] === 'brief').map((c) => [c.args[1], c.args[2] === '--job' ? 'job' : ''].join(' ').trim()));
   assert.deepEqual([...briefs].sort(), ['after-merge', 'decide', 'inbox', 'reviewer', 'reviewer job', 'rework', 'rework job', 'round', 'worker']);
-  for (const c of ['next', 'claim', 'submit', 'review-start', 'verdict', 'wait', 'release', 'run', 'run-round', 'wake', 'watch', 'after-merge']) assert.ok(r.calls.some((x) => x.args[0] === c), c);
+  for (const c of ['next', 'claim', 'submit', 'review-start', 'verdict', 'wait', 'release', 'run', 'run-round', 'wake', 'watch', 'after-merge', 'asked']) assert.ok(r.calls.some((x) => x.args[0] === c), c);
   assert.equal(r.calls.some((c) => c.args[0] === 'merge'), false, 'a trial merges nothing');
   // Tidied before, for what an earlier trial left, and after, with everything this one made.
   assert.deepEqual(r.closed[0], []);
@@ -108,6 +110,16 @@ test('a version whose planner is broken fails its trial, and what the trial made
     assert.match(r.failed.why, why, name);
     assert.ok(r.closed.at(-1).includes(r.on.task), name);
   }
+});
+
+test('where the program runs the projects, the version is asked as the program, and must say that it runs them', async () => {
+  const wake = () => ({ code: 0, out: '{"runBy":"program","next":"Tell the owner."}', err: '' });
+  const r = await tryFake({ wake }, { runBy: 'program' });
+  assert.equal(r.failed, null);
+  const asked = r.calls.filter((c) => c.args[0] === 'next').map((c) => c.args.join(' '));
+  assert.deepEqual([...new Set(asked)], ['next --as program']);
+  assert.match((await tryFake({}, { runBy: 'program' })).failed.why, /does not say that the program runs the project/);
+  assert.match((await tryFake({ wake })).failed.why, /does not say that the thread runs the project/);
 });
 
 test('a brief that fails, or names another crew than the version tried, fails the trial', async () => {
@@ -294,9 +306,10 @@ syncBuiltinESMExports();
 /** Runs the crew in folder `kit` with this machine's folder `home`. */
 // No test may reach the T3 Code of whoever runs it.
 const T3 = { T3CODE_CLI_PATH: fakeT3(dir), T3CODE_HOME: join(dir, 't3'), FAKE_T3_LOG: join(dir, 't3.log'), FAKE_T3_REFUSES: 'No running T3 Code server uses it.' };
-const crewIn = (kit, home, ...args) =>
+const crewIn = (kit, home, ...args) => crewWith(T3, kit, home, ...args);
+const crewWith = (env, kit, home, ...args) =>
   new Promise((resolve) => {
-    execFile(process.execPath, ['--import', pathToFileURL(hook).href, join(kit, 'bin', 'crew.mjs'), ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...T3, CREW_HOME: home }, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, err: err.trim(), json: () => JSON.parse(out) }));
+    execFile(process.execPath, ['--import', pathToFileURL(hook).href, join(kit, 'bin', 'crew.mjs'), ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env, CREW_HOME: home }, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, err: err.trim(), json: () => JSON.parse(out) }));
   });
 
 // A version that answers the trial's questions as a good one would, from a board kept in its own crew folder.
@@ -319,11 +332,12 @@ if (cmd === 'next') ok({ actions: get('approved') ? [{ do: 'merge', pr: 4 }] : g
 if (cmd === 'release') ok({ released: Number(a) });
 if (cmd === 'update-branch') ok({ updated: false });
 if (cmd === 'decide') ok({ left: Number(a) });
+if (cmd === 'asked') ok({ onBoard: [Number(a)] });
 if (cmd === 'wait') ok({ waiting: Number(a), state: 'blocked' });
 if (cmd === 'escalate') ok({ escalated: Number(a), state: 'blocked' });
 if (cmd === 'role') ok('crew next');
 if (cmd === 'run' || cmd === 'run-round') ok('- crew cleanup');
-if (cmd === 'wake') ok({ runBy: 'thread', tickPrompt: 'Crew tick.' });
+if (cmd === 'wake') ok(process.env.FAKE_NO_T3 ? { runBy: 'program' } : { runBy: 'thread', tickPrompt: 'Crew tick.' });
 if (cmd === 'watch') ok({ standsStill: false });
 if (cmd === 'after-merge') ok({ opened: false });
 if (cmd === 'agent') {
@@ -358,6 +372,20 @@ const machine = (name, settings) => {
   const pointer = join(home, 'version.json');
   return { home, inUse: () => (existsSync(pointer) ? JSON.parse(readFileSync(pointer, 'utf8')) : null) };
 };
+
+test('without T3 Code crew upgrade tries an agent of Claude Code, and the crew in use stops what the version left at work', async () => {
+  const m = machine('no t3', { sandbox: 'acme/sandbox' });
+  const sandbox = join(dir, 'no t3 checkout');
+  git(dir, 'init', '-q', sandbox);
+  mkdirSync(join(m.home, 'projects'));
+  writeFileSync(join(m.home, 'projects', 'acme__sandbox.json'), JSON.stringify({ folder: forward(sandbox) }));
+  const r = await crewWith(noT3(join(dir, 'nobody')), checkout, m.home, 'upgrade', '--try');
+  assert.equal(r.code, 0, r.err);
+  const { steps, skipped, tidied } = r.json().tried;
+  assert.ok(steps.some((s) => s.step === 'stop it'));
+  // The crew in use looked for one in the version's own folder, found none, and said so without a complaint.
+  assert.deepEqual([skipped, tidied], [undefined, true]);
+});
 
 test('crew upgrade moves to a version that passed on the sandbox, and stays where it is when the next one has a broken planner', async () => {
   const none = machine('no sandbox', {});
