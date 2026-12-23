@@ -118,6 +118,77 @@ describe('the command, end to end', { concurrency: 3 }, () => {
     assert.ok(shown.agents >= 1);
   });
 
+  test('a job runs on a host when its brief says so: claimed, handed in from there, and its report reviewed there', async () => {
+    const body = '## Goal\n\nCount the files.\n\n---\nRuns on: any machine\n';
+    const withJob = (state, comments = []) => {
+      const b = board({ issues: [issue(60, 'Count the files', ['task', 'job', state], comments, body), issue(61, 'Move the files', ['task', 'job', 'ready'])] });
+      b.issues = b.issues.filter((i) => i.number !== 20);
+      return b;
+    };
+    const m = machine(withJob('ready'), { hosts: [HOST] });
+    // The machine the job runs on: no hosts of its own, and nothing it knows but the board.
+    const there = machine(withJob('ready'));
+    const comments = [];
+    const show = (state, ...from) => {
+      comments.push(...from.map(said));
+      for (const x of [m, there]) x.set(withJob(state, comments));
+    };
+    const tagOf = (text) => readMarkers([said(text)], 'run')[0].host;
+
+    const first = JSON.parse(okay(await m.run('next')).out);
+    const start = first.actions.find((a) => a.issue === 60);
+    assert.deepEqual([start.do, start.job, start.host], ['start', true, 'attic-box']);
+    assert.ok(start.message.includes('node "/srv/kit/bin/crew.mjs" brief worker 60'));
+    assert.equal(first.actions.find((a) => a.issue === 61).host, undefined);
+    const refused = await m.run('claim', '61', '--host', 'attic-box');
+    assert.deepEqual([refused.code, /does not say `Runs on: any machine`/.test(refused.err), m.comments().length], [1, true, 0]);
+    okay(await m.run('claim', '60', '--host', 'attic-box'));
+    show('in-progress', m.comments().at(-1));
+    okay(await m.run('claim', '60', '--ref', 'agent-1', '--thread', 'thread-1'));
+    show('in-progress', m.comments().at(-1));
+
+    assert.match(okay(await there.run('brief', 'worker', '60')).out, /crew report 60 --result done/);
+    const record = join(dir, 'record.md');
+    writeFileSync(record, 'Counted: 12 files.\n');
+    assert.equal(JSON.parse(okay(await there.run('report', '60', '--result', 'done', '--body-file', record)).out).state, 'in-review');
+    show('in-review', there.comments().at(-1));
+
+    const review = JSON.parse(okay(await m.run('next')).out).actions.find((a) => a.issue === 60);
+    assert.deepEqual([review.do, review.job, review.host], ['review', true, 'attic-box']);
+    assert.ok(review.message.includes('node "/srv/kit/bin/crew.mjs" brief reviewer --job 60'));
+    okay(await m.run('review-start', '--job', '60', '--host', 'attic-box'));
+    show('in-review', m.comments().at(-1));
+    okay(await m.run('review-start', '--job', '60', '--ref', 'agent-2', '--thread', 'thread-2'));
+    show('in-review', m.comments().at(-1));
+    const tags = m.comments().map(tagOf);
+    assert.match(tags[0], /^[0-9a-f]{12}$/);
+    assert.deepEqual(tags, Array(4).fill(tags[0]));
+    const during = JSON.parse(okay(await m.run('next')).out);
+    assert.deepEqual([during.actions.some((a) => a.issue === 60), during.running.hosts[0].reviewers], [false, 1]);
+
+    assert.match(okay(await there.run('brief', 'reviewer', '--job', '60')).out, /crew verdict --job 60 --approve/);
+    okay(await there.run('verdict', '--job', '60', '--approve', '--body-file', record));
+    show('in-review', there.comments().at(-1));
+    assert.ok(JSON.parse(okay(await m.run('next')).out).actions.some((a) => a.do === 'close' && a.issue === 60));
+  });
+
+  test('a review of a job that must stay here is refused for a host, and an agent already there is still recorded', async () => {
+    const m = machine(board(), { hosts: [HOST] });
+    const refused = await m.run('review-start', '--job', '20', '--host', 'attic-box');
+    assert.deepEqual([refused.code, /#20 is a job, and its brief does not say/.test(refused.err), m.comments().length], [1, true, 0]);
+    okay(await m.run('review-start', '--job', '20', '--host', 'attic-box', '--ref', 'agent-1', '--thread', 'thread-1'));
+    assert.match(readMarkers([said(m.comments()[0])], 'run')[0].host, /^[0-9a-f]{12}$/);
+  });
+
+  test('a job sent back is not recorded on the machine of its reviewer', async () => {
+    const reviewer = said(`x ${marker('run', { role: 'reviewer', ref: null, thread: null, report: AT, at: AT, host: 'a'.repeat(12) })}`);
+    const b = board();
+    b.issues.find((i) => i.number === 20).comments.push(reviewer);
+    const m = machine(b, { hosts: [HOST] });
+    okay(await m.run('claim', '20', '--rework', '--reason', 'review', '--ref', 'agent-3', '--thread', 'thread-3'));
+    assert.equal('host' in readMarkers([said(m.comments()[0])], 'run')[0], false);
+  });
+
   test('a round on a host is recorded the same way, and an unknown host is refused before anything is written', async () => {
     const rounds = (comments) => board({ issues: [issue(50, 'Manager rounds', ['manager-rounds'], comments)] });
     const m = machine(rounds([]), { hosts: [HOST] });

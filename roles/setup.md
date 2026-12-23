@@ -88,7 +88,7 @@ If they described what the project should do, you are now its manager: run `crew
 
 ## Add a second machine
 
-Workers, reviewers and manager rounds can also run on another machine of the owner's, which takes the load off this one. The engine, the board, merges, jobs and after-merge steps stay here.
+Workers, reviewers and manager rounds can also run on another machine of the owner's, which takes the load off this one. The engine, the board, merges and after-merge steps stay here, and so do jobs whose brief does not say `Runs on: any machine`.
 
 **Tell the owner first, plainly: that machine will hold the project's code and a key that can write to its repository.** Whoever controls the machine controls both. Go on only when they agree.
 
@@ -125,7 +125,7 @@ On this machine, add it to `machine.hosts` in `~/.crew/defaults.json`:
 
 - `maxAgents` holds there over all projects together; a project's entry may set its own `maxAgents`, `maxWorkers` and `maxReviewers` for that machine. They come on top of the project's own limits, which count only the agents here.
 - `minFreeGb`, `until` and `models` may be left out. `minFreeGb` is the memory that must stay free there, in GB (see "How much a machine may carry"). From `until` (midnight UTC) nothing new starts there and what runs finishes. `models` are for the roles whose provider has another name there; a role without one uses the model it has here.
-- `roles` is any of `worker`, `reviewer` and `round`.
+- `roles` is any of `worker`, `reviewer` and `round`. A job that may run there (`Runs on: any machine`) is a worker's, and the review of its report a reviewer's.
 
 These settings never go into a repository. A wrong one is refused by name on the next `crew next`. `~/.crew/host-tags.key` appears beside them: it makes the tags that stand for a host on the board, so keep it when you move `~/.crew`.
 
