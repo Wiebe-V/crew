@@ -85,7 +85,7 @@ function rest(b, path) {
     const item = [...b.issues, ...(b.prs ?? [])].find((i) => i.number === row.number);
     return paged((item.comments ?? []).map(asComment(row.number)));
   }
-  const asPull = (x) => ({ number: x.number, html_url: x.url, state: (x.state ?? 'OPEN') === 'OPEN' ? 'open' : 'closed', merged_at: x.state === 'MERGED' ? x.updatedAt : null, head: { sha: x.headRefOid, ref: x.headRefName } });
+  const asPull = (x) => ({ number: x.number, html_url: x.url, state: (x.state ?? 'OPEN') === 'OPEN' ? 'open' : 'closed', merged_at: x.state === 'MERGED' ? x.updatedAt : null, merge_commit_sha: x.mergeCommit?.oid ?? null, head: { sha: x.headRefOid, ref: x.headRefName } });
   if (p === 'pulls') return ok((b.prs ?? []).filter((x) => (x.state ?? 'OPEN') === 'OPEN' && (!get('head') || get('head').endsWith(`:${x.headRefName}`))).map(asPull));
   if ((m = /^pulls\/(\d+)$/.exec(p))) {
     const pr = (b.prs ?? []).find((x) => x.number === Number(m[1]));
@@ -101,8 +101,9 @@ function rest(b, path) {
   const isHead = (ref) => (b.prs ?? []).some((x) => x.headRefOid === ref);
   if ((m = /^commits\/([^/]+)\/status$/.exec(p))) return ok({ state: 'pending', statuses: (isHead(m[1]) && b.prStatuses) || [] });
   if (/^commits\/[^/]+$/.test(p)) return ok({ sha, commit: { committer: { date: b.base?.committedDate ?? null } } });
-  // What `--jq` leaves of a comparison (lib/outdated.mjs): not behind, unless the board says which files each side changed.
-  if ((m = /^compare\/(.+)$/.exec(p))) return ok(b.compared?.[m[1]] ?? { ahead_by: 0, files: [] });
+  // What `--jq` leaves of a comparison (lib/outdated.mjs, `holdsCommit` in lib/reads.mjs): not behind, unless the board
+  // says otherwise. `null` there: GitHub does not know one of the two.
+  if ((m = /^compare\/(.+)$/.exec(p))) return b.compared?.[m[1]] === null ? none : ok(b.compared?.[m[1]] ?? { ahead_by: 0, behind_by: 0, files: [] });
   if (p === 'rulesets') return ok([]);
   if (p === 'actions/runs') {
     if (!isHead(get('head_sha'))) return ok({ workflow_runs: b.baseJobs ? [{ id: 9, workflow_id: 1, event: 'push', run_number: 9 }] : [] });
