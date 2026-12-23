@@ -269,7 +269,7 @@ export function answer(b, args, input = '', who = 'login') {
   return out('', `unexpected request: ${args.join(' ')}`, 1);
 }
 
-/** What a call wrote, or null: `{ to, comment }`, `{ to, add }`, `{ to, remove }`, else its method and path or its words. */
+/** What a call wrote, or null: `{ to, comment }`, `{ to, add }`, `{ to, remove }`, `{ to, set }` (all its labels), else its method and path or its words. */
 export function written({ args, input }) {
   const at = args.indexOf('-X');
   if (at < 0) return /^(issue|pr|label) (create|edit|comment|close|merge)/.test(args.join(' ')) ? { did: args.slice(0, 2).join(' ') } : null;
@@ -278,6 +278,7 @@ export function written({ args, input }) {
   const to = Number(/\/issues\/(\d+)\//.exec(path)?.[1]);
   if (method === 'POST' && path.endsWith('/comments')) return { to, comment: JSON.parse(input).body };
   if (method === 'POST' && path.endsWith('/labels')) return { to, add: JSON.parse(input).labels };
+  if (method === 'PUT' && path.endsWith('/labels')) return { to, set: JSON.parse(input).labels };
   const gone = /\/labels\/(.+)$/.exec(path);
   if (method === 'DELETE' && gone) return { to, remove: decodeURIComponent(gone[1]) };
   return { did: `${method} ${path}` };
