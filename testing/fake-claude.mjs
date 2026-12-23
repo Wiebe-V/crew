@@ -8,6 +8,7 @@
 //   crash            answers, starts a program, and ends with 3
 //   refuse           the model does not answer: a result that is an error
 //   silent           ends at once, with a reason on its error output
+//   mute             never says a word
 // FAKE_CLAUDE_LOG says where each start is logged (of its environment only the names: it may hold the key of whoever runs
 // the tests), FAKE_CLAUDE_SESSIONS where sessions are kept (a folder), and
 // FAKE_CLAUDE_STATUS what `claude auth status` answers.
@@ -56,8 +57,9 @@ function take(text) {
     result(`heard: ${text}`);
     return;
   }
-  init();
   const [what, ...rest] = text.split(' ');
+  if (what === 'mute') return void (working = true);
+  init();
   if (what === 'refuse') {
     answer('API Error: 400 unknown model', { error: 'unknown' });
     result('API Error: 400 unknown model', { is_error: true });

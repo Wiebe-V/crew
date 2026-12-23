@@ -2,7 +2,8 @@
 // (testing/fake-claude.mjs), whose first word says what an agent does. Everything lives in a throwaway folder.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -16,10 +17,10 @@ Object.assign(process.env, { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'outer', C
 mkdirSync(process.env.FAKE_CLAUDE_SESSIONS);
 
 const { claudeAgents, envFor, findClaude } = await import('../lib/claude.mjs');
-const { AGENTS, readAgent, writeAgent } = await import('../lib/claude-keeper.mjs');
+const { AGENTS, isAgentId, readAgent, writeAgent } = await import('../lib/claude-keeper.mjs');
 const { t3Agents } = await import('../lib/agents.mjs');
 const { identityOf, isRunning } = await import('../lib/processes.mjs');
-const { tryLock } = await import('../lib/run-lock.mjs');
+const { lockAddress, tryLock } = await import('../lib/run-lock.mjs');
 const { CrewError } = await import('../lib/sh.mjs');
 
 const CALL = fileURLToPath(new URL('../testing/claude-call.mjs', import.meta.url));
@@ -237,6 +238,30 @@ describe('agents', { concurrency: 6 }, () => {
     await assert.rejects(nowhere.start(work('say hello')), isCrewError(/no-such-branch/));
     const missing = claudeAgents({ ...options, command: [join(dir, 'no such program')] });
     await assert.rejects(missing.start(work('say hello')), isCrewError(/started no agent/));
+  });
+
+  test('an agent that has not begun in time is a CrewError, and does not begin later', async () => {
+    const given = work('mute');
+    await assert.rejects(claudeAgents({ ...options, startLimitMs: 4000 }).start(given), isCrewError(/had not begun in time/));
+    const agent = readdirSync(AGENTS).filter(isAgentId).map(readAgent).find((a) => a?.title === given.title);
+    assert.equal(agent.state, 'stopped');
+    assert.deepEqual(await agents.look({ thread: agent.id }), { state: 'ended' });
+  });
+
+  test('a keeper that does not answer is a CrewError, and nobody takes its agent for ended', async () => {
+    const id = 'd'.repeat(32);
+    writeAgent({ id, repo: 'acme/other', title: 'x', project, folder: project, worktree: false, session: 's', state: 'going', claude: null, attempts: [] });
+    const sockets = [];
+    const silent = createServer((s) => sockets.push(s.on('error', () => {})));
+    await new Promise((resolve) => silent.listen(lockAddress(process.env.CREW_HOME, process.platform, `talk-${id}`), resolve));
+    try {
+      const hasty = claudeAgents({ ...options, answerLimitMs: 300 });
+      await assert.rejects(hasty.look({ thread: id }), isCrewError(/did not answer in time/));
+      await assert.rejects(hasty.message({ threadId: id, message: 'x' }), isCrewError(/did not say whether the message arrived/));
+    } finally {
+      sockets.forEach((s) => s.destroy());
+      await new Promise((resolve) => silent.close(resolve));
+    }
   });
 
   test('a stopped agent makes way for another at the same work', async () => {
