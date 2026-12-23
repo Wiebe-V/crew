@@ -1,0 +1,356 @@
+// The calls on agents of Claude Code (lib/claude.mjs) with real processes and a stand-in for `claude`
+// (testing/fake-claude.mjs), whose first word says what an agent does. Everything lives in a throwaway folder.
+import assert from 'node:assert/strict';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'crew-claude-')));
+const LOG = join(dir, 'claude.log');
+Object.assign(process.env, { CREW_HOME: join(dir, 'crew home'), FAKE_CLAUDE_LOG: LOG, FAKE_CLAUDE_SESSIONS: join(dir, 'sessions') });
+// crew run by an agent: its own settings, and the owner's.
+Object.assign(process.env, { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'outer', CLAUDE_EFFORT: 'max', T3CODE_THREAD_ID: 'outer', CREW_PINNED: 'somewhere', CREW_AGENT: 'outer', CLAUDE_CONFIG_DIR: join(dir, 'config'), ANTHROPIC_BASE_URL: 'https://example.test' });
+mkdirSync(process.env.FAKE_CLAUDE_SESSIONS);
+
+const { claudeAgents, envFor, findClaude } = await import('../lib/claude.mjs');
+const { AGENTS, readAgent, writeAgent } = await import('../lib/claude-keeper.mjs');
+const { t3Agents } = await import('../lib/agents.mjs');
+const { identityOf, isRunning } = await import('../lib/processes.mjs');
+const { tryLock } = await import('../lib/run-lock.mjs');
+const { CrewError } = await import('../lib/sh.mjs');
+
+const CALL = fileURLToPath(new URL('../testing/claude-call.mjs', import.meta.url));
+const FAKE = fileURLToPath(new URL('../testing/fake-claude.mjs', import.meta.url));
+const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+const origin = join(dir, 'origin.git');
+const project = join(dir, 'a project');
+git(dir, 'init', '-q', '--bare', '-b', 'main', origin);
+git(dir, 'clone', '-q', origin, project);
+git(project, 'switch', '-q', '-c', 'main');
+git(project, 'commit', '-q', '--allow-empty', '-m', 'Begin');
+git(project, 'push', '-q', 'origin', 'main');
+// A commit on GitHub that the project's own folder has not seen.
+const other = join(dir, 'other');
+git(dir, 'clone', '-q', origin, other);
+git(other, 'commit', '-q', '--allow-empty', '-m', 'Newer');
+git(other, 'push', '-q', 'origin', 'main');
+const NEWEST = git(other, 'rev-parse', 'HEAD');
+
+const options = { repo: 'acme/tools', project, base: 'main', command: [process.execPath, FAKE] };
+const agents = claudeAgents(options);
+const started = [];
+let works = 0;
+/** What a start is given, for work of its own; `message` begins with what the agent does. */
+const work = (message, more = {}) => ({ work: `start #${(works += 1)}`, title: `#${works} Add the field`, role: 'implementation', message, attempt: '2026-01-01T12:00:00Z', ...more });
+const start = async (given) => {
+  const agent = await agents.start(given);
+  started.push(agent);
+  return agent;
+};
+/** The same call in a process of its own, which ends right after. */
+const elsewhere = (call, given) =>
+  new Promise((resolve, reject) => execFile(process.execPath, [CALL, JSON.stringify({ options, call, given })], { encoding: 'utf8', windowsHide: true }, (e, out, err) => (e ? reject(new Error(err)) : resolve(JSON.parse(out)))));
+
+const launches = () => (existsSync(LOG) ? readFileSync(LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+const flag = (l, name) => l.args[l.args.indexOf(name) + 1];
+/** How often `claude` was run for an agent, by its session. */
+const launchesOf = ({ thread }) => launches().filter((l) => l.args.includes(readAgent(thread).session));
+const runs = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+/** Waits until `ready()` gives something. The limit only ends a test that hangs: a busy machine takes many times as long. */
+async function until(ready, what) {
+  for (const from = Date.now(); Date.now() - from < 120_000; await new Promise((resolve) => setTimeout(resolve, 100))) {
+    const found = await ready();
+    if (found) return found;
+  }
+  throw new Error(`It took too long: ${what}`);
+}
+const ended = (agent) => until(async () => (await agents.look(agent)).state === 'ended', 'the agent to end');
+const childrenOf = ({ thread }) => {
+  const file = join(readAgent(thread).folder, 'children.json');
+  return until(() => existsSync(file) && readFileSync(file, 'utf8') && JSON.parse(readFileSync(file, 'utf8')), 'its programs to start');
+};
+const keeperOf = async ({ thread }) => (await tryLock({ name: `agent-${thread}`, what: 'a test' })).holder.pid;
+const isCrewError = (pattern) => (e) => e instanceof CrewError && pattern.test(e.message);
+
+after(async () => {
+  await Promise.all(started.map((a) => agents.stop(a)));
+  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+});
+
+test('it has every call the engine makes on agents of T3 Code', () => {
+  assert.deepEqual(Object.keys(agents).sort(), Object.keys(t3Agents({ repo: 'acme/tools', project, base: 'main' })).sort());
+});
+
+describe('agents', { concurrency: 6 }, () => {
+  test('start: `claude` without a person, in a worktree of its own from the newest base branch, with the brief as it is', async () => {
+    const brief = 'say "yes" & 100%\nand a second line, é';
+    const agent = await start(work(brief, { target: { providerInstanceId: 'p', model: 'small', options: { effort: 'low' } } }));
+    const [run, ...more] = launchesOf(agent);
+    assert.equal(more.length, 0);
+    const { session, folder } = readAgent(agent.thread);
+    assert.deepEqual(run.args, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--session-id', session, '--permission-mode', 'bypassPermissions', '--permission-prompts', 'none', '--model', 'small', '--effort', 'low']);
+    assert.equal(realpathSync.native(run.cwd), realpathSync.native(folder));
+    assert.ok(folder.replace(/\\/g, '/').startsWith(`${join(dir, 'crew home').replace(/\\/g, '/')}/worktrees/`));
+    assert.equal(git(folder, 'rev-parse', 'HEAD'), NEWEST);
+    assert.deepEqual(await agents.said(agent), [brief.slice('say '.length)]);
+    // What told the agent that runs crew about itself stays behind; what the owner set for Claude Code does not.
+    assert.deepEqual(run.env.filter((k) => !k.startsWith('ANTHROPIC_')), ['CLAUDE_CONFIG_DIR', 'CREW_AGENT', 'CREW_HOME']);
+    assert.ok(run.env.includes('ANTHROPIC_BASE_URL'));
+    assert.equal(run.agent, agent.thread);
+    assert.equal(realpathSync.native(run.home), realpathSync.native(process.env.CREW_HOME));
+    // Its input is closed once nothing is left to wait for, and then it ends.
+    await ended(agent);
+    assert.equal(readAgent(agent.thread).state, 'ended');
+  });
+
+  test('without a model of its own an agent takes what Claude Code is set to', async () => {
+    const [run] = launchesOf(await start(work('say hello')));
+    assert.equal(run.args.includes('--model') || run.args.includes('--effort'), false);
+  });
+
+  test('the same start asked for again gives the same agent, also when it has ended, and the next attempt another', async () => {
+    const given = work('say hello');
+    const one = await start(given);
+    assert.deepEqual(await agents.start(given), one);
+    await ended(one);
+    assert.deepEqual(await agents.start({ ...given, title: 'Another title' }), one);
+    assert.equal(launchesOf(one).length, 1);
+    const next = await start({ ...given, attempt: '2026-01-01T13:00:00Z' });
+    assert.notEqual(next.thread, one.thread);
+    assert.notEqual(readAgent(next.thread).folder, readAgent(one.thread).folder);
+  });
+
+  test('two processes that ask for the same start at the same moment get one agent', async () => {
+    const given = work('work');
+    const [a, b, c] = await Promise.all([elsewhere('start', given), elsewhere('start', given), start(given)]);
+    assert.deepEqual([a, b], [c, c]);
+    assert.equal(launchesOf(c).length, 1);
+    assert.equal(launches().filter((l) => l.agent === c.thread).length, 1);
+  });
+
+  test('an agent goes on when the process that started it ends; another finds it, reads it and stops it, with all it started', async () => {
+    const agent = await elsewhere('start', work('children'));
+    started.push(agent);
+    const children = await childrenOf(agent);
+    assert.equal(children.length, 2);
+    assert.deepEqual(await elsewhere('look', agent), { state: 'working' });
+    assert.deepEqual(await elsewhere('said', agent), ['working']);
+    const { claude } = readAgent(agent.thread);
+    assert.ok([claude.pid, ...children].every(runs));
+    await elsewhere('stop', agent);
+    await until(() => ![claude.pid, ...children].some(runs), 'all of it to end');
+    assert.deepEqual(await elsewhere('look', agent), { state: 'ended' });
+    // Stopped again, it is fine.
+    assert.deepEqual(await agents.stop(agent), {});
+  });
+
+  test('one that crashed has ended, and what it had started goes with it', async () => {
+    const agent = await start(work('crash'));
+    const [child] = await childrenOf(agent);
+    await ended(agent);
+    assert.match(readAgent(agent.thread).why, /ended with 3/);
+    await until(() => !runs(child), 'its program to end');
+  });
+
+  test('one whose keeper was killed as well is still found by its process, or counts as ended', async () => {
+    const agent = await start(work('children'));
+    const children = await childrenOf(agent);
+    const { claude } = readAgent(agent.thread);
+    process.kill(await keeperOf(agent), 'SIGKILL');
+    // Windows ends `claude` with its keeper. Elsewhere it goes on without one.
+    if (process.platform === 'win32') await ended(agent);
+    else assert.deepEqual(await agents.look(agent), { state: 'working' });
+    await agents.stop(agent);
+    await until(() => ![claude.pid, ...children].some(runs), 'all of it to end');
+    assert.deepEqual(await agents.look(agent), { state: 'ended' });
+  });
+
+  test('one with a command still running in the background has not ended, and takes the turn that follows', async () => {
+    const agent = await start(work('background'));
+    await until(async () => (await agents.said(agent)).includes('WAITING'), 'its first turn to end');
+    // Longer than the input of one that waits for nothing stays open.
+    await new Promise((resolve) => setTimeout(resolve, 4500));
+    assert.deepEqual(await agents.look(agent), { state: 'working' });
+    writeFileSync(join(readAgent(agent.thread).folder, 'end'), '');
+    await ended(agent);
+    assert.deepEqual(await agents.said(agent), ['WAITING', 'FINISHED']);
+    assert.equal(launchesOf(agent).length, 1);
+  });
+
+  test('a message to one at work reaches the turn it is in, once for each attempt', async () => {
+    const agent = await start(work('work'));
+    const given = { threadId: agent.thread, message: 'New directions\nfor you', attempt: 'a' };
+    assert.deepEqual(await agents.message(given), { ref: agent.ref });
+    assert.deepEqual(await agents.message(given), { ref: agent.ref });
+    await ended(agent);
+    assert.deepEqual(await agents.said(agent), ['working', 'heard: New directions\nfor you']);
+    assert.equal(launchesOf(agent).length, 1);
+  });
+
+  test('a message to one that ended takes up its session again, in the same folder and with the same settings', async () => {
+    const agent = await start(work('say one', { target: { providerInstanceId: 'p', model: 'small', options: { effort: 'low' } } }));
+    await ended(agent);
+    const given = { threadId: agent.thread, message: 'recall', attempt: 'a' };
+    // Asked for by two at once, it is taken up once.
+    assert.deepEqual(await Promise.all([agents.message(given), elsewhere('message', given)]), [{ ref: agent.ref }, { ref: agent.ref }]);
+    await ended(agent);
+    assert.deepEqual(await agents.said(agent), ['one', 'before: say one']);
+    const [first, again, ...more] = launchesOf(agent);
+    assert.equal(more.length, 0);
+    assert.deepEqual(again.args, first.args.map((a) => (a === '--session-id' ? '--resume' : a)));
+    assert.equal(again.cwd, first.cwd);
+  });
+
+  test('a message that cannot arrive is a CrewError', async () => {
+    const agent = await start(work('say one'));
+    await ended(agent);
+    const given = { threadId: agent.thread, message: 'say two' };
+    const { folder, session } = readAgent(agent.thread);
+    rmSync(join(process.env.FAKE_CLAUDE_SESSIONS, `${session}.json`));
+    await assert.rejects(agents.message(given), isCrewError(/did not take up its work again: No conversation found/));
+    renameSync(folder, `${folder} moved`);
+    await assert.rejects(agents.message(given), isCrewError(/folder it worked in is no longer there/));
+    await assert.rejects(agents.message({ threadId: 'f'.repeat(32), message: 'x' }), isCrewError(/not known on this machine/));
+    assert.deepEqual(await agents.look(agent), { state: 'ended' });
+  });
+
+  test('an agent that does not begin is a CrewError with the reason, leaves no worktree, and does not hold up the next try', async () => {
+    const given = work('refuse');
+    await assert.rejects(agents.start(given), isCrewError(/started no agent: API Error: 400 unknown model/));
+    await assert.rejects(agents.start({ ...given, message: 'silent' }), isCrewError(/started no agent: error: unknown option/));
+    const agent = await start({ ...given, message: 'say hello' });
+    assert.equal(launchesOf(agent).length, 1);
+    const [failed] = launches().filter((l) => l.args.includes('--session-id') && l.cwd.includes('worktrees') && !existsSync(l.cwd));
+    assert.ok(failed, 'the folder of a failed start is gone');
+    const nowhere = claudeAgents({ ...options, base: 'no-such-branch' });
+    await assert.rejects(nowhere.start(work('say hello')), isCrewError(/no-such-branch/));
+    const missing = claudeAgents({ ...options, command: [join(dir, 'no such program')] });
+    await assert.rejects(missing.start(work('say hello')), isCrewError(/started no agent/));
+  });
+
+  test('a stopped agent makes way for another at the same work', async () => {
+    const given = work('work');
+    const one = await start(given);
+    await agents.stop(one);
+    const two = await start(given);
+    assert.notEqual(two.thread, one.thread);
+    assert.deepEqual(await agents.look(two), { state: 'working' });
+  });
+
+  test('a stop does nothing to another process that got the number of the agent', async () => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+    try {
+      const it = await until(() => identityOf(child.pid), 'the other process to come up');
+      const id = 'e'.repeat(32);
+      // As it is written down when the machine went down with the agent at work.
+      writeAgent({ id, repo: 'acme/other', title: 'x', project, folder: project, worktree: false, session: 's', state: 'going', claude: { ...it, at: it.at - 5000 }, attempts: [] });
+      assert.deepEqual(await agents.look({ ref: id, thread: id }), { state: 'ended' });
+      assert.deepEqual(await agents.stop({ ref: id, thread: id }), {});
+      assert.equal(await isRunning(it), true);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  });
+
+  test('openThread: an agent in the project itself, found again after a reservation that lapsed', async () => {
+    const given = { title: 'Manager round · tools', message: 'work', modelSelection: { instanceId: 'p', model: 'small', options: { effort: 'low' } } };
+    const from = new Date().toISOString();
+    const { thread } = await agents.openThread(given);
+    started.push({ ref: thread, thread });
+    const [run] = launchesOf({ thread });
+    assert.equal(realpathSync.native(run.cwd), project);
+    assert.deepEqual([flag(run, '--model'), flag(run, '--effort')], ['small', 'low']);
+    assert.deepEqual(await agents.openThread({ ...given, lapsed: [from] }), { thread });
+    assert.deepEqual(await agents.going('Manager round'), [{ ref: thread }]);
+    const another = await agents.openThread({ ...given, lapsed: [from], known: [thread] });
+    started.push({ ref: another.thread, thread: another.thread });
+    assert.notEqual(another.thread, thread);
+  });
+});
+
+test('an agent nobody knows has ended, and there is nothing to stop', async () => {
+  for (const it of [{ ref: 'a'.repeat(32), thread: 'a'.repeat(32) }, { ref: '../../x', thread: undefined }]) {
+    assert.deepEqual([await agents.look(it), await agents.stop(it), await agents.said(it)], [{ state: 'ended' }, {}, []]);
+  }
+});
+
+test('nothing is done about an agent on another machine', async () => {
+  const environmentId = 'elsewhere';
+  const calls = { start: { ...work('say x'), target: { environmentId } }, look: { environmentId }, said: { environmentId }, message: { environmentId, threadId: 'x', message: 'x' }, stop: { environmentId }, openThread: { environmentId, title: 'x', message: 'x' }, load: { machines: [{ host: 'main machine' }, { host: 'other', environmentId }] } };
+  for (const [call, given] of Object.entries(calls)) await assert.rejects(async () => agents[call](given), isCrewError(/another machine/), call);
+});
+
+test('load gives this machine only, and ungroup does nothing', async () => {
+  const load = { at: 'now', memoryAvailableGb: 4 };
+  assert.deepEqual(JSON.parse(await claudeAgents({ ...options, measure: () => load }).load({ machines: [{ host: 'main machine' }] })), { 'main machine': load });
+  assert.deepEqual(await agents.ungroup({ threadId: 'x' }), {});
+});
+
+test('ready says when `claude` is not signed in, does not answer or is not there', async () => {
+  await agents.ready();
+  const status = async (text, pattern) => {
+    process.env.FAKE_CLAUDE_STATUS = text;
+    await assert.rejects(agents.ready(), isCrewError(pattern));
+  };
+  try {
+    await status('{"loggedIn":false}', /not signed in/);
+    await status('something else', /did not say whether it is signed in: something else/);
+  } finally {
+    delete process.env.FAKE_CLAUDE_STATUS;
+  }
+  await assert.rejects(claudeAgents({ ...options, command: [join(dir, 'nothing')] }).ready(), isCrewError(/did not say whether it is signed in/));
+  assert.throws(() => findClaude({ path: dir, home: dir }), isCrewError(/`claude` was not found/));
+});
+
+test('`claude` is found on the PATH, else where its installer puts it, and runs when it is a .cmd file', async () => {
+  const windows = process.platform === 'win32';
+  const [onPath, home] = [join(dir, 'on path'), join(dir, 'a home')];
+  const local = join(home, '.local', 'bin');
+  for (const f of [onPath, local]) mkdirSync(f, { recursive: true });
+  writeFileSync(join(local, windows ? 'claude.exe' : 'claude'), '');
+  assert.deepEqual(findClaude({ path: onPath, home }), [join(local, windows ? 'claude.exe' : 'claude')]);
+  const file = join(onPath, windows ? 'claude.cmd' : 'claude');
+  writeFileSync(file, windows ? `@echo off\r\n"${process.execPath}" "${FAKE}" %*\r\n` : '');
+  assert.deepEqual(findClaude({ path: onPath, home }), [file]);
+  if (!windows) return;
+  const npm = claudeAgents({ ...options, command: [file] });
+  await npm.ready();
+  const agent = await npm.start(work('work', { target: { model: 'a model (large) & "more"' } }));
+  started.push(agent);
+  const [run] = launchesOf(agent);
+  assert.equal(flag(run, '--model'), 'a model (large) & "more"');
+  await npm.stop(agent);
+  await until(() => !runs(run.pid), 'it to end');
+});
+
+test('the settings of the owner go along, those of the agent that runs crew do not', () => {
+  const owner = { PATH: 'x', CLAUDE_CONFIG_DIR: 'c', CLAUDE_CODE_OAUTH_TOKEN: 't', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_SKIP_BEDROCK_AUTH: '1', CLAUDE_CODE_GIT_BASH_PATH: 'b', ANTHROPIC_API_KEY: 'k', T3CODE_HOME: 'h' };
+  const agent = { CLAUDECODE: '1', CLAUDE_PID: '1', CLAUDE_CODE_SESSION_ID: 's', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CODE_MESSAGING_TOKEN: 't', CLAUDE_CODE_EFFORT_LEVEL: 'max', CLAUDE_CODE_ENTRYPOINT: 'e', AI_AGENT: 'a', T3CODE_THREAD_ID: 't', ELECTRON_RUN_AS_NODE: '1', CREW_AGENT: 'a', CREW_PINNED: 'p' };
+  assert.deepEqual(envFor({ ...owner, ...agent }), owner);
+});
+
+test('ready forgets an agent that is over and whose folder is gone, after a day', async () => {
+  const kept = (id, more) => {
+    writeAgent({ id: id.repeat(32), repo: 'acme/old', title: 'x', project, folder: join(dir, 'gone'), worktree: true, session: 's', state: 'ended', attempts: [], ...more });
+    const old = new Date(Date.now() - 25 * 3600_000);
+    utimesSync(join(AGENTS, id.repeat(32)), old, old);
+  };
+  kept('1', {});
+  kept('2', { folder: project });
+  kept('3', { worktree: false, folder: project });
+  kept('4', {});
+  utimesSync(join(AGENTS, '4'.repeat(32)), new Date(), new Date());
+  await agents.ready();
+  assert.deepEqual(['1', '2', '3', '4'].map((id) => readAgent(id.repeat(32)) !== null), [false, true, false, true]);
+});
