@@ -124,7 +124,7 @@ test('the engine\'s commands act as the App; what workers, reviewers and the man
     const [command, ...pos] = line.split(' ');
     return actsAsApp(command, { pos, flags });
   };
-  for (const line of ['next', 'board', 'claim 1', 'review-start 4', 'merge 4', 'after-merge start', 'round start']) assert.equal(as(line), true, line);
+  for (const line of ['next', 'board', 'claim 1', 'review-start 4', 'merge 4', 'after-merge start', 'after-merge open', 'round start']) assert.equal(as(line), true, line);
   for (const line of ['show 1', 'submit 1', 'verdict 4', 'report 1', 'ask', 'answer 3', 'task', 'protect', 'doctor', 'cleanup', 'after-merge done', 'round done', 'brief worker 1', 'toString']) assert.equal(as(line), false, line);
   assert.equal(as('brief worker 1', { start: true }), true);
 });

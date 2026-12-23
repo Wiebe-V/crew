@@ -313,6 +313,12 @@ test('update-branch is one command, for the commit the plan saw, and asks for no
 
 test('fix-main, chore and release are one command each', async () => {
   assert.deepEqual((await carry({ do: 'fix-main', sha: SHA, note: 'x' })).calls, [`fix-main --sha ${SHA}`]);
+  // Once the line is open, what it held back can start in the same tick.
+  const open = { do: 'open-line', sha: SHA, checks: ['CI'], owed: 'x' };
+  for (const opened of [true, false]) {
+    const r = await carry(open, { says: { crew: JSON.stringify({ opened }) } });
+    assert.deepEqual([r.calls, r.again], [[`after-merge open --sha ${SHA}`], opened]);
+  }
   assert.deepEqual((await carry({ do: 'chore', key: 'weekly', title: 'x' })).calls, ['chore weekly']);
   assert.deepEqual((await carry({ do: 'release', issue: 12, also: [13], reason: 'It was reserved.', noWorker: true })).calls, ['release 12 --also 13 --reason It was reserved. --no-worker']);
   assert.deepEqual((await carry({ do: 'release', issue: 20, job: true, reason: 'No report.' })).calls, ['release 20 --reason No report.']);
