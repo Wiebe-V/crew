@@ -9,10 +9,12 @@
 //   refuse           the model does not answer: a result that is an error
 //   silent           ends at once, with a reason on its error output
 //   mute             never says a word
+//   You are a crew worker | reviewer ...   does what crew's own start message asks: reads its brief with the command it
+//                    names, and hands in a pull request, or approves the one it is for. Any other role reads and ends
 // FAKE_CLAUDE_LOG says where each start is logged (of its environment only the names: it may hold the key of whoever runs
 // the tests), FAKE_CLAUDE_SESSIONS where sessions are kept (a folder), and
 // FAKE_CLAUDE_STATUS what `claude auth status` answers.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -47,6 +49,27 @@ let working = false;
 let tasks = 0;
 let closed = false;
 const endWhenDone = () => closed && !working && !tasks && end(0);
+
+function asCrew(text) {
+  const [, bin, form] = /^node "(.+?)" brief (.+)$/m.exec(text);
+  const [role, n] = form.split(' ');
+  const repo = form.slice(form.indexOf('--repo'));
+  const crew = (...words) => execFileSync(process.execPath, [bin, ...words, ...repo.split(' ')], { encoding: 'utf8', windowsHide: true });
+  const brief = crew('brief', role, n);
+  if (role === 'worker') {
+    const git = (...words) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...words], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    git('switch', '-q', '-c', /branch named `([^`]+)`/.exec(brief)[1]);
+    writeFileSync('made.txt', 'made\n');
+    git('add', 'made.txt');
+    git('commit', '-q', '-m', 'Do it');
+    return `RESULT: pr=${JSON.parse(crew('submit', n, '--title', 'Do it', '--text', 'Done.')).pr}`;
+  }
+  if (role === 'reviewer') {
+    crew('verdict', n, '--sha', /\b[0-9a-f]{40}\b/.exec(brief)[0], '--approve', '--text', 'Fine.');
+    return 'RESULT: approved';
+  }
+  return 'read it';
+}
 
 function take(text) {
   heard.push(text);
@@ -97,6 +120,21 @@ function take(text) {
       result('FINISHED');
       endWhenDone();
     }, 50);
+    return;
+  }
+  if (text.startsWith('You are ')) {
+    working = true;
+    answer('I read my brief.');
+    // A real one takes longer than crew needs to write down that it started it. Handing in before that would be undone by it.
+    const look = setInterval(() => {
+      if (!readFileSync(env.FAKE_BOARD, 'utf8').includes(env.CREW_AGENT)) return;
+      clearInterval(look);
+      const done = asCrew(text);
+      working = false;
+      answer(done);
+      result(done);
+      endWhenDone();
+    }, 100);
     return;
   }
   const said = what === 'recall' ? `before: ${heard.slice(0, -1).join(' | ')}` : rest.join(' ');

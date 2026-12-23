@@ -258,7 +258,7 @@ describe('crew run --once', { concurrency: 3 }, () => {
       assert.ok(r.err.includes(why), r.err);
       assert.deepEqual(writes(m), []);
     }
-    const m = byProgram(small, {}, { T3CODE_CLI_PATH: join(dir, 'nowhere', 't3.cmd') });
+    const m = byProgram(small, { agentsWith: 't3-code' }, { T3CODE_CLI_PATH: join(dir, 'nowhere', 't3.cmd') });
     const r = await m.run('run', '--once');
     assert.match(r.err, /`t3` was not found/);
     assert.deepEqual(writes(m), []);

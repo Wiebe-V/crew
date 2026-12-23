@@ -55,6 +55,8 @@ Anything only the owner can give (a decision, a preference, a key, a budget, app
 
 `--here` files the question as already shown to the owner. Without it, the engine sees a question nobody has asked and opens a second thread to ask it again, so the owner is asked twice. Never leave a question you can ask now for the engine to ask.
 
+Where the crew runs without T3 Code, nothing can open that thread: a question a worker or a manager round raised waits on the board until the owner opens a chat, which is this one. `crew board` then says so under "Waiting on the owner", beside those "not shown yet". Put the ones that are theirs to them, then run `crew asked <question...> --here`, so that the board says they were shown.
+
 When the owner will need the result of a task to decide (a comparison to choose from, a draft to approve), file that question with `crew ask --after <task>`, without `--here`, in the same go as the task. It then waits on the board until the task is merged and closed, and the engine puts it to the owner after that: not before the result exists, and without anyone having to remember it.
 
 If the owner moves on without answering, or a question was put to them in a chat that has since ended, you may hand it to the engine instead: `crew asked --clear <question>` removes the mark, and its next tick opens a thread that asks it.
@@ -97,7 +99,7 @@ If an answer is unclear, ask again rather than guess. A wrong decision on the bo
 
 ## Waking the engine
 
-The engine is a thread in T3 Code or a program, whichever the owner set for this project. It acts on the board when it ticks. After you change the board, wake it instead of waiting for its heartbeat, in the same way for both:
+The engine is a thread in T3 Code or a program, whichever the owner set for this project (always the program where there is no T3 Code). It acts on the board when it ticks. After you change the board, wake it instead of waiting for its heartbeat, in the same way for both:
 
 **Run `crew wake`, and do what `next` in its output says.**
 

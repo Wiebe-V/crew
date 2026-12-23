@@ -15,7 +15,7 @@ import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
-import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, runnerOf, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram } from '../lib/plan.mjs';
+import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
 import { NEWEST_COMMENTS, afterMergeHistory, afterMergeNow, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, dropLeftover, editLabels, fetchAround, fetchSnapshot, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
@@ -28,7 +28,7 @@ import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
 import { updateOnce } from '../lib/update-branch.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
 import { actionLines, actionText, carryOutTick, targetOf, tickText } from '../lib/run.mjs';
-import { t3Agents } from '../lib/agents.mjs';
+import { agentsHere, runnerHere, wayHere, wayProblems, wayReport } from '../lib/way.mjs';
 import { logPath, openLog } from '../lib/run-log.mjs';
 import { EVERY, takeLock, takeTick, whoIsUp } from '../lib/run-lock.mjs';
 import { T3_AGAIN_MS, TICK_BEGIN_MS, endWithParent, goRound, lookAt, runCrew, stayUp, tellParent } from '../lib/stay.mjs';
@@ -37,7 +37,7 @@ import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
 import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, measureHere, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
+import { HOME, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
 import { readWorkerKey, runWithKey, useWorkerKey, withWorkerKey } from '../lib/worker-key.mjs';
 import { LOGIN, WORKERS, examineKey, loginNotes, workerFindings } from '../lib/key-rights.mjs';
 import { boardView, machineLines, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
@@ -50,12 +50,13 @@ import { folderNote, forgetGone, inCrewFolder, noteFolder, notePullRequest, note
 import { isRead, numbersOf, runText } from '../lib/run-ends.mjs';
 import { dropSaved, moveToTrash, saveInOwnFolder, startEmptying } from '../lib/trash.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, requiredReviewApp, waitUntil } from '../lib/setup.mjs';
-import { tryVersion } from '../lib/trial.mjs';
+import { stopLeftAgents, tryVersion } from '../lib/trial.mjs';
+import { MARK } from '../lib/processes.mjs';
 import { autostartOff, autostartOn, autostartState, runArgs } from '../lib/autostart.mjs';
 import { lastSign, leaveSign, signsNow, watch } from '../lib/watch.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent', 'on-board']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -155,12 +156,15 @@ function newestWithKey(ctx, key) {
 const labelNames = (issue) => issue.labels.map((l) => l.name);
 const now = () => new Date().toISOString();
 
+/** Whether this command is run by an agent of Claude Code that crew started: nobody reads along there, and nobody can answer. */
+const unanswerable = () => Boolean(process.env[MARK]);
+
 // Local facts about who runs the project here: the engine thread or the program, and this machine's T3 Code ids (thread
-// and schedule). They mean nothing elsewhere, so they are not on GitHub.
+// and schedule), or `t3: false` where there is no T3 Code. They mean nothing elsewhere, so they are not on GitHub.
 function engineState({ slug }) {
   const record = readProjectState(slug);
   const { thread, schedule, project } = record;
-  return { runBy: runnerOf(record), thread, schedule, project };
+  return { runBy: runnerHere(record), thread, schedule, project, ...(wayHere().t3 ? {} : { t3: false }) };
 }
 
 /**
@@ -564,7 +568,7 @@ async function dryTick(ctx) {
     const [cfg, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { fresh: true })]);
     const statuses = statusesHandedIn(ctx, snap);
     setHandedInStatuses(ctx, snap, { dry: true });
-    if (runnerOf(readProjectState(ctx.slug)) === 'program') snap.machine.hosts = hostsForProgram(snap.machine.hosts);
+    if (runnerHere(readProjectState(ctx.slug)) === 'program') snap.machine.hosts = hostsForProgram(snap.machine.hosts, wayHere().way);
     const p = plan(snap, cfg);
     print(tickText({ repo: ctx.slug, at: snap.now, p: { ...p, actions: withHostMessages(p.actions, ctx, snap, snap.machine.hosts) }, models: cfg.models, statuses }));
     return { again: Date.now() + cfg.heartbeatMinutes * 60_000, actions: p.actions.map(actionText) };
@@ -576,12 +580,12 @@ async function dryTick(ctx) {
   }
 }
 
-/** The calls on real agents (lib/agents.mjs) for the project whose folder is `project`. */
-const agentsFor = (slug, project, { models, baseBranch }) => t3Agents({ repo: slug, project, base: baseBranch, helper: machineHelperModel() ?? models.reviewer, hosts: machineHosts(), measure: measureHere });
+/** The calls on real agents (lib/way.mjs) for the project whose folder is `project`. */
+const agentsFor = (slug, project, { models, baseBranch }) => agentsHere({ repo: slug, project, base: baseBranch, reviewer: models.reviewer });
 
 /**
  * One tick of the engine as a program: the plan of `crew next`, each action done by its steps (lib/run.mjs) with real
- * agents (lib/agents.mjs). Every crew command runs on its own, as an engine would run it, so each signs in as whoever it is
+ * agents (lib/way.mjs). Every crew command runs on its own, as an engine would run it, so each signs in as whoever it is
  * for. Prints what was done. Started by `crew run` it ends when that does, and tells it all along what was done and when to
  * look again: at the next heartbeat, when a limit of GitHub's has reset, or at once when it left actions for lack of time.
  */
@@ -589,7 +593,7 @@ async function runTick(flags) {
   endWithParent();
   const from = Date.now();
   const { slug } = repoContext(flags);
-  const aside = () => standAside({ runBy: runnerOf(readProjectState(slug)), as: 'program' });
+  const aside = () => standAside({ runBy: runnerHere(readProjectState(slug)), as: 'program', t3: wayHere().t3 });
   if (aside()) throw new CrewError(`\`crew run --once\` did nothing for ${slug}. ${aside().notes.join(' ')} \`crew run --dry-run --once\` prints what it would do.`);
   const release = await takeTick(slug);
   try {
@@ -641,7 +645,7 @@ async function runTick(flags) {
 
 /** Has the program look at a project now, where it runs that. */
 const wakeProgram = (slug) => {
-  if (runnerOf(readProjectState(slug)) === 'program') leaveWake(slug);
+  if (runnerHere(readProjectState(slug)) === 'program') leaveWake(slug);
 };
 
 /**
@@ -707,7 +711,7 @@ async function tick(ctx, always, { program = false } = {}) {
   // commands that follow.
   const cfgP = loadConfigFresh(ctx);
   const [cfg, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { fresh: true })]);
-  if (program) snap.machine.hosts = hostsForProgram(snap.machine.hosts);
+  if (program) snap.machine.hosts = hostsForProgram(snap.machine.hosts, wayHere().way);
   // Verdicts reviewers handed in become statuses first, on a project where only crew's own App sets those.
   const statusNotes = setHandedInStatuses(ctx, snap);
   const { sign, repair, couldStart: _forWatch, ...planned } = plan(snap, cfg);
@@ -792,7 +796,7 @@ const commands = {
   async next({ flags }) {
     const { slug } = repoContext(flags);
     const always = { engine: engineState({ slug }), command: CREW, tickPrompt: TICK_PROMPT };
-    const aside = standAside({ runBy: always.engine.runBy, as: flags.as });
+    const aside = standAside({ runBy: always.engine.runBy, as: flags.as, t3: always.engine.t3 });
     if (aside) return print({ repo: slug, ...aside, ...always });
     // With `as-worker` it has the workers' key already, and never the App's token beside it.
     if (!asWorker) await signIn('next', { pos: [], flags }, slug);
@@ -832,6 +836,8 @@ const commands = {
       return void (await tellParent({ dry: true, ...(await dryTick(ctx)) }));
     }
     const only = typeof flags.repo === 'string' ? flags.repo : null;
+    // Before the lock: a setting that is wrong stops it here, where whoever starts it sees why.
+    const agentsOf = wayReport().with;
     const release = await takeLock({ wakes: only ?? EVERY, dry });
     const log = openLog();
     log('crew', `started as process ${process.pid} (${dry ? 'dry run' : 'with real agents'})`);
@@ -842,7 +848,7 @@ const commands = {
         process.exit(0);
       });
     }
-    print(`crew run is up as process ${process.pid}, ${dry ? 'as a dry run' : 'with real agents'}. Its log: ${logPath()}\n`);
+    print(`crew run is up as process ${process.pid}, ${dry ? 'as a dry run' : `with real agents, started with ${agentsOf}`}. Its log: ${logPath()}\n`);
     const round = (woken) => {
       const repo = woken ?? only;
       return runCrew(`${STABLE_KIT}/bin/crew.mjs`, ['run-round', ...(dry ? ['--dry-run'] : []), ...(repo ? ['--repo', repo] : [])]);
@@ -863,7 +869,7 @@ const commands = {
     const projects = typeof repo === 'string' ? [records.find((r) => r.repo.toLowerCase() === repo.toLowerCase()) ?? { repo }] : records;
     if (!projects.length) print('No project has a record on this machine yet. Any crew command run in its folder makes one.');
     // Read when its turn comes: it may be given to the other while those before it are looked at.
-    const mine = (p) => dry || runnerOf(readProjectState(p.repo)) === 'program';
+    const mine = (p) => dry || runnerHere(readProjectState(p.repo)) === 'program';
     if (projects.length && !projects.some((p) => !p.broken && mine(p))) print('No project here is set to the program, so there is nothing to do: `crew engine --run-by program` sets one.');
     const again = await goRound({ projects, look: lookAt(KIT, dry ? ['--dry-run'] : []), mine, log: openLog() });
     await tellParent({ again, version: versionReport(KIT).version ?? "the checkout's own code" });
@@ -876,6 +882,8 @@ const commands = {
    *   crew agent start --project <folder> --title T --body-file F     prints { ref, thread }
    *   crew agent look --project <folder> --ref R --thread T           prints { state, said }
    *   crew agent stop --project <folder> --ref R --thread T
+   *   crew agent stop-left --project <folder> [--ref R --thread T]   stops that one and any other of a trial that still goes
+   *                                                                 on; prints { wentOn, failed }
    */
   async agent({ pos, flags }) {
     const { slug } = repoContext(flags);
@@ -884,9 +892,11 @@ const commands = {
       if (typeof flags[key] !== 'string') throw new CrewError(`\`crew agent ${pos[0]}\` needs --${key}.`);
       return flags[key];
     };
-    if (!['start', 'look', 'stop'].includes(pos[0])) throw new CrewError('Usage: crew agent start|look|stop --project <folder> ...');
+    if (!['start', 'look', 'stop', 'stop-left'].includes(pos[0])) throw new CrewError('Usage: crew agent start|look|stop|stop-left --project <folder> ...');
     const project = given('project');
-    const which = pos[0] === 'start' ? null : { ref: given('ref'), thread: given('thread') };
+    const which = pos[0] === 'start' || (pos[0] === 'stop-left' && flags.ref === undefined) ? null : { ref: given('ref'), thread: given('thread') };
+    // Without the project's settings, so that nothing at GitHub can keep an agent from being stopped.
+    if (pos[0] === 'stop-left') return print(await stopLeftAgents(agentsHere({ repo: slug, project }), which));
     const cfg = await loadConfigFresh(context(flags));
     const agents = agentsFor(slug, project, cfg);
     if (pos[0] === 'start') {
@@ -909,12 +919,12 @@ const commands = {
    */
   async wake({ flags }) {
     const { slug } = repoContext(flags);
-    const { runBy, thread, schedule } = engineState({ slug });
+    const { runBy, thread, schedule, t3 } = engineState({ slug });
     // An engine thread without a schedule is sent another message, one that has it make its heartbeat.
     const message = thread && !schedule ? { bootPrompt: BOOT_PROMPT } : { tickPrompt: TICK_PROMPT };
-    if (runBy === 'thread') return print({ repo: slug, runBy, thread, schedule, ...message, next: wakeStep(slug, { runBy, thread, schedule }) });
+    if (runBy === 'thread') return print({ repo: slug, runBy, thread, schedule, ...(t3 === false ? {} : message), next: wakeStep(slug, { runBy, thread, schedule, t3 }) });
     leaveWake(slug);
-    print({ repo: slug, runBy, next: wakeStep(slug, { runBy }, await whoIsUp()) });
+    print({ repo: slug, runBy, next: wakeStep(slug, { runBy, t3 }, await whoIsUp()) });
   },
 
   /** The board in words, for the manager and the owner. */
@@ -1323,7 +1333,7 @@ const commands = {
    * With --after, the question waits for the named issues instead: it is put to the owner once they are closed, for a
    * question that only makes sense once some work is done. With --here, a manager puts it to the owner in its own
    * chat: it is filed already marked as shown, as `crew asked` marks it, so the engine never opens a second thread to
-   * ask it again. With --undo "<how>", or a text that says so itself, its recommended option can be undone, and crew may
+   * ask it again. Not by an agent of crew's own that nobody can answer: a question it files is one nobody was shown. With --undo "<how>", or a text that says so itself, its recommended option can be undone, and crew may
    * take it when the owner does not answer in time (`decideAfterHours`); refused when it names what is never decided so
    * (lib/decide.mjs). Without, it always waits.
    */
@@ -1353,11 +1363,13 @@ const commands = {
     const blocks = flags.blocks === undefined ? null : number(flags.blocks, 'the number of the task this blocks');
     if (blocks != null) refuseStranger(viewIssue(ctx, blocks));
     // The label goes on as the issue is made: a tick in between would otherwise see a question nobody was shown.
-    const labels = flags.here ? 'needs-owner,asked' : 'needs-owner';
+    const here = flags.here && !unanswerable();
+    const labels = here ? 'needs-owner,asked' : 'needs-owner';
     const url = gh(['issue', 'create', ...ctx.R, '--title', flags.title, '--label', labels, '--body-file', '-'], { input: body }).trim();
     const question = Number(url.split('/').pop());
     const out = { question, url, undoable: undo.yes };
-    if (flags.here) {
+    if (flags.here && !here) out.note = 'Filed as not shown yet: crew started you, and nobody can answer you here. It waits on the board for the owner.';
+    if (here) {
       comment(ctx, question, `Shown to the owner in the manager's chat. ${marker('asked', { here: true, at: now() })}`);
       out.asked = true;
     }
@@ -1487,30 +1499,42 @@ const commands = {
    * reserves them before the thread is opened, and refuses, changing nothing, when any of them is held already; with
    * --thread it records the thread, completing a reservation made a moment ago. With --clear, removes the mark: a
    * question put to the owner in a chat they have left goes back to the engine, whose next tick asks it.
+   * --here: the manager put them to the owner in its own chat. --on-board: nothing that runs this project can open a chat,
+   * so they wait on the board, as not shown to anyone (`opensChats` in lib/plan.mjs).
    */
   asked({ pos, flags }) {
     const { ctx } = load(flags);
     const numbers = pos.map((p) => number(p, 'a question number'));
-    if (!numbers.length) throw new CrewError('Usage: crew asked <question...> [--thread T] | crew asked --clear <question...>');
+    if (!numbers.length) throw new CrewError('Usage: crew asked <question...> [--thread T | --here | --on-board] | crew asked --clear <question...>');
     if (flags.clear) {
       for (const n of numbers) editLabels(ctx, n, { remove: ['asked'] });
       return print({ cleared: numbers });
     }
+    if (flags.here && unanswerable()) throw new CrewError('Not marked as shown: crew started you, and nobody can answer you here. The questions wait on the board until the owner opens a chat.');
     const thread = typeof flags.thread === 'string' ? flags.thread : null;
+    const shown = Boolean(thread || flags.here);
     // `gh issue view` shows a label the moment it is set; the listings `crew next` plans from can lag by seconds.
     const views = numbers.map((n) => ({ n, issue: viewIssue(ctx, n) }));
     // All or none: one question someone else holds refuses the lot, before anything is written.
     const at = Date.now();
     for (const { n, issue } of views) {
       const holder = questionHolder({ labels: labelNames(issue), asks: readMarkers(issue.comments, 'asked') }, at);
-      if (!mayReserve(holder, Boolean(thread))) refuseHeld(`question #${n}`, holder);
+      if (!mayReserve(holder, shown)) refuseHeld(`question #${n}`, holder);
+    }
+    if (flags['on-board']) {
+      // The label first: with it still on, the comment would say one thing and the board another.
+      for (const { n } of views) {
+        editLabels(ctx, n, { remove: ['asked'] });
+        comment(ctx, n, `Waits here for the owner: whoever runs this project cannot open a chat with them. A manager puts it to them in the next chat they open. ${marker('asked', { board: true, at: now() })}`);
+      }
+      return print({ onBoard: numbers });
     }
     for (const { n, issue } of views) {
       if (!labelNames(issue).includes('asked')) editLabels(ctx, n, { add: ['asked'] });
-      const text = thread ? 'Shown to the owner.' : 'Reserved: a thread to show this to the owner is being opened.';
-      comment(ctx, n, `${text} ${marker('asked', thread ? { thread, at: now() } : { reserved: true, at: now() })}`);
+      const text = thread ? 'Shown to the owner.' : shown ? "Shown to the owner in the manager's chat." : 'Reserved: a thread to show this to the owner is being opened.';
+      comment(ctx, n, `${text} ${marker('asked', thread ? { thread, at: now() } : shown ? { here: true, at: now() } : { reserved: true, at: now() })}`);
     }
-    print({ asked: numbers, reserved: !thread, ...(thread ? { thread } : {}) });
+    print({ asked: numbers, reserved: !shown, ...(thread ? { thread } : {}) });
   },
 
   // ---- the engine: handing out work ---------------------------------------------------------------------------
@@ -2104,11 +2128,14 @@ const commands = {
 
   /**
    * Local facts about the engine on this machine: `crew engine --thread <id> --schedule <id> --project <id>`, and who runs
-   * the project here, `--run-by thread|program`. That one also says what must happen to the schedule in T3 Code.
+   * the project here, `--run-by thread|program`. That one also says what must happen to the schedule in T3 Code. Without
+   * T3 Code there can be no engine thread, so `thread` is refused.
    */
   engine({ flags }) {
     const runBy = flags['run-by'];
     if (runBy !== undefined && !RUNNERS.includes(runBy)) throw new CrewError(`--run-by takes ${RUNNERS.join(' or ')}; got "${runBy === true ? '' : runBy}".`);
+    const { t3 } = wayHere();
+    if (runBy === 'thread' && !t3) throw new CrewError('Not set: an engine thread is a thread in T3 Code, which is not on this machine. Here the program runs the project: `crew run`.');
     const { ctx } = load(flags);
     const patch = runBy ? { runBy } : {};
     for (const key of ['thread', 'schedule', 'project']) if (typeof flags[key] === 'string') patch[key] = flags[key];
@@ -2117,9 +2144,8 @@ const commands = {
     print({
       ...state,
       ...(runBy ? { next: scheduleStep(ctx.slug, runBy, state) } : {}),
-      tickPrompt: TICK_PROMPT,
-      threadTitle: engineThreadTitle(ctx.slug),
-      bootPrompt: BOOT_PROMPT,
+      // What an engine thread is made with.
+      ...(t3 ? { tickPrompt: TICK_PROMPT, threadTitle: engineThreadTitle(ctx.slug), bootPrompt: BOOT_PROMPT } : {}),
     });
   },
 
@@ -2622,7 +2648,9 @@ const commands = {
         .filter((r) => r.limits || r.paused)
         .map((r) => ({ repo: r.repo, limits: r.limits ?? null, paused: r.paused ?? null })),
       // Who runs each project this machine has a record for: its engine thread or the program (`crew engine --run-by`).
-      runBy: Object.fromEntries(listStates().map((r) => [r.repo, runnerOf(r)])),
+      runBy: Object.fromEntries(listStates().map((r) => [r.repo, runnerHere(r)])),
+      // What `crew run` starts agents with, and why (`machine.agentsWith`).
+      agentsWith: wayReport(),
       agents: agentsOnMachine(),
       // crew's own GitHub App, by name, and the projects it is set up for.
       app: app && { slug: app.slug, key: Boolean(app.keyFile), projects: Object.keys(app.projects) },
@@ -2745,7 +2773,8 @@ const commands = {
     const books = openPlaybooks(ctx);
     if (books.length > 1) problems.push(`More than one open playbook: ${books.map((n) => `#${n}`).join(', ')}. crew uses #${books[0]}, the oldest; move anything the others say into it and close them.`);
     if (!isProtected(ctx)) problems.push('Merges are not gated. Run `crew protect`.');
-    if (state.runBy === 'thread' && !state.thread) problems.push('No engine registered on this machine. See roles/setup.md, "Start the engine".');
+    problems.push(...wayProblems(readProjectState(ctx.slug)));
+    if (state.runBy === 'thread' && !state.thread && state.t3 !== false) problems.push('No engine registered on this machine. See roles/setup.md, "Start the engine".');
     problems.push(...loadChores(ctx).problems);
     problems.push(...boardProblems());
     // crew's own GitHub App: what its installation may do, and what is missing or too wide (lib/app.mjs).
@@ -2758,7 +2787,7 @@ const commands = {
     const rights = keysReport(ctx, cfg);
     problems.push(...rights.problems);
     notes.push(...rights.notes);
-    print({ repo: ctx.slug, ok: problems.length === 0, problems, notes, snapshot, keys: rights.keys, ...(examined ? { app: examined.app } : {}), config: cfg.missing ? null : cfg, engine: state });
+    print({ repo: ctx.slug, ok: problems.length === 0, problems, notes, snapshot, keys: rights.keys, ...(examined ? { app: examined.app } : {}), config: cfg.missing ? null : cfg, engine: state, agentsWith: wayReport() });
   },
 
   /** Only the first word counts (below): anywhere else it would leave the rest of the command to the login. */
@@ -2776,8 +2805,10 @@ Read the board
   next [--load <json>] [--as program]    what the engine should do now (JSON); nothing for the one that does not run the
                                          project (engine --run-by). --load: the load of the machines it asked for;
                                          --as program: the program asks, not the engine thread
-  run [--repo owner/name]                the engine as a program: stays up and does that, with real agents in T3 Code, for
-                                         every project of this machine that is set to the program (engine --run-by program):
+  run [--repo owner/name]                the engine as a program: stays up and does that, with real agents, for every project
+                                         of this machine that is set to the program (engine --run-by program). They are started
+                                         with T3 Code, or with Claude Code alone where that is not there, or as
+                                         "machine": { "agentsWith": "t3-code" | "claude-code" } in defaults.json says:
                                          now, at every heartbeat, when an agent hands in and when "wake" says so, with a
                                          log in run.log. One copy at a time. Workers and reviewers also start on this
                                          machine's hosts (see "host"); manager rounds only here
@@ -2804,6 +2835,7 @@ Manager
                                          --after: it is put to the owner once those issues are closed
                                          --undo: the recommended option can be undone, and how; crew may take it when the
                                          owner has not answered in time (decideAfterHours). Without it, it always waits
+  asked <question...> --here             you put these to the owner in your own chat: they count as shown from now
   asked --clear <question...>            hand questions back to the engine, which opens a thread for them
   after-merge queue                      run the playbook's after-merge steps again, for the head of the base branch
   after-merge baseline                   the head counts as done; run it when the playbook first gets after-merge steps
@@ -2850,12 +2882,14 @@ Engine
   round start [--thread T]                    reserve a manager round (refused if one runs); record its thread
   flag <issue|playbook> --note "..."          leave a note for the manager      unflag <issue...>
   asked <question...> [--thread T]            reserve questions to show the owner (refused if held); record the thread
+  asked <question...> --on-board              no chat can be opened for them: they wait on the board, as not shown
   decide start <question...> [--thread T]     reserve questions the owner left unanswered too long; record the thread
   stopped <issue> [--also 13,14]              the agents of a cancelled task are stopped: put it back, close its pull request
   steered <issue>                             the new directions were sent (the manager: drop them)
   engine [--thread T --schedule S --project P]
   engine --run-by thread|program              who runs this project on this machine: the engine thread (unless set) or the
-                                              program, never both; says what to do with the engine's schedule in T3 Code
+                                              program, never both; says what to do with the engine's schedule in T3 Code.
+                                              Without T3 Code it is the program, and thread is refused
   host [down <name> --reason "..." | up <name>]
                                               the machines agents run on: load, agents, why the last ones went there;
                                               leave one out until its load can be read again, or not
@@ -2905,7 +2939,8 @@ Versions of crew
   upgrade [--try]                             try the newest version on the sandbox project, then run it (--try: only try)
   upgrade [--try] --agent                     the same, and start and stop one real agent in the trial; by itself it
                                               does that only where the program ("crew run") runs a project
-  agent start|look|stop --project D ...       what that uses: one call on a real agent, on the sandbox project only
+  agent start|look|stop|stop-left --project D ...
+                                              what that uses: one call on a real agent, on the sandbox project only
   upgrade --back                              run the version before this one again, at once
   make-version --sha S                        tag commit S of crew's own default branch as the next version
 
