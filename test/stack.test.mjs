@@ -116,7 +116,7 @@ test('the board reads whether each pull request a task in flight was stacked on 
     keep: (name, value) => (book[name] = value),
     graphql: async (args) => {
       asked.push(args.find((a) => a.startsWith('query=')));
-      return { repository: { i30: { __typename: 'PullRequest', state: 'MERGED', title: 'a' }, i40: { __typename: 'PullRequest', state: 'CLOSED', title: 'b' } } };
+      return { repository: { i30: { __typename: 'PullRequest', state: 'MERGED', title: 'a', mergeCommit: { oid: 'e'.repeat(40) } }, i40: { __typename: 'PullRequest', state: 'CLOSED', title: 'b' } } };
     },
   };
   const at = '2026-01-01T10:00:00Z';

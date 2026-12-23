@@ -290,6 +290,53 @@ test('the files both sides changed are read for a pull request that waits for a 
   assert.equal((await read({}, { statusCheckRollup: [{ __typename: 'StatusContext', context: 'crew/review', state: 'SUCCESS' }] })).asked, 0);
 });
 
+test('whether a stacked branch holds the merge of the pull request it was started on is asked once for each head', async () => {
+  const merge = 'e'.repeat(40);
+  const [head, next] = ['f'.repeat(40), '9'.repeat(40)];
+  const b = board();
+  const behind = (sha, n) => (b.compared = { ...b.compared, [`${merge}...${sha}`]: n === null ? null : { behind_by: n } });
+  b.issues.find((i) => i.number === 15).comments = [
+    said(`Reserved. ${marker('run', { role: 'worker', at: at(55), stackOn: { issue: 9, pr: 39, branch: 't/9-base', sha: 'c'.repeat(40) } })}`, 55),
+    said(`A worker has started. ${marker('run', { role: 'worker', ref: 'agent-2', thread: 'thread-2', at: at(50) })}`, 50),
+  ];
+  const read = async () => {
+    const fake = fakeGitHub(b);
+    const snap = await fetchSnapshot(ctx, cfg, io(fake));
+    const asked = fake.calls.filter((c) => c.op.startsWith(`compare/${merge}`)).length;
+    return { holds: snap.prs[0].holdsStack, asked, lookups: fake.calls.filter((c) => c.op === 'ClosedIssues').length, did: planOf(snap).actions.filter((a) => a.pr === 40).map((a) => a.reason ?? a.do) };
+  };
+  const base = { ...b.prs[0], number: 39, headRefName: 't/9-base', headRefOid: 'c'.repeat(40), closingIssuesReferences: [], body: '' };
+  b.prs.push(base);
+  forget();
+  // Still open: nothing to ask.
+  assert.deepEqual(await read(), { holds: undefined, asked: 0, lookups: 0, did: ['review'] });
+  // Merged, and GitHub does not name the commit yet: the rule without an answer, and it is looked up again.
+  Object.assign(base, { state: 'MERGED', mergeCommit: null });
+  assert.deepEqual(await read(), { holds: null, asked: 0, lookups: 1, did: ['stack-merged'] });
+  base.mergeCommit = { oid: merge };
+  // No answer to the question itself: asked again the next time.
+  behind(head, null);
+  assert.deepEqual(await read(), { holds: null, asked: 1, lookups: 1, did: ['stack-merged'] });
+  behind(head, 2);
+  assert.deepEqual(await read(), { holds: false, asked: 1, lookups: 0, did: ['stack-merged'] });
+  assert.deepEqual(await read(), { holds: false, asked: 0, lookups: 0, did: ['stack-merged'] });
+  // Its worker merged the base in, without having been asked to.
+  b.prs[0].headRefOid = next;
+  behind(next, 0);
+  assert.deepEqual(await read(), { holds: true, asked: 1, lookups: 0, did: ['review'] });
+  assert.deepEqual(await read(), { holds: true, asked: 0, lookups: 0, did: ['review'] });
+});
+
+test('a board without a stacked pull request is read with the same requests as before stacks were asked about', async () => {
+  forget();
+  const fake = fakeGitHub(board());
+  const snap = await fetchSnapshot(ctx, cfg, io(fake));
+  // The one comparison is whether the pull request that waits for a review is out of date.
+  assert.deepEqual(fake.calls.filter((c) => c.op.startsWith('compare/')).map((c) => c.op), [`compare/${'f'.repeat(40)}...main?per_page=1`]);
+  assert.equal(fake.calls.some((c) => c.op === 'ClosedIssues'), false);
+  assert.equal('holdsStack' in snap.prs[0], false);
+});
+
 // ---- not reading twice -------------------------------------------------------------------------------------------
 
 test('a second command within the reuse time reads nothing, a write forgets the copy, and a fresh read always reads', async () => {
