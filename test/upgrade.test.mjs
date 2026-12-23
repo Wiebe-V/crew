@@ -28,6 +28,7 @@ function fakeVersion(broken = {}) {
   const calls = [];
   const crew = async (args, { input } = {}) => {
     calls.push({ args, input });
+    if (args[0] === 'as-worker') args = args.slice(1);
     const [cmd, a, b] = args;
     if (broken[cmd]) return broken[cmd](args, on);
     const ok = (v) => ({ code: 0, out: typeof v === 'string' ? v : JSON.stringify(v), err: '' });
@@ -39,6 +40,7 @@ function fakeVersion(broken = {}) {
     if (cmd === 'review-start') return ok({ sha: 'a'.repeat(40) });
     if (cmd === 'release') return ok({ released: Number(a) });
     if (cmd === 'wait') return ok({ waiting: Number(a), state: 'blocked' });
+    if (cmd === 'escalate') return ok({ escalated: Number(a), state: 'blocked' });
     if (cmd === 'next') return ok({ actions: on.approved ? [{ do: 'merge', pr: on.pr }] : on.pr ? [{ do: 'review', pr: on.pr }] : [{ do: 'start', issue: on.task }] });
     if (cmd === 'role') return ok('run crew next');
     if (cmd === 'run' || cmd === 'run-round') return ok('- crew cleanup');
@@ -51,12 +53,20 @@ function fakeVersion(broken = {}) {
   };
   return { crew, calls, on };
 }
-const tryFake = async (broken) => {
+const tryFake = async (broken, more = {}) => {
   const v = fakeVersion(broken);
   const tidied = [];
-  const result = await runTrial({ tag: 'v0.1.1', folder: '/v', crew: v.crew, makeWork: async () => '/work', tidy: async (n) => tidied.push([...n]), sleep: async () => {} });
+  const result = await runTrial({ tag: 'v0.1.1', folder: '/v', crew: v.crew, makeWork: async () => '/work', tidy: async (n) => tidied.push([...n]), sleep: async () => {}, ...more });
   return { ...result, calls: v.calls, on: v.on, closed: tidied };
 };
+
+test('where the sandbox\'s workers have a key of their own, what a worker runs is tried with it, and nothing else', async () => {
+  const withKey = (r) => [...new Set(r.calls.filter((c) => c.args[0] === 'as-worker').map((c) => c.args[1]))].sort();
+  const r = await tryFake({}, { workerKey: true });
+  assert.equal(r.failed, null);
+  assert.deepEqual(withKey(r), ['report', 'submit', 'wait']);
+  assert.deepEqual(withKey(await tryFake()), []);
+});
 
 test('a version that works passes its trial: a plan, a brief of each kind, a start and a review', async () => {
   const r = await tryFake();
@@ -152,6 +162,7 @@ if (cmd === 'next') ok({ actions: get('approved') ? [{ do: 'merge', pr: 4 }] : g
 if (cmd === 'release') ok({ released: Number(a) });
 if (cmd === 'decide') ok({ left: Number(a) });
 if (cmd === 'wait') ok({ waiting: Number(a), state: 'blocked' });
+if (cmd === 'escalate') ok({ escalated: Number(a), state: 'blocked' });
 if (cmd === 'role') ok('crew next');
 if (cmd === 'run' || cmd === 'run-round') ok('- crew cleanup');
 if (cmd === 'watch') ok({ standsStill: false });
