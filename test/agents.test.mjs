@@ -69,6 +69,8 @@ function server({ threads = {}, on = () => null, helped = () => {} } = {}) {
 const refused = (err) => ({ code: 1, out: '', err });
 const silent = { code: null, out: '', err: '' };
 const background = { status: 'waiting', pendingBackgroundTasks: [{ taskId: 'b', awaited: true }] };
+// The same, as T3 Code gives it as often: the turn is over, and nothing says that the agent will be woken.
+const unmarked = { status: 'completed', pendingBackgroundTasks: [{ taskId: 'b', runId: 'r', kind: 'command', description: 'Run 40-second delay in background' }] };
 const START = { title: '#12 Add the field', role: 'implementation', message: 'Read your brief.\nAll of it.', target: { providerInstanceId: 'p', model: 'm', options: { effort: 'high' } }, attempt: '2026-01-01T12:00:00Z' };
 
 // ---- start ------------------------------------------------------------------------------------------------------------
@@ -150,10 +152,12 @@ test('a start that is given up has had its run cancelled, also when the cancel n
   const s = server({ on: shows(false) });
   await assert.rejects(s.agents().start(START), (e) => e instanceof CrewError && /started no agent: .*no answer in time/.test(e.message));
   assert.deepEqual(s.calls.at(-1).slice(0, 3), ['workflow', 'cancel', runId(1)]);
-  let cancels = 0;
-  const slow = server({ on: (args) => (args[1] === 'show' || (args[1] === 'cancel' && (cancels += 1) === 1) ? silent : null) });
-  await assert.rejects(slow.agents().start(START), CrewError);
-  assert.equal(cancels, 2);
+  for (const missed of [silent, refused('fetch failed')]) {
+    let cancels = 0;
+    const slow = server({ on: (args) => (args[1] === 'show' ? silent : args[1] === 'cancel' && (cancels += 1) === 1 ? missed : null) });
+    await assert.rejects(slow.agents().start(START), CrewError);
+    assert.equal(cancels, 2);
+  }
 });
 
 // ---- look -------------------------------------------------------------------------------------------------------------
@@ -186,10 +190,20 @@ test('an agent has ended only when two looks in a row say so', async () => {
 test('one that waits for a background command works, one that waits for a person waits, and an unknown state is an error', () => {
   assert.equal(stateOf(background), 'working');
   assert.equal(stateOf({ status: 'completed', pendingBackgroundTasks: [{ awaited: true }] }), 'working');
-  assert.equal(stateOf({ status: 'completed', pendingBackgroundTasks: [{ awaited: false }] }), 'ended');
+  assert.equal(stateOf(unmarked), 'working');
+  assert.equal(stateOf({ status: 'completed', pendingBackgroundTasks: [] }), 'ended');
   assert.equal(stateOf({ status: 'running', pendingRequestCount: 1 }), 'waiting');
   assert.equal(stateOf({ status: 'preparing', pendingRequestCount: 0 }), 'working');
   assert.throws(() => stateOf({ status: 'dreaming' }), CrewError);
+});
+
+test('look at one whose turn is over while its command runs: it works, also when the command starts to show in between', async () => {
+  const s = server({ threads: { [THREAD]: [unmarked] } });
+  assert.deepEqual(await s.agents().look({ thread: THREAD }), { state: 'working' });
+  assert.deepEqual(await server({ threads: { [THREAD]: ['completed', unmarked] } }).agents().look({ thread: THREAD }), { state: 'working' });
+  // So a silent worker that waits this way keeps its task.
+  const check = await steps(s.agents(), { do: 'check', role: 'worker', issue: 1, title: 'x', ref: runId(1), thread: THREAD });
+  assert.deepEqual(check.calls, [`claim 1 --ref ${runId(1)}`]);
 });
 
 test('T3 Code that does not answer or is not running is an error, never an agent that ended', async () => {
@@ -242,7 +256,7 @@ test('stop: the run is cancelled, and that is enough when the thread then says s
 });
 
 test('a cancel that leaves the thread waiting or running leads to a helper, on the small model, in the project itself', async () => {
-  for (const left of [background, 'running']) {
+  for (const left of [background, unmarked, 'running']) {
     const s = server({ threads: { [THREAD]: [left] }, helped: (brief, { threads }) => (threads[THREAD] = ['interrupted']) });
     assert.deepEqual(await s.agents().stop({ ref: runId(7), thread: THREAD }), {});
     const [helper] = s.started();
@@ -256,8 +270,12 @@ test('a cancel that leaves the thread waiting or running leads to a helper, on t
 });
 
 test('a stop is not reported while the thread goes on, whatever the cancel and the helper say', async () => {
-  const s = server({ threads: { [THREAD]: ['running'] } });
-  await assert.rejects(s.agents().stop({ ref: runId(7), thread: THREAD }), (e) => e instanceof CrewError && /goes on.*interrupt_requested/.test(e.message));
+  // The last one: the turn is broken off, and the command that wakes the agent still runs.
+  for (const left of ['running', background, unmarked, { ...unmarked, status: 'interrupted' }]) {
+    const s = server({ threads: { [THREAD]: [left] } });
+    await assert.rejects(s.agents().stop({ ref: runId(7), thread: THREAD }), (e) => e instanceof CrewError && /goes on.*interrupt_requested/.test(e.message));
+    assert.equal(s.started().length, 1);
+  }
 });
 
 test('stop of an agent the engine thread started: there is no run to cancel, so a helper does it; one that has ended needs none', async () => {
