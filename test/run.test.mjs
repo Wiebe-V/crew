@@ -71,6 +71,19 @@ test('a plan that wants to know how busy machines are: all are read at once, and
   assert.match(text, /- crew next --as program\n- read how busy these are: .*attic-box.*\n- crew next --as program --load <what it gave>\n  that plan takes the place of the one below/);
 });
 
+test('a start and a message carry the attempt, and a look and a stop the thread, where the plan has them', async () => {
+  const given = (calls, name) => calls.find((c) => c[0] === name)[1];
+  assert.equal(given((await carry({ do: 'start', issue: 12, title: 'x', attempt: 'a1' })).calls, 'start').attempt, 'a1');
+  const rework = { do: 'rework', pr: 40, issue: 12, title: 'x', reason: 'review', thread: 't', attempt: 'a2' };
+  assert.equal(given((await carry(rework)).calls, 'message').attempt, 'a2');
+  assert.equal(given((await carry(rework, on('message', 'no'))).calls, 'start').attempt, 'a2');
+  const check = { do: 'check', role: 'worker', issue: 12, title: 'x', ref: 'r', thread: 't' };
+  const { calls } = await carry(check, { says: { look: { state: 'waiting' } } });
+  assert.deepEqual([given(calls, 'look'), given(calls, 'stop')], [{ ref: 'r', thread: 't' }, { ref: 'r', thread: 't' }]);
+  const stop = await carry({ do: 'stop', issue: 12, title: 'x', refs: ['a', 'b'], threads: [null, 'tb'] });
+  assert.deepEqual(stop.calls.slice(0, 2), [['stop', { ref: 'a' }], ['stop', { ref: 'b', thread: 'tb' }]]);
+});
+
 // ---- start --------------------------------------------------------------------------------------------------------------
 
 test('start: reserve, brief, start, record', async () => {

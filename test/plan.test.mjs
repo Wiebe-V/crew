@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG, attemptsOf, fixMainKey } from '../lib/model.mjs';
 import { withKey } from '../lib/import.mjs';
-import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, limitsInForce, mayGetReview, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes } from '../lib/plan.mjs';
+import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, limitsInForce, mayGetReview, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes, withAttempts } from '../lib/plan.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
@@ -365,6 +365,38 @@ test('a silent worker is checked, a silent reviewer too', () => {
   ]);
 });
 
+test('a check and a stop name the thread of the agent, where it is recorded: a program finds the agent by it', () => {
+  const issues = [task(1, 'in-progress'), task(2, 'in-review')];
+  const prs = [pr(11, 2, { review: { state: 'PENDING', at: ago(200) }, reviewRuns: [{ role: 'reviewer', ref: 'R9', thread: 'T9', sha: 'sha11', at: ago(200) }] })];
+  const runs = { 1: [{ role: 'worker', ref: 'W7', thread: 'T7', at: ago(300) }], 2: [{ role: 'rework', ref: 'W8', at: ago(400) }] };
+  assert.deepEqual(plan(snap({ issues, prs, runs }), cfg()).actions.map((a) => [a.do, a.ref, a.thread]), [['check', 'R9', 'T9'], ['check', 'W7', 'T7']]);
+  const steps = plan(snap({ afterMerge: am('running', { at: ago(120), ref: 'A1', thread: 'T1' }) }), cfg({ afterMergeTimeoutMinutes: 90 }));
+  assert.equal(steps.actions[0].thread, 'T1');
+  const cancel = { cancel: [{ at: ago(2) }], stopped: [], steer: [], steered: [] };
+  const both = plan(snap({ issues: [task(1, 'in-progress'), task(2, 'in-progress')], prs, runs, requests: { 2: cancel } }), cfg());
+  const stop = both.actions.find((a) => a.do === 'stop');
+  assert.deepEqual([stop.refs, stop.threads], [['W8', 'R9'], [null, 'T9']]);
+});
+
+test('the attempt of a start is the same while nothing new is on the board, and another once something is', () => {
+  const at = (runs, action, more = {}) => withAttempts([action], snap({ issues: [task(1, 'ready')], runs, ...more }))[0].attempt;
+  const start = { do: 'start', issue: 1 };
+  assert.equal(at({}, start), 'first');
+  assert.equal(at({ 1: [{ role: 'worker', at: ago(50) }] }, start), ago(50));
+  // Reserved, and the start failed or was never recorded: the next one is a new attempt.
+  assert.equal(at({ 1: [{ role: 'worker', at: ago(50) }, { role: 'worker', at: ago(5) }] }, start), ago(5));
+  // Nothing is reserved for a rework, so one planned again finds the agent the first started.
+  const rework = { do: 'rework', issue: 1, pr: 10 };
+  const runs = { 1: [{ role: 'worker', ref: 'W', at: ago(50) }] };
+  assert.equal(at(runs, rework), at(runs, rework));
+  assert.notEqual(at({ 1: [...runs[1], { role: 'rework', ref: 'W2', at: ago(5) }] }, rework), at(runs, rework));
+  const prs = [pr(10, 1, { reviewRuns: [{ role: 'reviewer', at: ago(9) }] })];
+  assert.equal(at(runs, { do: 'review', issue: 1, pr: 10 }, { prs }), ago(9));
+  assert.equal(at(runs, { do: 'review', issue: 1, job: true }), ago(50));
+  assert.equal(at({}, { do: 'after-merge', sha: HEAD }, { afterMerge: am('queued', { at: ago(3) }) }), ago(3));
+  assert.deepEqual(withAttempts([{ do: 'merge', pr: 10 }], snap({})), [{ do: 'merge', pr: 10 }]);
+});
+
 // `crew claim` reserves a task (a run marker without a worker's id), then records the worker it started (--ref, --thread).
 const reservedAt = (minutes) => ({ role: 'worker', at: ago(minutes) });
 const startedAt = (minutes) => ({ role: 'worker', ref: 'W1', thread: 'T1', at: ago(minutes) });
@@ -392,7 +424,7 @@ test('a task whose run marker names its worker is left to the worker time limit'
   assert.deepEqual(quiet.actions, []);
   assert.deepEqual(quiet.reserved, []);
   const silent = plan(snap({ issues: [task(1, 'in-progress')], runs: runs(121) }), cfg());
-  assert.deepEqual(silent.actions, [{ do: 'check', role: 'worker', issue: 1, title: 'task 1', ref: 'W1', ageMinutes: 121 }]);
+  assert.deepEqual(silent.actions, [{ do: 'check', role: 'worker', issue: 1, title: 'task 1', ref: 'W1', thread: 'T1', ageMinutes: 121 }]);
   // A task reserved again after an earlier worker is a reservation again: the newest marker counts.
   const again = plan(snap({ issues: [task(1, 'in-progress')], runs: { 1: [startedAt(300), reservedAt(11)] } }), cfg());
   assert.deepEqual(again.actions, [releaseOf(11)]);
@@ -1421,7 +1453,7 @@ const working = { 1: [{ role: 'worker', ref: 'task-w', thread: 'T-w', at: ago(30
 
 test('a cancel request newer than the last run gives one stop action with the worker’s task id', () => {
   const p = plan(snap({ issues: [task(1, 'in-progress')], runs: working, requests: { 1: requests({ cancel: [{ at: ago(5), reason: 'not wanted', draft: false }] }) } }), cfg());
-  assert.deepEqual(p.actions, [{ do: 'stop', issue: 1, title: 'task 1', refs: ['task-w'], pr: null, draft: false, reason: 'not wanted' }]);
+  assert.deepEqual(p.actions, [{ do: 'stop', issue: 1, title: 'task 1', refs: ['task-w'], threads: ['T-w'], pr: null, draft: false, reason: 'not wanted' }]);
 });
 
 test('a stop names the reviewer too while a review is in progress, and the pull request', () => {

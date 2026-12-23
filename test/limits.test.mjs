@@ -12,7 +12,7 @@ after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
-const { LimitError, limitGate, limitsLeft, limitText } = await import('../lib/limits.mjs');
+const { LimitError, limitGate, limitSaid, limitsLeft, limitText } = await import('../lib/limits.mjs');
 const { CrewError, MAX_AT_ONCE, limiter, setLimitGate, sh, shAsync } = await import('../lib/sh.mjs');
 const { planRefused } = await import('../lib/plan.mjs');
 const briefs = await import('../lib/briefs.mjs');
@@ -156,6 +156,14 @@ test('another failure is not taken for a limit, whatever an issue says', async (
 
 test('a time cut short would send an agent back too early, so it is rounded up', () => {
   assert.match(limitText({ limit: 'core', until: NOW + 61_000 }, NOW), /12:02 UTC, in 2 minutes/);
+});
+
+test('a crew command that ended on a limit is known as such to the program that ran it, with the time it resets', () => {
+  const read = () => ({ login: { core: { until: NOW + 5 * 60_000 }, graphql: { until: NOW + 60_000 } } });
+  const e = limitSaid(`crew: ${limitText({ limit: 'core', until: NOW + 5 * 60_000 }, NOW)}`, { read, now: NOW });
+  assert.ok(e instanceof LimitError);
+  assert.deepEqual([e.limit, e.until], ['core', NOW + 5 * 60_000]);
+  assert.equal(limitSaid('#12 is already in progress.', { read, now: NOW }), null);
 });
 
 test('what is left of both limits comes from the answers that can be trusted', () => {
