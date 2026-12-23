@@ -272,7 +272,7 @@ describe('crew run --once', { concurrency: 3 }, () => {
     }
   });
 
-  test('no work goes to another machine, and an agent there is left alone', async () => {
+  test('no work goes to a machine whose load cannot be read, and an agent on one the settings do not name is left alone', async () => {
     const away = { ...HOST, maxAgents: 5 };
     const m = byProgram(small, { hosts: [away] });
     const r = await m.run('run', '--once');
@@ -282,7 +282,8 @@ describe('crew run --once', { concurrency: 3 }, () => {
     const run = { role: 'worker', ref: 'r', thread: 't', host: 'unknown', at: ago(1440) };
     const other = byProgram({ ...small, issues: [issue(12, 'Add the field', ['task', 'in-progress'], [said(`x ${marker('run', run)}`, 1440)])] }, {});
     const left = await other.run('run', '--once');
-    assert.match(JSON.parse(left.out).done[0]?.left ?? left.out + left.err, /another machine/);
+    assert.match(JSON.parse(left.out).done[0]?.left ?? left.out + left.err, /do not name/);
+    assert.deepEqual(other.t3().filter((c) => c.args[1] === 'start'), []);
     assert.deepEqual(writes(other).filter((c) => c.args.some((a) => a.includes('/issues/12'))), []);
   });
 });

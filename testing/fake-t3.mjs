@@ -1,6 +1,7 @@
 // T3 Code's `t3` as the tests of the real command see it: it starts what it is told to, and logs each call. Not a test
 // itself. `fakeT3(folder)` makes the program, for T3CODE_CLI_PATH; FAKE_T3_LOG says where to log, and FAKE_T3_REFUSES is
-// what every call answers instead. FAKE_T3_HANGS names a call that is taken and not answered for some seconds, as `workflow start`.
+// what every call answers instead. FAKE_T3_SAYS is what a helper answers, by the tool it is to call, and FAKE_T3_AWAY why no
+// agent starts on another machine; the only one that is linked is LINKED. FAKE_T3_HANGS names a call that is taken and not answered for some seconds, as `workflow start`.
 import { appendFileSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -16,11 +17,28 @@ export function fakeT3(folder) {
   return file;
 }
 
+export const LINKED = 'env-1234-secret';
+// It remembers nothing between two calls, so the id of a run says what it is: an agent here, one there, or a helper.
 const RUN = 'a'.repeat(32);
-function answer([what, verb]) {
-  const run = { runId: RUN, status: 'running', detail: null, result: null, endedAt: null };
-  if (what === 'workflow' && verb === 'start') return { run, steps: [] };
-  if (what === 'workflow' && verb === 'show') return { run, steps: [{ threadId: 'workflow:made' }] };
+const AWAY = 'f'.repeat(32);
+const TOOLS = ['t3_environment_read', 't3_thread_read', 't3_thread_interrupt', 't3_thread_send'];
+const helperRun = (i) => String(i).repeat(32);
+function runOf(args) {
+  if (args[1] === 'show') return args[2];
+  const { title, brief, environment, thread } = JSON.parse(args[args.indexOf('--input') + 1]);
+  return title.startsWith('helper: ') ? helperRun(TOOLS.findIndex((t) => brief.includes(t))) : (environment ?? thread?.environment) ? AWAY : RUN;
+}
+function answer(args) {
+  const [what, verb] = args;
+  if (what === 'workflow' && (verb === 'start' || verb === 'show')) {
+    const runId = runOf(args);
+    const tool = TOOLS.find((_, i) => helperRun(i) === runId);
+    const failed = runId === AWAY && process.env.FAKE_T3_AWAY;
+    const result = verb === 'start' ? null : tool ? { outcome: 'done', value: JSON.stringify(JSON.parse(process.env.FAKE_T3_SAYS ?? '{}')[tool] ?? 'I could not.') } : failed ? { outcome: 'failed', reason: process.env.FAKE_T3_AWAY } : null;
+    const run = { runId, status: result ? 'completed' : 'running', detail: null, result, endedAt: result ? 'now' : null };
+    return { run, steps: verb === 'show' && !failed ? [{ threadId: 'workflow:made', environmentId: runId === AWAY ? LINKED : null }] : [] };
+  }
+  if (what === 'environment' && verb === 'list') return [{ environmentId: LINKED, status: 'reachable', lastError: null }];
   if (what === 'thread' && verb === 'start') return { threadId: 'opened' };
   if (what === 'thread' && verb === 'show') return { thread: { status: 'running', pendingRequestCount: 0 }, messages: [] };
   return [];

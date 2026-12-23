@@ -12,7 +12,8 @@ after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
 process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
-const { fakeT3 } = await import('../testing/fake-t3.mjs');
+const { LINKED, fakeT3 } = await import('../testing/fake-t3.mjs');
+const { hostTag } = await import('../lib/hosts.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { ROUNDS_LABEL, marker } = await import('../lib/model.mjs');
 const { T3_AGAIN_MS, runCrew } = await import('../lib/stay.mjs');
@@ -26,6 +27,7 @@ const ago = (minutes) => new Date(Date.now() - minutes * MINUTE).toISOString();
 const said = (kind, data, minutes) => ({ body: `x ${marker(kind, { ...data, at: ago(minutes) })}`, createdAt: ago(minutes), authorAssociation: 'OWNER' });
 const issue = (number, title, labels, comments = []) => ({ number, title, url: `https://example.test/${number}`, createdAt: ago(100), updatedAt: ago(5), state: 'OPEN', labels, body: '## Goal\n\nSomething small.\n', comments });
 const config = { managerRounds: false };
+const SECRET = 'e'.repeat(64);
 
 /** A checkout of acme/tools whose origin is a folder, on the branch of a task, with a commit to hand in. */
 function checkout(name) {
@@ -43,13 +45,17 @@ function checkout(name) {
 }
 
 let machines = 0;
-/** A machine with these records of projects and the board `b` behind `gh`; `board(b)` replaces that. */
-function machine(b, records) {
+/** A machine with these records of projects and the board `b` behind `gh`; `board(b)` replaces that. `hosts` are its other machines. */
+function machine(b, records, { hosts } = {}) {
   const name = `machine ${(machines += 1)}`;
   const home = join(dir, name);
   const cwd = checkout(`${name} checkout`);
   mkdirSync(join(home, 'projects'), { recursive: true });
   for (const [repo, record] of Object.entries(records)) writeFileSync(join(home, 'projects', `${repo.replace('/', '__')}.json`), JSON.stringify({ folder: cwd, ...record }));
+  if (hosts) {
+    writeFileSync(join(home, 'defaults.json'), JSON.stringify({ machine: { hosts } }));
+    writeFileSync(join(home, 'host-tags.key'), SECRET);
+  }
   const [boardFile, log, t3Log] = ['json', 'log', 't3.log'].map((x) => join(dir, `${name}.${x}`));
   const board = (now) => writeFileSync(boardFile, JSON.stringify(now));
   board(b);
@@ -175,6 +181,56 @@ describe('crew run with real agents', { concurrency: 4 }, () => {
     const [record, ...more] = commentsOn(m, 12).slice(1);
     assert.match(record, /"ref":"a{32}"/);
     assert.deepEqual(more, []);
+  });
+});
+
+describe('crew run with another machine', { concurrency: 4 }, () => {
+  const HOST = { name: 'attic-box', environmentId: LINKED, crew: '/srv/kit/bin/crew.mjs', maxAgents: 9, projects: { 'acme/tools': { projectId: 'proj-9', roles: ['worker', 'reviewer', 'round'] } } };
+  const TAG = hostTag(SECRET, LINKED);
+  const room = { t3_environment_read: { environmentId: LINKED, machine: { memoryAvailableGb: 900, memoryTotalGb: 999, diskFreeGb: 900 } } };
+  const pull = (n, task) => ({ number: n, title: 'x', url: `https://example.test/pr/${n}`, body: `Closes #${task}`, headRefName: `t/${task}-x`, headRefOid: SHA, isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', updatedAt: ago(5), closingIssuesReferences: [{ number: task }], comments: [], state: 'OPEN', statusCheckRollup: [] });
+  const records = { 'acme/tools': { runBy: 'program' } };
+  const inputs = (m) => starts(m).map((args) => JSON.parse(args[args.indexOf('--input') + 1]));
+  /** Everything it sent to GitHub, which must name neither the machine, nor its id, nor a path on it. */
+  const nothingNamed = (m) => {
+    const all = m.writes().map((c) => [...c.args, c.input].join(' ')).join('\n');
+    assert.ok(all.length > 0);
+    for (const secret of ['attic', LINKED, 'proj-9', '/srv/', 'C:\\\\', 'secret']) assert.equal(all.includes(secret), false, `${secret} in ${all}`);
+    return all;
+  };
+
+  test('its load is read, a worker and a reviewer start there, a manager round stays here, and the board has only the tag', async () => {
+    const b = { config: { managerRounds: true, minStock: 0, maxWorkers: 2 }, issues: [issue(12, 'Add the field', ['task', 'ready']), issue(15, 'Add the footer', ['task', 'in-review']), issue(16, 'An idea', ['task', 'draft']), issue(9, 'Rounds', [ROUNDS_LABEL])], prs: [pull(40, 15)] };
+    const m = machine(b, records, { hosts: [HOST] });
+    const { said, failed } = await m.look({ FAKE_T3_SAYS: JSON.stringify(room) });
+    assert.equal(failed, null);
+    const [load, ...agents] = inputs(m);
+    assert.match(load.brief, /`t3_environment_read` with environmentId "env-1234-secret"/);
+    assert.deepEqual(agents.map((a) => [a.title, a.environment, a.project]).sort(), [['#12 Add the field', LINKED, 'proj-9'], ['review #40', LINKED, 'proj-9']]);
+    for (const a of agents) assert.match(a.brief, /node "\/srv\/kit\/bin\/crew\.mjs" brief (worker 12|reviewer 40)/);
+    const opened = m.t3().filter(([what, verb]) => what === 'thread' && verb === 'start');
+    assert.equal(opened.length, 1, said.actions.join('\n'));
+    assert.match(opened[0].join(' '), /Manager round/);
+    assert.equal(opened[0].join(' ').includes(LINKED), false);
+    assert.equal(nothingNamed(m).split(TAG).length - 1, 4, 'a reservation and a record for each of the two');
+  });
+
+  test('failures there leave nothing of it on GitHub: a start, a look at a silent worker, a message; the work then starts here', async () => {
+    const run = (n) => said('run', { role: 'worker', ref: 'node:x', thread: `t${n}`, host: TAG }, 5000);
+    const silent = issue(13, 'Add the header', ['task', 'in-progress'], [run(13)]);
+    const back = { ...pull(41, 14), comments: [said('verdict', { result: 'reject', sha: SHA }, 5)], statusCheckRollup: [{ __typename: 'StatusContext', context: 'crew/review', state: 'FAILURE', startedAt: ago(5), createdAt: ago(5) }] };
+    const b = { config: { ...config, maxWorkers: 5 }, issues: [issue(12, 'Add the field', ['task', 'ready']), silent, issue(14, 'Add the menu', ['task', 'in-review'], [run(14)])], prs: [back] };
+    const why = 'Environment env-1234-secret refused: C:\\\\srv\\\\attic is off';
+    const m = machine(b, records, { hosts: [HOST] });
+    const { said: told, failed } = await m.look({ FAKE_T3_SAYS: JSON.stringify({ ...room, t3_thread_read: { error: why } }), FAKE_T3_AWAY: why });
+    assert.equal(failed, null);
+    const all = nothingNamed(m);
+    for (const reason of ['Released: could not start an agent', 'Released: the worker stopped without a pull request']) assert.ok(all.includes(reason), all);
+    for (const what of ['start #12 .*: start an agent', 'check #13 .*: look at the agent', 'rework #41 .*: send a message']) assert.match(told.actions.join('\n'), new RegExp(`^FAILED: ${what}`, 'm'));
+    // Not on the machine that failed: that is left out, and the plan made again.
+    for (const title of ['#12 Add the field', '#14 Add the menu']) assert.ok(inputs(m).some((a) => a.title === title && a.project && !a.environment), told.actions.join('\n'));
+    const { hosts } = JSON.parse((await m.run('host')).out);
+    assert.equal(hosts[0].down, true);
   });
 });
 

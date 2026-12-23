@@ -15,7 +15,7 @@ import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, splitRef, stateOf, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
-import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, runnerOf, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram } from '../lib/plan.mjs';
+import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, runnerOf, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
 import { NEWEST_COMMENTS, afterMergeHistory, afterMergeNow, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, dropLeftover, editLabels, fetchAround, fetchSnapshot, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
@@ -555,6 +555,7 @@ async function dryTick(ctx) {
     const [cfg, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { fresh: true })]);
     const statuses = statusesHandedIn(ctx, snap);
     setHandedInStatuses(ctx, snap, { dry: true });
+    if (runnerOf(readProjectState(ctx.slug)) === 'program') snap.machine.hosts = hostsForProgram(snap.machine.hosts);
     const p = plan(snap, cfg);
     print(tickText({ repo: ctx.slug, at: snap.now, p: { ...p, actions: withHostMessages(p.actions, ctx, snap, snap.machine.hosts) }, models: cfg.models, statuses }));
     return { again: Date.now() + cfg.heartbeatMinutes * 60_000, actions: p.actions.map(actionText) };
@@ -567,7 +568,7 @@ async function dryTick(ctx) {
 }
 
 /** The calls on real agents (lib/agents.mjs) for the project whose folder is `project`. */
-const agentsFor = (slug, project, { models, baseBranch }) => t3Agents({ repo: slug, project, base: baseBranch, helper: machineHelperModel() ?? models.reviewer, measure: measureHere });
+const agentsFor = (slug, project, { models, baseBranch }) => t3Agents({ repo: slug, project, base: baseBranch, helper: machineHelperModel() ?? models.reviewer, hosts: machineHosts(), measure: measureHere });
 
 /**
  * One tick of the engine as a program: the plan of `crew next`, each action done by its steps (lib/run.mjs) with real
@@ -603,7 +604,10 @@ async function runTick(flags) {
       throw limitSaid(why) ?? new CrewError(why || `crew ${args[0]} ended with code ${r.code}`);
     };
     const { done, notes, until, stopped } = await carryOutTick({
-      plan: () => tick(ctx, {}, { program: true }),
+      plan: (loads) => {
+        if (loads !== undefined) saveLoads(readLoads(loads, machineHosts(), now()));
+        return tick(ctx, {}, { program: true });
+      },
       repo: slug,
       doing: { crew, agents },
       stop: () => {
@@ -676,8 +680,8 @@ function repairStates(ctx, repair) {
 }
 
 /**
- * What `crew next` prints when GitHub answers. `always`: what it prints either way. `program`: for `crew run`, which can
- * only start agents on this machine, so no other one is offered any; its actions also say what a tick that was cut off left.
+ * What `crew next` prints when GitHub answers. `always`: what it prints either way. `program`: for `crew run`, which starts
+ * no manager round on another machine (`hostsForProgram`); its actions also say what a tick that was cut off left.
  */
 async function tick(ctx, always, { program = false } = {}) {
   // The machine's GitHub Project, brought in line first. It is for people: whatever goes wrong there is one note,
@@ -694,7 +698,7 @@ async function tick(ctx, always, { program = false } = {}) {
   // commands that follow.
   const cfgP = loadConfigFresh(ctx);
   const [cfg, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { fresh: true })]);
-  if (program) snap.machine.hosts = (snap.machine.hosts ?? []).map((h) => ({ ...h, projects: {} }));
+  if (program) snap.machine.hosts = hostsForProgram(snap.machine.hosts);
   // Verdicts reviewers handed in become statuses first, on a project where only crew's own App sets those.
   const statusNotes = setHandedInStatuses(ctx, snap);
   const { sign, repair, couldStart: _forWatch, ...planned } = plan(snap, cfg);
@@ -722,7 +726,7 @@ async function tick(ctx, always, { program = false } = {}) {
     ...(loadWanted ? { loadWanted } : {}),
     ...shown,
     running,
-    actions: program ? forProgram(p.actions, snap) : withHostMessages(p.actions, ctx, snap, snap.machine.hosts),
+    actions: withHostMessages(program ? forProgram(p.actions, snap, cfg.models) : p.actions, ctx, snap, snap.machine.hosts),
     signOfLife,
     ...(repaired.length ? { repaired } : {}),
     models: cfg.models,
@@ -2760,7 +2764,8 @@ Read the board
   run [--repo owner/name]                the engine as a program: stays up and does that, with real agents in T3 Code, for
                                          every project of this machine that is set to the program (engine --run-by program):
                                          now, at every heartbeat, when an agent hands in and when "wake" says so, with a
-                                         log in run.log. One copy at a time
+                                         log in run.log. One copy at a time. Workers and reviewers also start on this
+                                         machine's hosts (see "host"); manager rounds only here
   run --once                             one tick of that, for one project
   run --dry-run [--once]                 only prints: each step it would take, whoever runs the project. It starts no agent
                                          and changes nothing (--once: one look at one project)
