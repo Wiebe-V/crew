@@ -85,15 +85,17 @@ globalThis.fetch = async (url) => {
   return { ok: true, status: 201, json: async () => ({ token: 'ghs_madeup' }) };
 };
 `);
+const workerKey = join(dir, 'worker-key.txt');
+writeFileSync(workerKey, 'github_pat_madeup0123456789ABCDEF');
 const APP = { slug: 'acme-crew', id: 42, keyFile, projects: { 'acme/tools': { installation: 7 } } };
 
 let machines = 0;
-/** A machine whose record of the project is `record`, with a GitHub Project and, with `app`, crew's own App. */
+/** A machine whose record of the project is `record`, with a GitHub Project and, with `app`, crew's own App and a key for its workers. */
 function machine(record = null, { app = false } = {}) {
   const name = `machine ${(machines += 1)}`;
   const home = join(dir, name);
   mkdirSync(join(home, 'projects'), { recursive: true });
-  writeFileSync(join(home, 'defaults.json'), JSON.stringify({ machine: { project: { owner: 'acme', number: 1 }, ...(app ? { app: APP } : {}) } }));
+  writeFileSync(join(home, 'defaults.json'), JSON.stringify({ machine: { project: { owner: 'acme', number: 1 }, ...(app ? { app: APP, workerKeys: { 'acme/tools': workerKey } } : {}) } }));
   const file = join(home, 'projects', 'acme__tools.json');
   if (record) writeFileSync(file, JSON.stringify(record));
   const boardFile = join(dir, `${name}.json`);
@@ -164,6 +166,13 @@ describe('who runs a project, end to end', { concurrency: 3 }, () => {
     assert.ok(m.calls().some((c) => isWrite(c.args, c.input)));
     assert.equal(m.signed().length, 1);
     assert.equal(m.record().running.agents, 4);
+  });
+
+  test('with as-worker the workers\' key is used, and the App\'s token is never asked for beside it', async () => {
+    const m = machine(ENGINE, { app: true });
+    assert.deepEqual(does(await m.json('as-worker', 'next')), PLANNED);
+    assert.deepEqual(m.signed(), []);
+    assert.deepEqual([...new Set(m.calls().map((c) => c.as))], ['worker']);
   });
 
   test('agents started before a switch are followed and counted by the one that took over', async () => {

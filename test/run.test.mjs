@@ -36,7 +36,6 @@ async function carry(action, { fails = () => null, says = {} } = {}) {
   const done = await carryOut(Array.isArray(action) ? action : steps(action), {
     agents,
     crew: (args) => answer('crew', args, args.includes('--start') ? 'Read your brief.' : (says.crew ?? '{}')),
-    ask: (reason) => answer('ask', reason),
     wait: (at) => answer('wait', at),
   });
   return { calls, ...done };
@@ -288,9 +287,12 @@ test('fix-main, chore and release are one command each', async () => {
   assert.deepEqual((await carry({ do: 'release', issue: 20, job: true, reason: 'No report.' })).calls, ['release 20 --reason No report.']);
 });
 
-test('escalate blocks the task, and the question for the owner is a step of its own', async () => {
-  assert.deepEqual((await carry({ do: 'escalate', issue: 12, also: [13], title: 'x', reason: 'Twice.' })).calls, ['block 12 --also 13 --reason Twice.', ['ask', 'Twice.']]);
-  assert.deepEqual((await carry({ do: 'escalate', issue: 20, job: true, title: 'x', reason: 'Twice.' })).calls, ['block 20 --reason Twice.', ['ask', 'Twice.']]);
+test('escalate is one command without any writing, after which the engine plans again for the round', async () => {
+  const group = await carry({ do: 'escalate', issue: 12, also: [13], title: 'x', reason: 'Twice.' });
+  assert.deepEqual(group.calls, ['escalate 12 --also 13 --reason Twice.']);
+  assert.equal(group.again, true);
+  // With manager rounds off, crew files the question itself.
+  assert.deepEqual((await carry({ do: 'escalate', issue: 20, job: true, title: 'x', reason: 'Twice.', question: true })).calls, ['escalate 20 --reason Twice. --question']);
 });
 
 test('come-back only waits, and the tick ends there', async () => {

@@ -20,7 +20,7 @@ Each of your turns is one **tick**. You remember nothing between ticks, and that
 2. Do every action as described under "Actions". If one fails, note it in a word and go on to the next; the board will show the leftover and the next tick will pick it up.
    One failure is different: a `crew` command that says a limit of GitHub's is used up. Nothing else will work before it resets, so leave the other actions, run `crew next` once more (it asks GitHub nothing then) and do the `come-back` it gives.
    Wait for every `crew` command in the foreground, however slow, and act only on the `crew next` this turn ran itself: another turn may be acting on the same board meanwhile.
-3. If you merged anything, run `crew next` again and do the new actions: a merge unblocks tasks. Stop after three rounds.
+3. If you merged or escalated anything, run `crew next` again and do the new actions: a merge unblocks tasks, and a task that was given up needs a manager round. Stop after three times.
 4. Run `crew cleanup`, at the end of every tick. Every worker and reviewer gets a worktree, often hundreds of megabytes, and it can go ten minutes after its agent's run ended: a reviewer's after its verdict, a worker's once its pull request is merged or closed. Agents end all the time, also while nothing merges. It is quick, asks GitHub one or two things however many worktrees there are, and leaves the folder of an agent that is still at work. It prints `removed` and `kept`. A worktree under `kept` needs nothing from you. If `removed` is not empty, say so in your closing line (`cleaned 2 worktrees`). If the command fails, note it in a word and go on.
 5. Set the heartbeat as `heartbeat` says: `"pause"` → `schedule_task({ scheduledTaskId: engine.schedule, enabled: false })`, `"run"` → `enabled: true`. Skip the call when you already know it is in that state from this turn.
 6. End with one line and nothing else, for example: `tick: merged #41 · reviewing #44 · started #45, #46 · 2 questions with the owner`. When there was nothing to do: `tick: idle`.
@@ -169,12 +169,11 @@ A stuck agent is replaced, not nursed. Do not send it encouragement or wait anot
 
 ### `escalate` (the crew cannot get this done by itself)
 
-1. `crew block <issue> --reason "<the reason given>"`
-2. Write a question for the owner in a file, from the template `crew template question` prints: what was being attempted, what went wrong in plain words, and two or three options with the one you recommend. Leave "No." under "Can it be undone". Then `crew ask --title "<the question>" --body-file <file>`.
+`crew escalate <issue> --reason "<the reason given>"`, with `--question` added when the action has `question: true`. It blocks the task, and that is all you do: you write nothing about it yourself. A manager round, due on the next `crew next`, reads the task and mends its brief or asks the owner. With `--question` (the project has manager rounds switched off) crew files the question itself, and a later tick gives you its `ask-owner`.
 
 ### `ask-owner` (questions the owner has not been shown)
 
-These are questions nobody has put to the owner yet (a worker's, your own, or one a manager handed back); a manager that asks one in its own chat files it as already shown, so it never comes here.
+These are questions nobody has put to the owner yet (a worker's, one crew filed about a task it could not get done, or one a manager handed back); a manager that asks one in its own chat files it as already shown, so it never comes here.
 
 1. `crew asked <question numbers...>` reserves the questions. If it refuses, another turn is asking them: skip this action, do not retry.
 2. `crew brief inbox --start`
@@ -196,9 +195,9 @@ The owner switched on that crew takes the recommended option of such a question,
 
 If step 2 or 3 fails, do nothing else for it: the reservation frees itself after `startTimeoutMinutes`, and a later tick plans it again.
 
-### `round` (workers stand idle while work waits, or soon will)
+### `round` (workers stand idle while work waits, or soon will, or the crew could not get a task done)
 
-Only a manager turns a draft into a ready task or unblocks a blocked one, and the owner may not open a chat for days. So when a worker slot would stay empty this tick and drafts or blocked tasks wait, `crew next` plans one manager round: an agent with the manager's role that moves what it can and asks the owner the rest. It plans one too while every worker is busy, when little is left that could start side by side after them (`stock` in its output); the action's `why` says so. It counts as one agent until it reports done or its time limit passes. You start it as you start the questions thread:
+Only a manager turns a draft into a ready task or unblocks a blocked one, and the owner may not open a chat for days. So when a worker slot would stay empty this tick and drafts or blocked tasks wait, `crew next` plans one manager round: an agent with the manager's role that moves what it can and asks the owner the rest. It plans one too while every worker is busy, when little is left that could start side by side after them (`stock` in its output), and at once, whatever the workers do, for a task that was escalated (`escalated` lists them); the action's `why` says so. It counts as one agent until it reports done or its time limit passes. You start it as you start the questions thread:
 
 1. `crew round start` reserves the round. If it refuses, another turn or another machine has one: skip this action, do not retry. If it failed and its retry is refused, see "When a reserving call fails" under `start`.
 2. `crew brief round --start`
