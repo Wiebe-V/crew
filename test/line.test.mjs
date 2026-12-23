@@ -193,6 +193,7 @@ const status = (state, description) => ({ context: { state, description } });
 const github = (branchRuns, over = {}) => ({
   sha: HEAD,
   branchRuns,
+  workflows: ['CI', 'Other'].map((name) => ({ id: name, name })),
   config: { managerRounds: false, minStock: 0 },
   statuses: [{ context: 'crew/after-merge', state: 'pending', description: 'queued', created_at: AT, url: `https://api.example.test/repos/${SLUG}/statuses/${HEAD}` }],
   history: [{ oid: HEAD, messageHeadline: 'Fix it', status: status('PENDING', 'queued') }, { oid: OLD, messageHeadline: 'Break it', status: status('FAILURE', 'broken: the build fails') }],
@@ -252,6 +253,10 @@ describe('the commands', { concurrency: 4 }, () => {
     assert.deepEqual([waits.out.actions, waits.out.lineWaitsFor], [[], ['place', 'checks']]);
     const kept = JSON.parse(readFileSync(join(waits.home, 'projects', 'acme__tools.json'), 'utf8'));
     assert.equal(kept.running.lineWaits, true);
+    // Once a place is free its steps take it, and it claims none any more.
+    const takes = await crew(github([]), ['next'], { defaults, records: other({ agents: 0 }) });
+    assert.deepEqual([takes.out.actions, takes.out.lineWaitsFor], [[{ do: 'after-merge', sha: HEAD }], ['checks']]);
+    assert.equal(JSON.parse(readFileSync(join(takes.home, 'projects', 'acme__tools.json'), 'utf8')).running.lineWaits, undefined);
 
     const fine = () => github([], { statuses: [], history: [] });
     for (const [runBy, woken] of [['program', true], ['thread', false]]) {
@@ -275,6 +280,9 @@ test('of GitHub\'s runs only a success on the head counts, started for the branc
   const cases = [
     ['green', ran('CI')],
     ['green', ran('CI', { event: 'schedule' })],
+    // GitHub gives a run its own name where the workflow sets `run-name`.
+    ['green', ran('CI', { name: 'Tests of a commit' })],
+    ['pending', ran('Other', { name: 'CI' })],
     ['failed', ran('CI', { conclusion: 'failure' })],
     ['failed', ran('CI', { conclusion: 'skipped' })],
     ['failed', ran('CI', { conclusion: 'cancelled' })],
