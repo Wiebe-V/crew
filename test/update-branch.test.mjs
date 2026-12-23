@@ -89,6 +89,8 @@ test('an update that cannot help is not asked for, and the note says so', () => 
   assert.deepEqual(same.did, []);
   assert.match(same.notes, /no run of lint.*up to date with main/);
   assert.deepEqual(planned({ updates: [{ sha: OLD, at: ago(300) }] }).did, [update]);
+  // Two turns that overlapped left two markers for one update.
+  assert.deepEqual(planned({ updates: [{ sha: OLD, at: ago(300) }, { sha: OLD, at: ago(300) }] }).did, [update]);
   const twice = planned({ updates: [{ sha: OLD, at: ago(300) }, { sha: 'd'.repeat(40), at: ago(200) }] });
   assert.deepEqual(twice.did, []);
   assert.match(twice.notes, /no run of lint.*brought up to date 2 times/);
