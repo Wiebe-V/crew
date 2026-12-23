@@ -245,6 +245,16 @@ test('following up on an agent on a host carries its environment id: steer, stop
   assert.equal('environmentId' in get('check', 6), false);
 });
 
+test('a stop says for each agent which machine it is on, and names none when one of them is on a machine nobody knows here', () => {
+  const cancel = { cancel: [{ at: ago(1), reason: 'no' }], stopped: [], steer: [], steered: [] };
+  const reviewing = (over) => pr(20, 2, { review: { state: 'PENDING', at: ago(5) }, reviewRuns: [{ role: 'reviewer', ref: 'r', thread: 'tr', sha: 'sha20', at: ago(5), ...over }] });
+  const stop = (tag, over) => plan(snap({ issues: [task(2, 'in-progress')], prs: [reviewing(over)], runs: { 2: [worker(2, tag)] }, requests: { 2: cancel } }), cfg()).actions[0];
+  const one = stop(null, { host: TAG });
+  assert.deepEqual([one.do, one.refs, one.environmentIds, one.host], ['stop', ['agent-2', 'r'], [null, 'env-box'], 'box']);
+  assert.equal('environmentIds' in stop(null, {}), false);
+  assert.equal(stop(TAG, { host: 'cccccccccccc' }).host, null);
+});
+
 test('a rework whose thread is on a host that is down, or gone from the settings, is placed again', () => {
   const rejected = pr(40, 4, { review: { state: 'FAILURE', at: ago(5) }, verdicts: [{ result: 'reject', sha: 'sha40', at: ago(5) }] });
   const board = { issues: [task(4, 'in-review')], prs: [rejected], runs: { 4: [worker(4, TAG)] } };

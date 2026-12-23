@@ -5,11 +5,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { t3Agents } from '../lib/agents.mjs';
 import { DEFAULT_CONFIG } from '../lib/model.mjs';
-import { forProgram, plan } from '../lib/plan.mjs';
+import { forProgram, hostsForProgram, plan } from '../lib/plan.mjs';
 import { carryOut, stepsOf } from '../lib/run.mjs';
 
 const MINUTE = 60_000;
 const SHA = 'a'.repeat(40);
+const TAG = 'b'.repeat(12);
 const cfg = { ...DEFAULT_CONFIG, minStock: 0, models: { worker: null, reviewer: null } };
 
 /** The end of the program: no step catches it. */
@@ -17,17 +18,21 @@ class Cut extends Error {}
 
 /**
  * A machine with one piece of work on its board. `board.snap()` is what the planner reads, `command(args)` a crew command
- * on it, `t3` T3 Code. The clock moves a second with every call.
+ * on it, `t3` T3 Code. The clock moves a second with every call. With `far` there is another machine, which has the most
+ * room at first; `full()` takes that away, so that the plan would send the work here from then on.
  */
-function world(kind) {
+function world(kind, { far = false } = {}) {
   let clock = Date.parse('2026-01-01T12:00:00.000Z');
   const iso = () => new Date(clock).toISOString();
   const task = (state) => ({ number: 12, title: 'Add it', kind: 'task', state, labels: ['task', state], deps: [], area: [], priority: false, createdAt: iso(), updatedAt: iso() });
   const question = { number: 30, title: 'Which?', kind: 'question', state: null, labels: ['needs-owner'], deps: [], area: [] };
-  const issues = { start: [task('ready')], review: [task('in-review')], 'after-merge': [], 'ask-owner': [question], round: [task('draft')] }[kind];
+  const issues = { start: [task('ready')], review: [task('in-review')], 'after-merge': [], 'ask-owner': [question], round: [task('draft')], rework: [task('in-review')] }[kind];
   const pr = { number: 40, issue: 12, title: 'x', sha: SHA, isDraft: false, mergeable: 'MERGEABLE', checks: [], review: null, reviewRuns: [], verdicts: [] };
+  if (kind === 'rework') Object.assign(pr, { review: { state: 'FAILURE', at: iso() }, verdicts: [{ result: 'reject', sha: SHA, at: iso() }] });
+  const host = { name: 'attic-box', environmentId: 'env-1', tag: TAG, maxAgents: 5, projects: { 'acme/tools': { projectId: 'proj-9', roles: ['worker', 'reviewer', 'round'] } } };
+  const machine = far ? { hosts: hostsForProgram([host]) } : {};
   const state = { runs: [], asks: [], rounds: { runs: [], done: [] }, afterMerge: kind === 'after-merge' ? { sha: SHA, state: 'queued', at: iso(), ref: null, earlier: null } : null };
-  const snap = () => structuredClone({ now: iso(), repo: 'acme/tools', issues, prs: kind === 'review' ? [pr] : [], deps: {}, runs: { 12: state.runs }, releases: {}, requests: {}, asks: { 30: state.asks }, rounds: state.rounds, playbook: null, afterMerge: state.afterMerge });
+  const snap = () => structuredClone({ now: iso(), repo: 'acme/tools', machine, issues, prs: ['review', 'rework'].includes(kind) ? [pr] : [], deps: {}, runs: { 12: state.runs }, releases: {}, requests: {}, asks: { 30: state.asks }, rounds: state.rounds, playbook: null, afterMerge: state.afterMerge });
 
   // What each command writes on the board, and what of its answer the steps read.
   const command = (args) => {
@@ -35,15 +40,16 @@ function world(kind) {
     const at = iso();
     const given = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
     const [ref, thread] = [given('--ref'), given('--thread')];
+    const on = args.includes('--host') ? { host: TAG } : {};
     if (args.includes('--start')) return 'Read your brief.';
     const line = args.join(' ');
     if (line.startsWith('claim 12')) {
-      state.runs.push({ role: 'worker', at, ...(ref ? { ref, thread } : {}) });
+      state.runs.push({ ...(args.includes('--rework') ? { role: 'rework', sha: SHA, reason: given('--reason') } : { role: 'worker' }), at, ...on, ...(ref ? { ref, thread } : {}) });
       Object.assign(issues[0], { state: 'in-progress', labels: ['task', 'in-progress'] });
     } else if (line.startsWith('release 12')) Object.assign(issues[0], { state: 'ready', labels: ['task', 'ready'] });
     else if (line.startsWith('review-start 40')) {
       pr.review = { state: 'PENDING', at };
-      pr.reviewRuns.push({ role: 'reviewer', ref, thread, sha: SHA, at });
+      pr.reviewRuns.push({ role: 'reviewer', ref, thread, sha: SHA, at, ...on });
     } else if (line.startsWith('after-merge start')) state.afterMerge = { ...state.afterMerge, state: 'running', at, ref, thread, reserved: !ref, reservedAt: at };
     else if (line.startsWith('asked 30')) {
       if (!question.labels.includes('asked')) question.labels.push('asked');
@@ -63,16 +69,21 @@ function world(kind) {
     const [what, verb, id] = args;
     if (what === 'workflow' && verb === 'start') {
       const key = args[args.indexOf('--key') + 1];
-      if (!runs.has(key)) runs.set(key, { runId: String(runs.size + 1).padStart(32, '0'), status: 'running', detail: null, result: null, endedAt: null });
+      const { environment = null } = JSON.parse(args[args.indexOf('--input') + 1]);
+      if (!runs.has(key)) runs.set(key, { environment, runId: String(runs.size + 1).padStart(32, '0'), status: 'running', detail: null, result: null, endedAt: null });
       return ok({ run: runs.get(key), steps: [] });
     }
-    if (what === 'workflow' && verb === 'show') return ok({ run: [...runs.values()].find((r) => r.runId === id), steps: [{ threadId: `t-${id}` }] });
+    if (what === 'workflow' && verb === 'show') {
+      const run = [...runs.values()].find((r) => r.runId === id);
+      return ok({ run, steps: [{ threadId: `t-${id}`, environmentId: run.environment }] });
+    }
     if (what === 'thread' && verb === 'start') {
       threads.push({ threadId: `opened-${threads.length + 1}`, title: args[args.indexOf('--title') + 1], createdAt: iso() });
       return ok({ threadId: threads.at(-1).threadId });
     }
     if (what === 'thread' && verb === 'show') return ok({ thread: { status: 'running', pendingRequestCount: 0 }, messages: [] });
     if (what === 'thread' && verb === 'list') return ok(threads);
+    if (what === 'environment' && verb === 'list') return ok([{ environmentId: 'env-1', status: 'reachable' }]);
     throw new Error(`Not a call of this test: ${args.join(' ')}`);
   };
 
@@ -89,9 +100,9 @@ function world(kind) {
       if (gone) throw new Cut();
       return answer;
     };
-    const agents = t3Agents({ repo: 'acme/tools', project: 'C:/work/tools', base: 'main', t3: cut(t3), sleep: async () => {}, now: () => clock });
+    const agents = t3Agents({ repo: 'acme/tools', project: 'C:/work/tools', base: 'main', hosts: machine.hosts, t3: cut(t3), sleep: async () => {}, now: () => clock });
     const board = snap();
-    const actions = forProgram(plan(board, cfg).actions, board);
+    const actions = forProgram(plan(board, cfg).actions, board).map((a) => (a.host ? { message: 'Read your brief there.', ...a } : a));
     try {
       for (const a of actions) await carryOut(stepsOf(a, { repo: 'acme/tools', models: cfg.models }), { crew: cut(async (args) => command(args)), agents, wait: () => {} });
     } catch (e) {
@@ -100,9 +111,13 @@ function world(kind) {
     }
     return { cut: false, calls, actions };
   };
-  const recorded = () =>
-    ({ start: () => state.runs.filter((r) => r.ref), review: () => pr.reviewRuns.filter((r) => r.ref), 'after-merge': () => [state.afterMerge].filter((x) => x.ref), 'ask-owner': () => state.asks.filter((x) => x.thread), round: () => state.rounds.runs.filter((x) => x.thread) })[kind]().length;
-  return { tick, agents: () => runs.size + threads.length, recorded, later: (minutes) => void (clock += minutes * MINUTE), snap };
+  const recorded = () => records().length;
+  const records = () =>
+    ({ start: () => state.runs.filter((r) => r.ref), rework: () => state.runs.filter((r) => r.ref), review: () => pr.reviewRuns.filter((r) => r.ref), 'after-merge': () => [state.afterMerge].filter((x) => x.ref), 'ask-owner': () => state.asks.filter((x) => x.thread), round: () => state.rounds.runs.filter((x) => x.thread) })[kind]();
+  /** Where the agents are, and where the board says they are: a tag, or null for this machine. */
+  const where = () => [[...runs.values()].map((r) => (r.environment ? TAG : null)), records().map((r) => r.host ?? null)];
+  const full = () => void (machine.hosts = machine.hosts.map((h) => ({ ...h, maxAgents: 0 })));
+  return { where, full, tick, agents: () => runs.size + threads.length, recorded, later: (minutes) => void (clock += minutes * MINUTE), snap };
 }
 
 for (const kind of ['start', 'review', 'after-merge', 'ask-owner', 'round']) {
@@ -144,3 +159,36 @@ for (const kind of ['start', 'review', 'after-merge', 'ask-owner', 'round']) {
     }
   });
 }
+
+for (const kind of ['start', 'review', 'rework']) {
+  test(`${kind} on another machine: cut off at any point, there is one agent, recorded where it is, also when the plan has another place by then`, async () => {
+    const whole = world(kind, { far: true });
+    const { calls } = await whole.tick();
+    assert.deepEqual(whole.where(), [[TAG], [TAG]]);
+    for (const filled of [false, true]) {
+      for (let at = 1; at <= calls; at += 1) {
+        for (const after of [false, true]) {
+          const where = `${after ? 'after' : 'before'} call ${at} of ${calls}${filled ? ', full after that' : ''}`;
+          const w = world(kind, { far: true });
+          assert.equal((await w.tick(at, after)).cut, true, where);
+          if (filled) w.full();
+          // Nothing is reserved for a rework, so nothing has to lapse; one that stays silent for long is rightly begun again.
+          for (const minutes of kind === 'rework' ? [0, 1, 1] : [0, 31, 31]) {
+            w.later(minutes);
+            await w.tick();
+            assert.ok(w.agents() <= 1, `${where}: ${w.agents()} agents`);
+          }
+          const [agents, board] = w.where();
+          assert.equal(agents.length, 1, where);
+          assert.deepEqual(board, agents, where);
+        }
+      }
+    }
+  });
+}
+
+test('a manager round stays on this machine, though the other one serves rounds too', async () => {
+  const w = world('round', { far: true });
+  const { actions } = await w.tick();
+  assert.deepEqual([actions.map((a) => [a.do, a.host]), w.recorded()], [[['round', undefined]], 1]);
+});
