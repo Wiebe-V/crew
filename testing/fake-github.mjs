@@ -8,7 +8,7 @@
 // out is by the owner. Also: `config` (the settings on the default branch), `files` (other files there, by path), `sha`
 // (its head), `base` (that commit with its checks, as GraphQL gives it), `statuses` (of a commit of it), `rights` (login to permission), `rules` (the names of the checks the default branch's ruleset requires) and `protection` (those of its branch protection), `compared`, `visibility`, `limited` (a key
 // that may not read checks) with `prStatuses`, `jobs` and `actions` of the pull requests' commits and `baseJobs` of the
-// default branch's, `steps` (the after-merge status by commit), `cards` (of the GitHub Project),
+// default branch's, `steps` (the after-merge status by commit), `branchRuns` (the CI runs on commits of the default branch) with `workflows` (`{ id, name }`), `history` (its newest commits), `cards` (of the GitHub Project),
 // `keys` (what GitHub tells of each key, by who calls: `{ login, worker }`, see `rightsOf`), and
 // `refuse(args)`, which makes a call fail with what it returns, and `elsewhere`, the boards of other repositories by
 // `owner/name`.
@@ -109,10 +109,12 @@ function rest(b, path) {
   if (/^rules\/branches\/[^/]+$/.test(p)) return ok(b.rules ?? []);
   if (/^branches\/[^/]+$/.test(p)) return ok(b.protection ?? []);
   if (p === 'actions/runs') {
+    if (b.branchRuns) return ok({ workflow_runs: b.branchRuns.filter((r) => r.head_sha === get('head_sha')) });
     if (!isHead(get('head_sha'))) return ok({ workflow_runs: b.baseJobs ? [{ id: 9, workflow_id: 1, event: 'push', run_number: 9 }] : [] });
     // The older run of the same workflow failed, and does not count.
     return b.actions === false ? { status: 403, value: { message: 'Resource not accessible by personal access token' } } : ok({ workflow_runs: [8, 7].map((id) => ({ id, workflow_id: 1, event: 'pull_request', run_number: id })) });
   }
+  if (p === 'actions/workflows') return ok({ workflows: b.workflows ?? [] });
   if (p === 'actions/runs/7/jobs') return ok({ jobs: [{ name: 'ci / test', status: 'completed', conclusion: 'failure' }] });
   if (p === 'actions/runs/9/jobs') return ok({ jobs: b.baseJobs });
   if (p === 'actions/runs/8/jobs') return ok({ jobs: b.jobs ?? [] });
