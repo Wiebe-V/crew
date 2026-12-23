@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { LOOK_AGAIN_MS, installWorkflow, stateOf, t3Agents } from '../lib/agents.mjs';
 import { KIT } from '../lib/briefs.mjs';
+import { carryOut, stepsOf } from '../lib/run.mjs';
 import { CrewError } from '../lib/sh.mjs';
 import { TooLongError, t3, t3Command } from '../lib/t3.mjs';
 
@@ -123,6 +124,38 @@ test('a run without an agent in it is cancelled and a CrewError, and its key is 
   assert.deepEqual(s.calls.at(-1).slice(0, 3), ['workflow', 'cancel', runId(2)]);
 });
 
+/** Answers the calls `workflow show` in turn: true as usual, false not at all. After the last one, as the last. */
+const shows = (...answers) => {
+  let i = 0;
+  return (args) => (args[0] === 'workflow' && args[1] === 'show' && !answers[Math.min(i++, answers.length - 1)] ? silent : null);
+};
+
+test('one look without an answer after a start is no failure: the same agent is given, and nothing is started twice', async () => {
+  for (const missed of [silent, refused('fetch failed'), { code: 0, out: 'not json', err: '' }]) {
+    let left = 2;
+    const s = server({ on: (args) => (args[1] === 'show' && left-- > 0 ? missed : null) });
+    assert.deepEqual(await s.agents().start(START), { ref: runId(1), thread: THREAD });
+    assert.equal(s.runs.size, 1);
+    assert.equal(s.verbs().includes('workflow cancel'), false);
+  }
+  // A rework: its message is under way in the old thread, so no new worker may start beside it.
+  const s = server({ threads: { [THREAD]: ['completed'] }, on: shows(false, true) });
+  const { calls, failed } = await steps(s.agents(), { do: 'rework', pr: 40, issue: 12, title: 'x', reason: 'review', thread: THREAD, attempt: 'a' });
+  assert.deepEqual(failed, []);
+  assert.deepEqual(calls.slice(1), [`claim 12 --rework --reason review --ref ${runId(1)} --thread ${THREAD}`]);
+  assert.equal(s.runs.size, 1);
+});
+
+test('a start that is given up has had its run cancelled, also when the cancel needs a second try', async () => {
+  const s = server({ on: shows(false) });
+  await assert.rejects(s.agents().start(START), (e) => e instanceof CrewError && /started no agent: .*no answer in time/.test(e.message));
+  assert.deepEqual(s.calls.at(-1).slice(0, 3), ['workflow', 'cancel', runId(1)]);
+  let cancels = 0;
+  const slow = server({ on: (args) => (args[1] === 'show' || (args[1] === 'cancel' && (cancels += 1) === 1) ? silent : null) });
+  await assert.rejects(slow.agents().start(START), CrewError);
+  assert.equal(cancels, 2);
+});
+
 // ---- look -------------------------------------------------------------------------------------------------------------
 
 test('look: by the thread, or by the run when no thread is known', async () => {
@@ -162,10 +195,41 @@ test('one that waits for a background command works, one that waits for a person
 test('T3 Code that does not answer or is not running is an error, never an agent that ended', async () => {
   for (const answer of [silent, refused('No running T3 Code server uses C:\\x. Start T3 Code, then retry.'), { code: 0, out: 'not json', err: '' }]) {
     const agents = server({ on: () => answer }).agents();
-    for (const call of [() => agents.look({ thread: THREAD }), () => agents.stop({ ref: runId(1), thread: THREAD }), () => agents.message({ threadId: THREAD, message: 'm' }), () => agents.openThread({ title: 't', message: 'm' }), () => agents.ready()]) {
+    for (const call of [() => agents.start(START), () => agents.look({ thread: THREAD }), () => agents.stop({ ref: runId(1), thread: THREAD }), () => agents.message({ threadId: THREAD, message: 'm' }), () => agents.openThread({ title: 't', message: 'm' }), () => agents.ready()]) {
       await assert.rejects(call, CrewError);
     }
   }
+});
+
+/** Does an action by its steps, with crew commands that only note what was asked. */
+async function steps(agents, action) {
+  const calls = [];
+  const done = await carryOut(stepsOf(action, { repo: 'acme/tools' }), { agents, crew: async (args) => (calls.push(args.join(' ')), 'Read your brief.'), wait: () => {} });
+  return { calls, ...done };
+}
+
+test('a `t3` that is missing says nothing about an agent: it has not ended, and no stop is reported', async () => {
+  const before = process.env.T3CODE_CLI_PATH;
+  process.env.T3CODE_CLI_PATH = join(dir, 'nowhere', 't3.cmd');
+  try {
+    // The real command, with its real error.
+    const agents = server().agents({ t3 });
+    const missing = (e) => e instanceof CrewError && /`t3` was not found/.test(e.message);
+    await assert.rejects(agents.look({ ref: runId(1), thread: THREAD }), missing);
+    await assert.rejects(agents.look({ ref: runId(1) }), missing);
+    for (const ref of [runId(1), 'node:x']) await assert.rejects(agents.stop({ ref, thread: THREAD }), missing);
+    // So the work of a silent worker is not given away, and a cancelled task not put back.
+    const check = await steps(agents, { do: 'check', role: 'worker', issue: 1, title: 'x', ref: runId(1), thread: THREAD });
+    assert.deepEqual([check.calls, check.failed.length], [[], 1]);
+    const stop = await steps(agents, { do: 'stop', issue: 1, title: 'x', refs: ['node:x'], threads: [THREAD] });
+    assert.deepEqual([stop.calls, stop.failed.length], [[], 1]);
+  } finally {
+    if (before === undefined) delete process.env.T3CODE_CLI_PATH;
+    else process.env.T3CODE_CLI_PATH = before;
+  }
+  // Nor does any other failure that happens to use such words.
+  const agents = server({ on: () => refused('The provider was not found.') }).agents();
+  await assert.rejects(agents.look({ thread: THREAD }), CrewError);
 });
 
 // ---- stop -------------------------------------------------------------------------------------------------------------
@@ -204,6 +268,17 @@ test('stop of an agent the engine thread started: there is no run to cancel, so 
   const over = server({ threads: { 'thread:e': ['completed'] } });
   await over.agents().stop({ ref: 'node:delegated-task:x', thread: 'thread:e' });
   assert.equal(over.started().length, 0);
+});
+
+test('one look without an answer while a helper works is no failure, and a helper that is given up is cancelled', async () => {
+  const s = server({ threads: { 'thread:e': ['running'] }, on: shows(true, false, true), helped: (brief, { threads }) => (threads['thread:e'] = ['interrupted']) });
+  assert.deepEqual(await s.agents().stop({ ref: 'node:x', thread: 'thread:e' }), {});
+  assert.equal(s.started().length, 1);
+  assert.equal(s.verbs().includes('workflow cancel'), false);
+  // Its thread was seen, and then nothing more.
+  const lost = server({ threads: { 'thread:e': ['running'] }, on: shows(true, false) });
+  await assert.rejects(lost.agents().stop({ ref: 'node:x', thread: 'thread:e' }), (e) => e instanceof CrewError && /goes on.*no answer in time/.test(e.message));
+  assert.deepEqual(lost.calls.find((c) => c[1] === 'cancel').slice(0, 3), ['workflow', 'cancel', runId(1)]);
 });
 
 // ---- message ----------------------------------------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 // `crew run`, the real command against a made-up GitHub (testing/fake-github.mjs). With `--dry-run` it plans what `crew next`
-// plans, asks GitHub to change nothing and leaves the machine's folder exactly as it was. With `--once` it does a tick, on
-// the sandbox project only, with a made-up T3 Code (testing/fake-t3.mjs). Everything lives in a throwaway folder.
+// plans, asks GitHub to change nothing and leaves the machine's folder exactly as it was. With `--once` it does a tick, for
+// a project that is set to the program, with a made-up T3 Code (testing/fake-t3.mjs). Everything lives in a throwaway folder.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
@@ -113,7 +113,7 @@ describe('crew run --dry-run', { concurrency: 3 }, () => {
     const r = await m.run('run', '--dry-run', '--once');
     assert.equal(r.code, 0, r.err);
     assert.match(r.out, /- read how busy these are: machines .*"host":"attic-box"/);
-    assert.match(r.out, /- crew next --load <what it gave>/);
+    assert.match(r.out, /- crew next --as program --load <what it gave>/);
     assert.match(r.out, /start #12 Add the field on attic-box/);
     assert.deepEqual(contents(m.home), before);
     assert.deepEqual(JSON.parse((await m.run('next')).out).loadWanted, [{ host: 'attic-box', environmentId: 'env-1' }]);
@@ -164,21 +164,29 @@ describe('crew run --dry-run', { concurrency: 3 }, () => {
 
 describe('crew run --once', { concurrency: 3 }, () => {
   const small = { config: { managerRounds: false }, issues: [issue(12, 'Add the field', ['task', 'ready']), issue(30, 'Which colour?', ['needs-owner'])], prs: [] };
-  const mine = { sandbox: 'acme/tools' };
+  /** A machine on which the program runs the project. */
+  const byProgram = (b, settings, more) => {
+    const m = machine(b, settings, more);
+    mkdirSync(join(m.home, 'projects'));
+    writeFileSync(join(m.home, 'projects', 'acme__tools.json'), JSON.stringify({ runBy: 'program' }));
+    return m;
+  };
   const comments = (m) => writes(m).filter((c) => c.args.some((a) => a.endsWith('/comments'))).map((c) => JSON.parse(c.input).body);
 
-  test('it refuses a project that is not the sandbox, before it reads or starts anything', async () => {
-    for (const settings of [{}, { sandbox: 'acme/other' }]) {
+  test('it refuses a project that is not set to the program, before it reads or starts anything', async () => {
+    // Also the sandbox: the setting alone says who runs a project.
+    for (const settings of [{}, { sandbox: 'acme/tools' }]) {
       const m = machine(board, settings);
       const r = await m.run('run', '--once');
       assert.equal(r.code, 1);
-      assert.match(r.err, /works only on this machine's sandbox project/);
+      assert.match(r.err, /did nothing for acme\/tools\. The engine thread runs this project/);
+      assert.match(r.err, /crew engine --run-by program/);
       assert.deepEqual([m.calls(), m.t3(), contents(m.t3Home)], [[], [], []]);
     }
   });
 
   test('without --once it refuses: it cannot stay up yet', async () => {
-    const m = machine(board, mine);
+    const m = byProgram(board, {});
     const r = await m.run('run');
     assert.equal(r.code, 1);
     assert.match(r.err, /cannot stay up with real agents yet/);
@@ -186,7 +194,7 @@ describe('crew run --once', { concurrency: 3 }, () => {
   });
 
   test('it reserves, starts and records a worker, opens the thread with questions, and says what it did', async () => {
-    const m = machine(small, mine);
+    const m = byProgram(small, {});
     const r = await m.run('run', '--once');
     assert.equal(r.code, 0, r.err);
     const { done } = JSON.parse(r.out);
@@ -212,13 +220,13 @@ describe('crew run --once', { concurrency: 3 }, () => {
 
   test('when T3 Code cannot start agents it says why, and nothing is reserved', async () => {
     for (const why of ['Workflows are off on this server. Turn them on in its Settings > Labs > Workflows', 'No running T3 Code server uses C:/x. Start T3 Code, then retry.']) {
-      const m = machine(small, mine, { FAKE_T3_REFUSES: why });
+      const m = byProgram(small, {}, { FAKE_T3_REFUSES: why });
       const r = await m.run('run', '--once');
       assert.equal(r.code, 1);
       assert.ok(r.err.includes(why), r.err);
       assert.deepEqual(writes(m), []);
     }
-    const m = machine(small, mine, { T3CODE_CLI_PATH: join(dir, 'nowhere', 't3.cmd') });
+    const m = byProgram(small, {}, { T3CODE_CLI_PATH: join(dir, 'nowhere', 't3.cmd') });
     const r = await m.run('run', '--once');
     assert.match(r.err, /`t3` was not found/);
     assert.deepEqual(writes(m), []);
@@ -226,7 +234,7 @@ describe('crew run --once', { concurrency: 3 }, () => {
 
   test('a helper model that is mistyped is refused by name, before anything starts', async () => {
     for (const helperModel of ['small', { provider: 'p' }, { provider: 'p', model: 'm', effort: 3 }]) {
-      const m = machine(small, { ...mine, helperModel });
+      const m = byProgram(small, { helperModel });
       assert.match((await m.run('run', '--once')).err, /machine\.helperModel in .* must be/);
       assert.deepEqual([writes(m), m.t3()], [[], []]);
     }
@@ -234,13 +242,13 @@ describe('crew run --once', { concurrency: 3 }, () => {
 
   test('no work goes to another machine, and an agent there is left alone', async () => {
     const away = { ...HOST, maxAgents: 5 };
-    const m = machine(small, { ...mine, hosts: [away] });
+    const m = byProgram(small, { hosts: [away] });
     const r = await m.run('run', '--once');
     assert.deepEqual(JSON.parse(r.out).done[0], { action: 'start #12 Add the field' }, r.err);
 
     // One its settings do not name, silent for a day.
     const run = { role: 'worker', ref: 'r', thread: 't', host: 'unknown', at: ago(1440) };
-    const other = machine({ ...small, issues: [issue(12, 'Add the field', ['task', 'in-progress'], [said(`x ${marker('run', run)}`, 1440)])] }, mine);
+    const other = byProgram({ ...small, issues: [issue(12, 'Add the field', ['task', 'in-progress'], [said(`x ${marker('run', run)}`, 1440)])] }, {});
     const left = await other.run('run', '--once');
     assert.match(JSON.parse(left.out).done[0]?.left ?? left.out + left.err, /another machine/);
     assert.deepEqual(writes(other).filter((c) => c.args.some((a) => a.includes('/issues/12'))), []);

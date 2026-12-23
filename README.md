@@ -244,7 +244,7 @@ Every `crew next` writes how many agents its project runs, with the agents that 
 
 GitHub has limits of its own: a login may spend 5,000 points an hour on GraphQL and make 5,000 REST requests, and every agent on every machine that uses it shares them ([crew's own GitHub App](#a-github-identity-of-its-own) has limits of its own). crew reads the board over REST and sends along the tag of the answer it had before; GitHub then says "not modified" for whatever is as it was, which costs nothing. GitHub is still asked every time, so what someone else changed is seen at once. When a limit is used up all the same, no crew command on the machine asks anything of it until it resets. Each says so in one line with the time, the engine sets itself a wake for just after it, and workers and reviewers go on with what needs no GitHub and then wait. `crew overview` shows what is left. (If you sign `gh` in with another login meanwhile, delete `~/.crew/limits.json`: it holds for the login that was refused.)
 
-What belongs to your machine and not to a repository lives in `~/.crew`: your usual models, what each machine may carry, other machines and where the keys of crew's own GitHub App and of your workers lie (`defaults.json`), which of those did not answer (`hosts.json`), the last reading of their load (`load.json`), the versions of crew and which one is in use (`versions/`, `version.json`) and the secret behind their tags (`host-tags.key`), where each project's engine thread is, your private terms, the limits and pauses above, a copy of each project's board that crew commands use for at most 20 seconds (forgotten as soon as a crew command writes to GitHub; `crew next` always reads the board anew), GitHub's earlier answers (`answers/`), until when its limits are used up (`limits.json`), and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
+What belongs to your machine and not to a repository lives in `~/.crew`: your usual models, what each machine may carry, other machines and where the keys of crew's own GitHub App and of your workers lie (`defaults.json`), which of those did not answer (`hosts.json`), the last reading of their load (`load.json`), the versions of crew and which one is in use (`versions/`, `version.json`) and the secret behind their tags (`host-tags.key`), where each project's engine thread is and who runs the project (see [Who runs a project](#who-runs-a-project)), your private terms, the limits and pauses above, a copy of each project's board that crew commands use for at most 20 seconds (forgotten as soon as a crew command writes to GitHub; `crew next` always reads the board anew), GitHub's earlier answers (`answers/`), until when its limits are used up (`limits.json`), and rules for every project on this machine (`playbook.md`, for things they share, like a container runtime or a memory limit; `crew playbook --machine`). `crew where` shows it.
 
 Each project also has a **playbook**, an issue holding its standing rules in sections per role. Agents get the sections that concern them in their brief. It is short on purpose and it is not a log.
 
@@ -266,7 +266,7 @@ Once started, it stays up for every project of the machine:
 
 A project that fails, or takes longer than ten minutes, is logged and passed over, and tried again in the next round. When the machine moves to another version of crew, the round under way ends with the version it began with and the next one runs the other. Only the small part that waits between rounds stays as it was until you start it again.
 
-`crew run --once` does one tick for real: it reserves, starts, follows, messages and stops agents through T3 Code's own command, `t3`, and prints what it did. For now it works only on the machine's sandbox project (`machine.sandbox`, see "Versions of crew itself"), because every other project has an engine thread that would do the same work a second time. It handles agents on this machine only, and it cannot stay up yet: that takes `--dry-run`.
+`crew run --once` does one tick for real: it reserves, starts, follows, messages and stops agents through T3 Code's own command, `t3`, and prints what it did. It works only for a project that is set to the program (`crew engine --run-by program`, see "Who runs a project"): any other has an engine thread that would do the same work a second time. It handles agents on this machine only, and it cannot stay up yet: that takes `--dry-run`.
 
 - **It holds no key to T3 Code**, and asks for none. Agents are started with a T3 Code workflow. Turn those on once, under Settings, Labs; crew does not do that for you. It puts one file of its own, `crew-agent.ts`, in the `workflows` folder of T3 Code's data folder, and replaces it when crew has a newer one. If workflows are off, or T3 Code is not running, it says so before it reserves anything.
 - **An agent counts as stopped only when its thread says so**, twice in a row. Where `t3` cannot stop an agent (it waits for a command in the background), or has to speak to one at work, crew starts a **helper**: an agent that makes that one call and ends. A small model will do. Name it in `defaults.json`; without it, helpers use the project's reviewer model:
@@ -279,6 +279,20 @@ A project that fails, or takes longer than ten minutes, is logged and passed ove
 
 `crew help` lists every command. Agents use them; you rarely will.
 
+### Who runs a project
+
+The engine is a thread in T3 Code. A program that does the same without a model is being built. For each project on a machine it is set which of the two runs it, so that a project can be switched over, and back, without two engines acting on one board:
+
+```sh
+crew engine                      # shows who runs it: runBy
+crew engine --run-by program     # the program does, from now on
+crew engine --run-by thread      # the engine thread does again; also when nothing was ever set
+```
+
+`crew next` gives actions only to the one that runs the project. The other gets none, with a note that says why, and it changes nothing: not on GitHub, and not in the machine's folder. That matters because agents an engine thread started keep waking it after a switch. Their work is not lost: every run is on the board, so the one that took over follows them and counts them. crew cannot change a schedule in T3 Code, so the command that switches prints what to do with the engine's: pause it, or start it again. `crew board`, `crew where` and `crew doctor` say who runs the project.
+
+The program is `crew run`, and it is not finished. `crew run --dry-run` prints its plan whoever runs the project, so the two can be compared before a switch. `crew run --once` carries the plan out, one tick at a time, for a project that is set to the program, and refuses any other. Nothing runs that by itself yet, so leave real projects with the thread: one that is set to the program stands still between the ticks you start.
+
 ### Starting when you sign in
 
 `crew run` can start by itself when you sign in to the machine, so that the crew goes on after a restart. No crew command sets this up on its own; you do, once per machine:
@@ -288,6 +302,7 @@ A project that fails, or takes longer than ten minutes, is logged and passed ove
 - **Undo it** with `crew autostart off`. It removes that entry and nothing else. A `crew run` that is up stays up until you sign out or end its `node` process; on Windows, "End" in Task Scheduler does not end it.
 
 It needs no administrator rights and opens no window. On Windows it starts half a minute after you sign in, so that the network is there; on Linux it needs systemd. In both it ends when you sign out. The entry names the folder you cloned crew into and the Node it was set up with, so it goes on working after `crew upgrade`; run `crew autostart on` again after moving that folder or replacing Node.
+
 
 ### A second machine
 

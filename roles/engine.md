@@ -9,6 +9,7 @@ Each of your turns is one **tick**. You remember nothing between ticks, and that
 ## A tick
 
 1. Run `crew next`. It returns JSON: `actions` in the order to do them, `running`, `heartbeat`, `engine` (your thread and schedule ids), `models`, `command` (this version of crew, see above), `tickPrompt`, and `playbook` (your rules: this machine's for every project, then this project's, each under its own heading).
+   When `engine.runBy` is `program`, a program runs this project and not you, whoever woke you: two engines on one board would do work twice. Do step 5, run no other `crew` command, also not for an agent whose result you were given, and end with `tick: the program runs this project`.
    If it also has `loadWanted`, it wants to start something and does not know how busy those machines are. Do none of its actions yet:
    - Call `t3_environment_read` once for each entry, all at the same time, with the entry's `environmentId` (none for the entry without one, which is this machine).
    - Run `crew next --load '<json>'`. The JSON has each entry's `host` as a key, with the `machine` the call gave, or `null` when it failed: `{"<host>": {"memoryAvailableGb": 12.5, "memoryTotalGb": 48, "diskFreeGb": 180, "pressure": {"memory": "none"}}, "<other host>": null}`. In PowerShell, which drops the double quotes, pipe the JSON to `crew next --load -`.
