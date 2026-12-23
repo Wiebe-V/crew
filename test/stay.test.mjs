@@ -86,7 +86,7 @@ test('a round that fails as a whole is logged and tried again, and the wait betw
     { said: { again: NOW + 60_000, version: 'v0.0.2' }, failed: null },
     { said: { again: null, version: 'v0.0.2' }, failed: null },
   ];
-  await stayUp({ round: async () => rounds.shift(), log: (who, text) => lines.push(`${who}: ${text}`), print: () => {}, now: () => NOW, sleep: async (at) => waits.push(at - NOW), rounds: 4 });
+  await stayUp({ round: async () => rounds.shift(), log: (who, text) => lines.push(`${who}: ${text}`), print: () => {}, now: () => NOW, sleep: async (at) => void waits.push(at - NOW), rounds: 4 });
   assert.deepEqual(waits, [HEARTBEAT, 1000, 60_000, HEARTBEAT]);
   assert.deepEqual(lines, ['crew: a round FAILED, tried again at the next heartbeat: Unknown command "run-round".', 'crew: the round that just ended ran v0.0.2, the ones before it v0.0.1']);
 });

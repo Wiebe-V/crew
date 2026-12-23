@@ -96,15 +96,11 @@ If an answer is unclear, ask again rather than guess. A wrong decision on the bo
 
 ## Waking the engine
 
-The engine acts on the board when it ticks. After you change the board, wake it instead of waiting for its heartbeat:
+The engine is a thread in T3 Code or a program, whichever the owner set for this project. It acts on the board when it ticks. After you change the board, wake it instead of waiting for its heartbeat, in the same way for both:
 
-1. `crew engine` prints `thread`, `schedule` and `tickPrompt`.
-2. `t3_thread_send({ threadId: <thread>, message: <tickPrompt, word for word>, mode: "auto" })`
-3. `schedule_task({ scheduledTaskId: <schedule>, enabled: true })`, because the engine pauses its heartbeat when the board is quiet.
+**Run `crew wake`, and do what `next` in its output says.**
 
-If your brief started you for a manager round and `crew engine` prints no thread, the engine is on another machine: leave these steps out. It is woken when your turn ends, and its heartbeat goes on while the owner has questions to answer.
-
-Otherwise, if `crew engine` prints no thread, the engine is not set up on this machine: run `crew role setup` and follow it from "Start the engine".
+The program finds the sign that command leaves, so `next` then asks nothing of you. A thread needs a message, which crew cannot send: `next` gives the calls to make and names the message, which the same output holds: send it word for word. Where neither is there to wake, `next` says that and what to do. Wake it once, after your last change, not after each.
 
 ## When the owner changes their mind about work under way
 
