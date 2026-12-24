@@ -63,6 +63,7 @@ function machine(b, records, { hosts } = {}) {
   const env = { ...inherited, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log, NODE_OPTIONS: `--import=${PRELOAD}`, T3CODE_CLI_PATH: T3, T3CODE_HOME: join(dir, `${name} t3`), FAKE_T3_LOG: t3Log };
   const run = (...args) => new Promise((resolve) => execFile(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err })));
   return {
+    cwd,
     board,
     run,
     start: (more, ...args) => spawn(process.execPath, [BIN, ...args], { cwd, env: { ...env, ...more }, windowsHide: true }),
@@ -231,6 +232,110 @@ describe('crew run with another machine', { concurrency: 4 }, () => {
     for (const title of ['#12 Add the field', '#14 Add the menu']) assert.ok(inputs(m).some((a) => a.title === title && a.project && !a.environment), told.actions.join('\n'));
     const { hosts } = JSON.parse((await m.run('host')).out);
     assert.equal(hosts[0].down, true);
+  });
+});
+
+describe('an agent that ended', { concurrency: 4 }, () => {
+  const records = { 'acme/tools': { runBy: 'program' } };
+  const at = 5;
+  const worker = (role = 'worker', more = {}) => said('run', { role, ref: 'r12', thread: 't12', ...more }, at);
+  const pull = { number: 40, title: 'x', url: 'https://example.test/pr/40', body: 'Closes #12', headRefName: 't/12-x', headRefOid: SHA, isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', updatedAt: ago(5), closingIssuesReferences: [{ number: 12 }], comments: [], state: 'OPEN', statusCheckRollup: [] };
+  // One place, which the agent holds, and nothing else to do: what is written on #12 is about its end.
+  const board = (state, comments, more = {}) => ({ config: { ...config, maxWorkers: 1 }, issues: [issue(12, 'Add the field', ['task', state], comments), issue(45, 'Mend the audit', ['task', 'blocked'])], prs: [], ...more });
+  const ended = (...texts) => ({ FAKE_LIVE: '1', FAKE_T3_ENDED: JSON.stringify({ t12: texts }) });
+  const on12 = (m) => m.writes().filter((c) => c.args.some((a) => /\/issues\/12\//.test(a)) || (c.args[1] === 'edit' && c.args[2] === '12'));
+
+  test('a worker without a pull request that ended as blocked: the task is blocked with its words, once', async () => {
+    const m = machine(board('in-progress', [worker()]), records);
+    const words = ended('Working.', 'The brief asks for a file that is not there.\n\nRESULT: blocked=The brief names lib/none.mjs, which does not exist.');
+    const { said: told, failed } = await m.look(words);
+    assert.equal(failed, null);
+    const comments = commentsOn(m, 12);
+    assert.equal(comments.length, 1);
+    assert.match(comments[0], /^Blocked: The brief names lib\/none\.mjs, which does not exist\. <!-- crew:release \{.*"blocked":true/);
+    assert.ok(told.actions.includes('done: check #12 Add the field'), told.actions.join('\n'));
+    // The next tick finds it blocked, and writes nothing more.
+    const before = on12(m).length;
+    assert.equal((await m.look(words)).failed, null);
+    assert.equal(on12(m).length, before);
+    assert.equal(starts(m).length, 0);
+  });
+
+  test('a rework that ended as blocked goes to crew wait, with what its reason names', async () => {
+    const m = machine(board('in-progress', [worker('rework', { sha: SHA, reason: 'checks' })], { prs: [pull] }), records);
+    assert.equal((await m.look(ended('RESULT: blocked=The audit fails on main too, and #45 mends it.'))).failed, null);
+    const [comment, ...others] = commentsOn(m, 12);
+    assert.match(comment, /^Waiting for #45: The audit fails on main too, and #45 mends it\./);
+    assert.match(comment, /<!-- crew:wait \{.*"on":\[45\],"pr":40/);
+    assert.deepEqual(others, []);
+    assert.equal(starts(m).length, 0);
+  });
+
+  test('a worker that gave its place back itself causes no second write', async () => {
+    const m = machine(board('in-progress', [worker('rework', { sha: SHA, reason: 'checks' })], { prs: [pull] }), records);
+    const env = ended('RESULT: blocked=#45 has to land first.');
+    const byWorker = m.start(env, 'wait', '12', '--on', '45', '--reason', '#45 has to land first.', '--repo', 'acme/tools');
+    assert.equal(await new Promise((resolve) => byWorker.on('close', resolve)), 0);
+    const before = on12(m).length;
+    assert.ok(before > 0);
+    assert.equal((await m.look(env)).failed, null);
+    assert.equal(on12(m).length, before);
+  });
+
+  test('one that ended without a word frees its place at the next round, long before its time limit, and another starts', async () => {
+    const m = machine(board('in-progress', [worker()]), records);
+    const { said: told, failed } = await m.look(ended('I think I am done here.'));
+    assert.equal(failed, null);
+    const [released, reserved] = commentsOn(m, 12);
+    assert.match(released, /^Released: the worker stopped without a pull request /);
+    assert.match(reserved, /^Reserved for a worker/);
+    assert.equal(starts(m).length, 1, told.actions.join('\n'));
+  });
+
+  test('one that is at work is only looked at', async () => {
+    const m = machine(board('in-progress', [worker()]), records);
+    const { said: told, failed } = await m.look({ FAKE_LIVE: '1' });
+    assert.equal(failed, null);
+    assert.deepEqual([on12(m), told.actions], [[], []]);
+    assert.deepEqual(m.t3().filter((args) => args[0] === 'thread' && args[1] === 'show').map((args) => args[2]), ['t12']);
+  });
+});
+
+describe('crew cleanup', () => {
+  test('a fetch that git refuses once because the ref is locked is tried again, and the cleanup goes on', async () => {
+    const m = machine({ config, issues: [], prs: [] }, {});
+    const git = (...args) => execFileSync('git', args, { cwd: m.cwd, encoding: 'utf8' }).trim();
+    // The branch moved on at the origin, so that the fetch has a ref to write, which another process holds.
+    git('push', '-q', 'origin', 'HEAD:main');
+    git('update-ref', 'refs/remotes/origin/main', 'main');
+    const lock = join(m.cwd, '.git', 'refs', 'remotes', 'origin', 'main.lock');
+    mkdirSync(join(lock, '..'), { recursive: true });
+    writeFileSync(lock, '');
+    const trace = join(dir, 'fetches.txt');
+    const child = m.start({ GIT_TRACE2_EVENT: trace.replace(/\\/g, '/') }, 'cleanup', '--repo', 'acme/tools');
+    let out = '';
+    for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
+    const ended = new Promise((resolve) => child.on('close', resolve));
+    const fetches = () => (existsSync(trace) ? readFileSync(trace, 'utf8') : '').split('\n').filter(Boolean).flatMap((l) => {
+      try {
+        return [JSON.parse(l)];
+      } catch {
+        return [];
+      }
+    }).filter((e) => e.event === 'start' && e.argv.includes('fetch') && !e.sid.includes('/'));
+    const refused = () => existsSync(trace) && /"event":"exit"[^\n]*"code":1[,}]/.test(readFileSync(trace, 'utf8'));
+    await until(() => refused() || child.exitCode !== null, () => out);
+    rmSync(lock, { force: true });
+    assert.equal(await ended, 0, out);
+    assert.deepEqual(JSON.parse(out).removed, []);
+    assert.equal(fetches().length, 2, 'refused once, then done');
+    assert.equal(git('rev-parse', 'refs/remotes/origin/main'), git('rev-parse', 'HEAD'));
+
+    // Any other refusal is reported, and not tried again.
+    git('remote', 'set-url', 'origin', join(dir, 'nowhere.git'));
+    const other = await m.run('cleanup', '--repo', 'acme/tools');
+    assert.equal(other.code, 1);
+    assert.match(other.err, /nowhere\.git/);
   });
 });
 
