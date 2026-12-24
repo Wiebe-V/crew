@@ -22,12 +22,13 @@ For the agent asked to put crew on a project. The owner does none of these steps
        "engine": { "provider": "...", "model": "...", "effort": "medium" },
        "worker": { "provider": "...", "model": "...", "effort": "high" },
        "reviewer": { "provider": "...", "model": "...", "effort": "high" },
-       "manager": { "provider": "...", "model": "...", "effort": "high" }
+       "manager": { "provider": "...", "model": "...", "effort": "high" },
+       "questions": { "provider": "...", "model": "...", "effort": "low" }
      }
    }
    ```
 
-   `models` apply to every project that has not chosen its own (`manager` is for the manager rounds the engine starts; without it they run on the worker's); provider names differ from machine to machine, so they are kept here and not in a repository. `projectsDir` is where `crew new` creates folders. Any other key (`maxWorkers`, say) is written into the config of projects created on this machine.
+   `models` apply to every project that has not chosen its own (`manager` is for the manager rounds the engine starts; without it they run on the worker's; `questions` is for the chats that put questions to the owner, and without it they run on what is usual in T3 Code); provider names differ from machine to machine, so they are kept here and not in a repository. `projectsDir` is where `crew new` creates folders. Any other key (`maxWorkers`, say) is written into the config of projects created on this machine.
 4. **Private terms**, `~/.crew/private-terms.txt`, needed before crew touches any public repository. See "A public repository" below.
 5. **Rules for every project on this machine**, `~/.crew/playbook.md`, when projects here share something they could step on each other over: a container runtime, a memory limit, a server several of them use. It has the same `## ` sections as a project's playbook (`Everyone`, `Workers`, `Reviewers`, `Engine`); every brief shows them first, under their own heading, and `crew next` gives the engine its section (only an engine thread follows that one, see "Having the program run a project" below). Write it with `crew playbook --machine --set-file <file>`, read it with `crew playbook --machine`. It describes a private setup, so crew never sends it to GitHub; do not copy it into a repository or a project's playbook either.
 6. **The board**, when the owner wants every task of every project on one GitHub Project. Give the `gh` login the `project` scope (`gh auth refresh -s project`; the owner approves it in the browser), then run `crew project create --title "<a name>"` in one project folder and `crew project link` in each of the others.
@@ -141,7 +142,7 @@ On this machine, add it to `machine.hosts` in `~/.crew/defaults.json`:
 ```
 
 - `maxAgents` holds there over all projects together; a project's entry may set its own `maxAgents`, `maxWorkers` and `maxReviewers` for that machine. They come on top of the project's own limits, which count only the agents here.
-- `minFreeGb`, `until` and `models` may be left out. `minFreeGb` is the memory that must stay free there, in GB (see "How much a machine may carry"). From `until` (midnight UTC) nothing new starts there and what runs finishes. `models` are for the roles whose provider has another name there; a role without one uses the model it has here.
+- `minFreeGb`, `until` and `models` may be left out. `minFreeGb` is the memory that must stay free there, in GB (see "How much a machine may carry"). From `until` (midnight UTC) nothing new starts there and what runs finishes. `models` are for the roles whose provider has another name there; a role without one uses the model it has here. A project's entry may have `models` of its own, which go before those of the machine: for a project that needs more or less effort than the others.
 - `roles` is any of `worker`, `reviewer` and `round`. A job that may run there (`Runs on: any machine`) is a worker's, and the review of its report a reviewer's.
 
 These settings never go into a repository. A wrong one is refused by name on the next `crew next`. `~/.crew/host-tags.key` appears beside them: it makes the tags that stand for a host on the board, so keep it when you move `~/.crew`.
