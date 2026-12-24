@@ -166,7 +166,7 @@ test('the brief of a round lists a task given up first, with its reason, and say
   const listed = text.indexOf(`- #5 task 5: ${REASON}`);
   assert.ok(listed > 0 && listed < text.indexOf('- #1 task 1') && listed < text.indexOf('- #2 task 2'));
   assert.equal(text.split('#5 task 5').length, 2, 'listed once');
-  for (const needle of [/Begin with the tasks the crew could not get done/, /split it, then `crew ready <issue>`/, /what was tried, what went wrong, and two or three options/, /in plain words/, /without `--blocks`/]) assert.match(text, needle);
+  for (const needle of [/Begin with the tasks the crew could not get done/, /split it when a worker reported it as too big, then `crew ready <issue>`/, /what was tried, what went wrong, and two or three options/, /in plain words/, /without `--blocks`/]) assert.match(text, needle);
   // One the owner has the question about is not asked about again; without any, the brief does not speak of them.
   for (const quiet of [{ ...snap, issues: [task(5, 'blocked', { deps: [9] }), question(9)] }, { ...snap, escalations: {} }]) {
     const other = roundBrief({ slug: 'acme/tools' }, quiet, plan(quiet, cfg()).stock);
