@@ -38,7 +38,7 @@ import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
 import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief, nextStep } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
+import { HOME, cleanupIsOff, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
 import { readWorkerKey, runWithKey, useWorkerKey, withWorkerKey } from '../lib/worker-key.mjs';
 import { LOGIN, WORKERS, examineKey, loginNotes, workerFindings } from '../lib/key-rights.mjs';
 import { boardView, machineLines, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
@@ -2912,6 +2912,7 @@ const commands = {
     if (app?.keyFile && requiredReviewApp(ctx) !== app.id) problems.push("GitHub takes the review status from anyone who can write, not only from crew's own GitHub App. Run `crew protect --app`.");
     // What is not wrong, but costs something the owner should know of.
     const notes = cfg.missing ? [] : [checksNote(cfg), requiredChecksNote(cfg)].filter(Boolean);
+    if (cleanupIsOff(ctx.slug)) notes.push('Cleaning up is off for this project on this machine (`machine.noCleanup` in its defaults.json): neither the program nor the engine thread removes the worktrees of finished work, so something else has to. `crew cleanup` by hand still does.');
     const rights = keysReport(ctx, cfg);
     problems.push(...rights.problems);
     notes.push(...rights.notes);

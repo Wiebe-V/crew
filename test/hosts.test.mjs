@@ -459,6 +459,11 @@ test('machine.cleanupOnStart makes every brief printed here ask for crew cleanup
   for (const b of before) assert.doesNotMatch(b, /crew cleanup/);
   defaults({ cleanupOnStart: true });
   for (const b of briefs()) assert.match(b, /Before you begin, run `crew cleanup` once/);
+  // Not on a project whose worktrees something else clears.
+  defaults({ cleanupOnStart: true, noCleanup: [REPO.toUpperCase()] });
+  assert.deepEqual(briefs(), before);
+  defaults({ cleanupOnStart: true, noCleanup: ['acme/other'] });
+  for (const b of briefs()) assert.match(b, /Before you begin, run `crew cleanup` once/);
   defaults({ cleanupOnStart: 'yes' });
   assert.throws(briefs, /machine\.cleanupOnStart .* must be true or false; it is "yes"/);
   defaults({});
