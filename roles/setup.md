@@ -57,7 +57,7 @@ Running `crew init` again later is safe: it changes only what is out of date. On
 
 ## Start crew run
 
-Only without T3 Code. There is nothing to register: `crew new` and `crew init` made this machine's record of the project, and `crew run` serves every project that has one.
+Only without T3 Code. There is nothing to register: `crew new` and `crew init` made this machine's record of the project, and `crew run` serves every project that has one, except the sandbox for new versions of crew (`machine.sandbox`).
 
 1. Run `crew doctor` in the project folder. `problems` names what is missing, such as Claude Code that is not installed or not signed in (`claude auth login`, which the owner does in the browser). `ok: true` means the project is ready. That it has no checks yet is a note: the first tasks of a new project can add them.
 2. **`crew run` has to stay up**, and one that you start ends with your chat. So this step is the owner's: ask them to run `crew run` in a terminal and leave it open. If it is up already, a second one says so and ends, and the first finds the new project by itself.

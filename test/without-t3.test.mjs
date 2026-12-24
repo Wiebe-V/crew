@@ -48,6 +48,17 @@ test('with nothing set the program runs a project where there is no T3 Code, and
   assert.deepEqual([triesAgent([{ repo: 'a/b' }], false, false), triesAgent([{ repo: 'a/b' }])], [true, false]);
 });
 
+test('without T3 Code nobody runs the sandbox when nothing is set, and the program when that is set', () => {
+  const by = (record, t3, sandbox) => runnerOf(record, { t3, sandbox });
+  assert.deepEqual([by({}, false, true), by(undefined, false, true), by({}, false, false)], ['nobody', 'nobody', 'program']);
+  assert.deepEqual([by({ runBy: 'program' }, false, true), by({ runBy: 'thread' }, false, true), by({}, true, true)], ['program', 'thread', 'thread']);
+  for (const as of ['program', undefined]) {
+    const aside = standAside({ runBy: 'nobody', as, t3: false });
+    assert.deepEqual(aside.actions, []);
+    assert.match(aside.notes.join(), /it is the sandbox.*--run-by program/);
+  }
+});
+
 const cfg = { ...DEFAULT_CONFIG, managerRounds: false, decideAfterHours: 1 };
 const BODY = '## Recommended\n\nOption 1.\n\n## Can it be undone\n\nYes: change the word back.\n';
 const ask = (number, labels = []) => ({ number, title: 'Which word?', body: BODY, kind: 'question', state: 'draft', labels: ['needs-owner', ...labels], deps: [], area: [], createdAt: ago(90), updatedAt: ago(90) });
@@ -104,6 +115,7 @@ test('no text sends someone without T3 Code to T3 Code', () => {
     scheduleStep('acme/tools', 'program', { t3 }),
     wakeStep('acme/tools', { runBy: 'program', t3 }),
     wakeStep('acme/tools', { runBy: 'thread', t3 }),
+    wakeStep('acme/tools', { runBy: 'nobody', t3 }),
     ...['thread', 'program'].map((as) => standAside({ runBy: as === 'thread' ? 'program' : 'thread', as, t3 }).notes.join(' ')),
   ];
   for (const text of texts) assert.doesNotMatch(text, /t3_|in T3 Code|schedule_task|crew role setup|--run-by thread/, text);
@@ -133,10 +145,11 @@ const issue = (number, title, labels, body = '## Goal\n\nSomething small.\n') =>
 const QUESTION = issue(5, 'Which word?', ['needs-owner'], BODY);
 const made = [];
 let machines = 0;
-/** A machine without T3 Code, unless `t3`, with a checkout of acme/tools and this board. `record` is what it holds of the project. */
-function machine({ issues = [], config = {}, record = {}, settings = {}, t3 = false }) {
+/** A machine without T3 Code, unless `t3`, with a checkout of acme/tools and this board. `record` is what it holds of the project.
+ * `trial`: its crew folder is one a trial made, which holds no record. */
+function machine({ issues = [], config = {}, record = {}, settings = {}, t3 = false, trial = false }) {
   const root = join(dir, `machine ${(machines += 1)}`);
-  const [home, user, sessions, project, origin] = ['crew', 'user', 'sessions', 'a checkout', 'origin.git'].map((n) => join(root, n));
+  const [home, user, sessions, project, origin] = ['crew', 'user', 'sessions', 'a checkout', 'origin.git'].map((n) => join(root, n === 'crew' && trial ? 'crew-trial-x/home' : n));
   for (const d of [join(home, 'projects'), user, sessions, project]) mkdirSync(d, { recursive: true });
   const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...args], { cwd: project, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   git('init', '-q', '--bare', '-b', 'main', origin);
@@ -144,7 +157,7 @@ function machine({ issues = [], config = {}, record = {}, settings = {}, t3 = fa
   git('remote', 'add', 'origin', origin);
   git('commit', '-q', '--allow-empty', '-m', 'Begin');
   git('push', '-q', 'origin', 'main');
-  writeFileSync(join(home, 'projects', 'acme__tools.json'), JSON.stringify({ folder: project, ...record }));
+  if (!trial) writeFileSync(join(home, 'projects', 'acme__tools.json'), JSON.stringify({ folder: project, ...record }));
   writeFileSync(join(home, 'defaults.json'), JSON.stringify({ machine: settings }));
   const [file, log, launches] = ['board.json', 'gh.log', 'claude.log'].map((n) => join(root, n));
   writeFileSync(file, JSON.stringify({ config: { managerRounds: false, ...config }, issues, prs: [], origin }));
@@ -155,6 +168,7 @@ function machine({ issues = [], config = {}, record = {}, settings = {}, t3 = fa
   const words = (args) => [`${KIT}/bin/crew.mjs`, ...args, '--repo', 'acme/tools'];
   const crew = (args, more = {}) => new Promise((resolve) => execFile(process.execPath, words(args), { cwd: project, encoding: 'utf8', env: { ...env, ...more }, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err })));
   const m = {
+    home,
     crew,
     json: async (...args) => {
       const r = await crew(args);
@@ -267,6 +281,56 @@ describe('crew without T3 Code', { concurrency: 3 }, () => {
     }
   });
 
+  test('crew run leaves the sandbox alone, takes any other project, and takes the sandbox once it is set to the program', async () => {
+    const issues = [QUESTION];
+    const signs = (m) => existsSync(join(m.home, 'wakes', 'acme__tools'));
+    const m = machine({ issues, settings: { sandbox: 'Acme/tools' } });
+    const round = await m.crew(['run-round']);
+    assert.equal(round.code, 0, round.err);
+    assert.match(round.out, /No project here is set to the program/);
+    const once = await m.crew(['run', '--once']);
+    assert.equal(once.code, 1);
+    assert.match(once.err, /did nothing for acme\/tools\. Nobody runs this project on this machine: it is the sandbox/);
+    assert.deepEqual([m.log(), m.board().issues[0].comments], ['', []]);
+
+    // Every command that says who runs it says the same.
+    assert.deepEqual((await m.json('where')).runBy, { 'acme/tools': 'nobody' });
+    const doctor = await m.json('doctor');
+    assert.equal(doctor.engine.runBy, 'nobody');
+    assert.doesNotMatch(doctor.problems.join('\n'), /engine|program/i);
+    assert.match((await m.crew(['board'])).out, /Nobody runs this project on this machine: it is the sandbox/);
+    assert.deepEqual((await m.json('next', '--as', 'program')).actions, []);
+    const woken = await m.json('wake');
+    assert.deepEqual([woken.runBy, signs(m)], ['nobody', false]);
+    assert.match(woken.next, /^Nothing\. Nobody runs/);
+    assert.match((await m.json('engine', '--place', 'usual')).nextForPlace, /Nobody runs/);
+    await m.json('engine', '--place', 'only');
+
+    // A look that only prints is at every project, whoever runs it.
+    assert.match((await m.crew(['run-round', '--dry-run'])).out, /ask-owner #5/);
+
+    const other = machine({ issues, settings: { sandbox: 'acme/other' } });
+    assert.equal((await m.json('engine', '--run-by', 'program')).runBy, 'program');
+    for (const runs of [other, m]) {
+      assert.deepEqual((await runs.json('where')).runBy, { 'acme/tools': 'program' });
+      const r = await runs.crew(['run-round']);
+      assert.equal(r.code, 0, r.err);
+      assert.match(runs.log(), /acme\/tools: done: ask-owner #5/);
+      assert.equal(runs.board().issues[0].comments.length, 1);
+      await runs.json('wake');
+      assert.ok(signs(runs));
+    }
+  });
+
+  test('a version that is tried answers as the program on the sandbox, though the folder the trial made holds no record', async () => {
+    const m = machine({ trial: true, issues: [issue(12, 'Add the field', ['task', 'ready'])], settings: { sandbox: 'acme/tools', minFreeGb: 0 } });
+    const planned = async () => (await m.json('next', '--as', 'program')).actions.map((a) => [a.do, a.issue]);
+    assert.deepEqual((await planned())[0], ['start', 12]);
+    assert.deepEqual([(await m.json('wake')).runBy, (await m.json('engine')).runBy], ['program', 'program']);
+    // By now it has a record, which says nothing of who runs it.
+    assert.deepEqual((await planned())[0], ['start', 12]);
+  });
+
   test('crew where and crew doctor say what agents are started with and why, and doctor what is wrong with it', async () => {
     const said = async (m) => [(await m.json('where')).agentsWith, (await m.json('doctor')).agentsWith];
     const [none, set, t3] = [machine({}), machine({ t3: true, settings: { agentsWith: 'claude-code' } }), machine({ t3: true })];
@@ -292,5 +356,6 @@ describe('crew without T3 Code', { concurrency: 3 }, () => {
   test('crew help and the README describe the setting', async () => {
     assert.match((await machine({}).crew(['help'])).out, /"agentsWith": "t3-code" \| "claude-code"/);
     assert.match(readFileSync(`${KIT}/README.md`, 'utf8'), /## Configuration[\s\S]*"agentsWith": "claude-code"[\s\S]*Left out, it is T3 Code where that is on the machine[\s\S]*### Who runs a project/);
+    assert.match(readFileSync(`${KIT}/README.md`, 'utf8'), /\*\*Without T3 Code\*\* it does the same[^]*?It leaves the \[sandbox project\]/);
   });
 });
