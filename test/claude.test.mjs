@@ -526,3 +526,16 @@ test('ready forgets an agent that is over and whose folder is gone, after a day'
   await agents.ready();
   assert.deepEqual(['1', '2', '3', '4'].map((id) => readAgent(id.repeat(32)) !== null), [false, true, false, true]);
 });
+
+test('ticks of several projects that get ready at the same moment all succeed, and the agents that are over are forgotten', async () => {
+  const old = new Date(Date.now() - 25 * 3600_000);
+  for (let round = 0; round < 3; round += 1) {
+    const ids = Array.from({ length: 40 }, (_, i) => createHash('sha256').update(`old ${round} ${i}`).digest('hex').slice(0, 32));
+    for (const id of ids) {
+      writeAgent({ id, repo: 'acme/old', title: 'x', project, folder: join(dir, 'gone'), worktree: true, session: 's', state: 'ended', attempts: [] });
+      utimesSync(join(AGENTS, id), old, old);
+    }
+    await Promise.all(['acme/a', 'acme/b', 'acme/c', 'acme/d'].map((repo) => elsewhere('ready', {}, { repo })));
+    assert.deepEqual(ids.filter((id) => existsSync(join(AGENTS, id))), []);
+  }
+});

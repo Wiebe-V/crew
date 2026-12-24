@@ -228,6 +228,15 @@ describe('two projects on one machine', { concurrency: 3 }, () => {
     assert.deepEqual((await m.look({}, 'acme/zoo')).said.actions, ['done: start #12 Feed the lion']);
   });
 
+  test('the agents of a project whose tick hangs count however long ago that wrote them down, and no more once it is gone', async () => {
+    const running = { agents: 1, at: ago(45), heartbeatMinutes: 5, workers: 1, reviewers: 0, recent: [] };
+    const m = machine(boards, { ...records, 'acme/tools': { runBy: 'program', running } }, PLACES);
+    const end = await takeTick('acme/tools', { home: m.home });
+    assert.deepEqual((await m.look({}, 'acme/zoo')).said.actions, []);
+    end();
+    assert.deepEqual((await m.look({}, 'acme/zoo')).said.actions, ['done: start #12 Feed the lion']);
+  });
+
   test('a tick killed while its first agent starts gives back the place of the second, and the first keeps its own', async () => {
     const two = { ...boards, issues: [issue(12, 'Add the field', ['task', 'ready']), issue(13, 'Add the footer', ['task', 'ready'])] };
     const m = machine(two, records, { settings: { maxAgents: 2, agentsInSidebar: false } });

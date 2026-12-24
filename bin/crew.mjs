@@ -791,11 +791,16 @@ function repairStates(ctx, repair) {
 
 /**
  * What this machine carries (`machineLoad`), as it is now. A tick that was broken off gives back the places it had not begun
- * to fill: they do not count once no tick of that project is under way.
+ * to fill: they do not count once no tick of that project is under way. While one is, the project's count holds however long
+ * ago it was written: a tick that hangs can outlast the time after which it would be taken for a dead engine's.
  */
 async function machineNow() {
   const load = machineLoad();
-  const others = await Promise.all(load.others.map(async (o) => (Object.keys(o.running?.taken ?? {}).length && !(await tickIsUp(o.repo)) ? { ...o, running: withoutTaken(o.running) } : o)));
+  const others = await Promise.all(load.others.map(async (o) => {
+    if (!o.running) return o;
+    if (await tickIsUp(o.repo)) return { ...o, running: { ...o.running, at: now() } };
+    return o.running.taken ? { ...o, running: withoutTaken(o.running) } : o;
+  }));
   return { ...load, others };
 }
 
