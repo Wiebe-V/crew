@@ -42,6 +42,8 @@ describe('the agents of the machine that held the engine before', () => {
     assert.deepEqual([own.actions, own.atWork.map((a) => a.ref)], [[], ['r1']]);
     assert.deepEqual(plan(at(60), cfg).atWork, []);
     assert.match(plan(at(60), cfg).notes.join('\n'), /1 agent\(s\) of this project were started by the machine that held the engine before/);
+    // It may still hand in, and nothing here would wake the program for that, so GitHub is asked between two looks.
+    assert.deepEqual([plan(at(60), cfg).agentsAway, own.agentsAway], [true, false]);
   });
 
   test('a run from before there were two is the usual machine\'s', () => {

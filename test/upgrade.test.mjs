@@ -49,6 +49,7 @@ function fakeVersion(broken = {}) {
     if (cmd === 'next') return ok({ actions: on.approved ? [{ do: 'merge', pr: on.pr }] : on.pr ? [{ do: 'review', pr: on.pr }] : [{ do: 'start', issue: on.task }] });
     if (cmd === 'role') return ok('run crew next');
     if (cmd === 'run' || cmd === 'run-round') return ok('- crew cleanup');
+    if (cmd === 'run-ask') return ok({ seen: {}, handIns: [] });
     if (cmd === 'wake') return ok({ runBy: 'thread', tickPrompt: 'Crew tick.' });
     if (cmd === 'watch') return ok({ standsStill: false });
     if (cmd === 'run-hold') return ok('');
@@ -90,7 +91,7 @@ test('a version that works passes its trial: a plan, a brief of each kind, a sta
   assert.equal(r.ok, true);
   const briefs = new Set(r.calls.filter((c) => c.args[0] === 'brief').map((c) => [c.args[1], c.args[2] === '--job' ? 'job' : ''].join(' ').trim()));
   assert.deepEqual([...briefs].sort(), ['after-merge', 'decide', 'inbox', 'reviewer', 'reviewer job', 'rework', 'rework job', 'round', 'worker']);
-  for (const c of ['next', 'claim', 'submit', 'review-start', 'verdict', 'wait', 'release', 'run', 'run-round', 'wake', 'watch', 'after-merge', 'asked', 'run-hold', 'engine']) assert.ok(r.calls.some((x) => x.args[0] === c), c);
+  for (const c of ['next', 'claim', 'submit', 'review-start', 'verdict', 'wait', 'release', 'run', 'run-round', 'run-ask', 'wake', 'watch', 'after-merge', 'asked', 'run-hold', 'engine']) assert.ok(r.calls.some((x) => x.args[0] === c), c);
   assert.equal(r.calls.some((c) => c.args[0] === 'merge'), false, 'a trial merges nothing');
   // Tidied before, for what an earlier trial left, and after, with everything this one made.
   assert.deepEqual(r.closed[0], []);
@@ -134,8 +135,8 @@ test('a brief that fails, or names another crew than the version tried, fails th
 const fullBrief = `${Array.from({ length: 20 }, (_, i) => `#${100 + i}`).join(' ')} RESULT: pr= RESULT: approved RESULT: report=done RESULT: ok crew round done`;
 
 test('a sandbox without after-merge steps does not fail a version, any other failure of that brief does', async () => {
-  const good = fakeVersion();
-  const answer = (err) => async (args, opts) => (args[1] === 'after-merge' ? { code: 1, out: '', err } : good.crew(args, opts));
+  // A version of its own for each trial: on the board of the one before, everything is approved already.
+  const answer = (err, good = fakeVersion()) => async (args, opts) => (args[1] === 'after-merge' ? { code: 1, out: '', err } : good.crew(args, opts));
   const go = (crew) => runTrial({ tag: 'v0.1.1', folder: '/v', crew, makeWork: async () => '/work', tidy: async () => {}, sleep: async () => {} });
   assert.equal((await go(answer('crew: The playbook has no "After a merge" section with steps in it, so there is nothing to run.'))).ok, true);
   assert.equal((await go(answer('crew: boom'))).failed.step, 'brief of the after-merge steps');
@@ -345,6 +346,7 @@ if (cmd === 'wait') ok({ waiting: Number(a), state: 'blocked' });
 if (cmd === 'escalate') ok({ escalated: Number(a), state: 'blocked' });
 if (cmd === 'role') ok('crew next');
 if (cmd === 'run' || cmd === 'run-round') ok('- crew cleanup');
+if (cmd === 'run-ask') ok({ seen: {}, handIns: [] });
 if (cmd === 'wake') ok(process.env.FAKE_NO_T3 ? { runBy: 'program' } : { runBy: 'thread', tickPrompt: 'Crew tick.' });
 if (cmd === 'watch') ok({ standsStill: false });
 if (cmd === 'run-hold') ok('');

@@ -351,10 +351,12 @@ describe('agents', { concurrency: 6 }, () => {
       const its = launches().filter((l) => l.agent === idOf(given));
       return its.length && its;
     }, '`claude` to be run');
+    // By more than its number, which Windows may give to another program as soon as this one has ended.
+    const claude = await identityOf(run.pid);
     assert.equal(readAgent(idOf(given)).state, 'starting');
     assert.deepEqual(await agents.stopStarted(given), {});
     await refused;
-    assert.deepEqual([readAgent(idOf(given)).state, runs(run.pid)], ['stopped', false]);
+    assert.deepEqual([readAgent(idOf(given)).state, await isRunning(claude)], ['stopped', false]);
 
     // Its keeper was started, and comes up only after the stop.
     const late = work('say hello');
@@ -464,6 +466,7 @@ test('load gives this machine only, and ungroup does nothing', async () => {
   const load = { at: 'now', memoryAvailableGb: 4 };
   assert.deepEqual(JSON.parse(await claudeAgents({ ...options, measure: () => load }).load({ machines: [{ host: 'main machine' }] })), { 'main machine': load });
   assert.deepEqual(await agents.ungroup({ threadId: 'x' }), {});
+  assert.deepEqual(await agents.settle({ atWork: [] }), {});
 });
 
 test('ready says when `claude` is not signed in, does not answer or is not there', async () => {

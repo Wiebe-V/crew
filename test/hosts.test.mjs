@@ -362,6 +362,17 @@ test('a run whose machine cannot be told is not counted here, gets no directions
   assert.match(p.notes.join(' '), /directions .* cannot be sent.* 1 agent\(s\) of this project run on a machine/s);
 });
 
+test('the program is told whether agents are at work on another machine, those of this tick and those nobody can reach included', () => {
+  const away = (over, config) => plan(snap(over), cfg(config)).agentsAway;
+  assert.equal(away({ issues: [task(1, 'in-progress')], runs: { 1: [worker(1, TAG)] } }), true);
+  assert.equal(away({ issues: [task(1, 'in-progress')], runs: { 1: [worker(1, 'c'.repeat(12))] }, hosts: null }), true);
+  assert.equal(away({ issues: [task(1, 'in-review')], prs: [pr(20, 1, { review: { state: 'PENDING', at: ago(5) }, reviewRuns: [{ role: 'reviewer', ref: 'r', thread: 't', sha: 'sha20', at: ago(5), host: TAG }] })] }), true);
+  assert.equal(away({ issues: ready(1) }), true, 'one that this tick starts there');
+  assert.equal(away({ issues: ready(1), machine: { paused: { at: ago(5) } } }), false);
+  assert.equal(away({ issues: [task(1, 'in-progress')], runs: { 1: [worker(1)] } }), false);
+  assert.equal(away({}), false);
+});
+
 // ---- rounds, and the heartbeat ----------------------------------------------------------------------------------------
 
 test('a round on a host counts there, and the heartbeat goes on while the owner answers it there', () => {

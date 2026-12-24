@@ -90,7 +90,7 @@ test('with work held back the program looks again within a quarter of an hour, b
     const snap = () => ({ now: new Date(clock).toISOString(), issues: [issue(1, held ? 'ready' : 'draft')], prs: [], deps: {}, runs: {}, releases: {}, requests: {}, asks: {}, playbook: null, afterMerge: null, machine: { maxAgents: 0 } });
     const look = async () => {
       looks.push((clock - NOW) / 60_000);
-      const tick = await carryOutTick({ plan: async () => ({ models: {}, ...plan(snap(), cfg) }), repo: 'acme/a', doing: { crew: async () => '{}', agents: {} } });
+      const tick = await carryOutTick({ plan: async () => ({ models: {}, ...plan(snap(), cfg) }), repo: 'acme/a', doing: { crew: async () => '{}', agents: { settle: async () => ({}) } } });
       return { said: { again: lookAgainAt(tick, cfg.heartbeatMinutes, clock), actions: [] }, failed: null };
     };
     const now = () => clock;
