@@ -86,9 +86,9 @@ const claude = join(bin, windows ? 'claude.cmd' : 'claude');
 writeFileSync(claude, windows ? `@echo off\r\n"${process.execPath}" "${FAKE}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "$@"\n`);
 chmodSync(claude, 0o755);
 
-/** Waits until `ready()` gives something. The limit only ends a test that hangs: a busy machine takes many times as long. */
+/** Waits until `ready()` gives something. The limit only ends a test that hangs: a busy machine took over ten times as long as an idle one. */
 async function until(ready, what) {
-  for (const from = Date.now(); Date.now() - from < 5 * 60_000; await new Promise((resolve) => setTimeout(resolve, 100))) {
+  for (const from = Date.now(); Date.now() - from < 10 * 60_000; await new Promise((resolve) => setTimeout(resolve, 100))) {
     const found = ready();
     if (found) return found;
   }
@@ -97,7 +97,7 @@ async function until(ready, what) {
 
 const made = [];
 /** A machine nobody used crew on: an empty home folder, a folder to work in, and a GitHub with nothing on it. */
-function machine({ t3 = false, hasClaude = true, board = {} } = {}) {
+function machine({ t3 = false, board = {} } = {}) {
   const root = join(dir, `machine ${made.length + 1}`);
   const [user, work, sessions, origin] = ['user', 'work', 'sessions', 'origin.git'].map((n) => join(root, n));
   for (const d of [user, work, sessions]) mkdirSync(d, { recursive: true });
@@ -107,10 +107,11 @@ function machine({ t3 = false, hasClaude = true, board = {} } = {}) {
   // Windows has one PATH, whatever its letters are. Whoever runs the tests may have a `claude` of their own on it.
   const pathName = Object.keys(inherited).find((k) => k.toLowerCase() === 'path');
   const others = inherited[pathName].split(delimiter).filter((f) => f && !['claude', 'claude.exe', 'claude.cmd'].some((n) => existsSync(join(f, n))));
-  const env = { ...inherited, [pathName]: [...(hasClaude ? [bin] : []), ...others].join(delimiter), ...noT3(user), ...(t3 ? { FAKE_NO_T3: '', T3CODE_CLI_PATH: claude } : {}), FAKE_BOARD: file, FAKE_LIVE: '1', FAKE_LOG: log, FAKE_CLAUDE_LOG: launches, FAKE_CLAUDE_SESSIONS: sessions, NODE_OPTIONS: `--import=${PRELOAD}` };
+  const env = { ...inherited, [pathName]: [bin, ...others].join(delimiter), ...noT3(user), ...(t3 ? { FAKE_NO_T3: '', T3CODE_CLI_PATH: claude } : {}), FAKE_BOARD: file, FAKE_LIVE: '1', FAKE_LOG: log, FAKE_CLAUDE_LOG: launches, FAKE_CLAUDE_SESSIONS: sessions, NODE_OPTIONS: `--import=${PRELOAD}` };
   const words = (args) => [`${KIT}/bin/crew.mjs`, ...args];
   const home = join(user, '.crew');
   const m = {
+    noClaude: { [pathName]: others.join(delimiter) },
     home,
     work,
     crew: (args, more = {}) => new Promise((resolve) => execFile(process.execPath, words(args), { cwd: work, encoding: 'utf8', env: { ...env, ...more }, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err }))),
@@ -155,9 +156,12 @@ after(async () => {
 const linesWith = (text, part) => text.split('\n').filter((l) => l.includes(part));
 
 describe('the first run', { concurrency: 3 }, () => {
-  test('crew new and crew run take a first ready task to its merge, and crew doctor is content', async () => {
+  test('crew new and crew run take a first ready task to its merge, and before that say what to do', async () => {
     const m = machine();
     assert.deepEqual(readdirSync(join(m.home, '..')), []);
+    const none = await m.run(/Next look at/);
+    assert.equal(linesWith(none, 'There is no crew project on this machine yet. Make one with `crew new <name>`').length, 1, none);
+
     const project = slashed(join(m.work, 'tools'));
     const began = await m.json('new', 'tools');
     assert.deepEqual([began.repo, began.dir, began.next], ['acme/tools', project, nextStep({ t3: false, folder: project })]);
@@ -165,6 +169,10 @@ describe('the first run', { concurrency: 3 }, () => {
     const doctor = await m.json('doctor', '--repo', 'acme/tools');
     assert.deepEqual([doctor.ok, doctor.problems], [true, []]);
     assert.match(doctor.notes.join('\n'), /No checks configured/);
+
+    const empty = await m.run(/Next look at/);
+    assert.equal(linesWith(empty, `nothing to do. Open a chat with your agent in ${project} and say what you want.`).length, 1, empty);
+    assert.equal(m.agents().length, 0);
 
     // What the manager does in the owner's chat.
     const task = await m.json('task', '--ready', '--repo', 'acme/tools', '--title', 'Add the field', '--text', '## Goal\n\nSomething small.\n\n## Acceptance criteria\n\n- [ ] A test shows it.\n');
@@ -174,16 +182,6 @@ describe('the first run', { concurrency: 3 }, () => {
     const { issues, prs } = m.board();
     assert.deepEqual([issues.find((i) => i.number === task.issue).state, prs.map((p) => p.state)], ['CLOSED', ['MERGED']]);
     assert.equal(m.agents().length, 2);
-  });
-
-  test('with nothing to do yet, crew run says to open a chat, or how to make a project', async () => {
-    const m = machine();
-    const none = await m.run(/Next look at/);
-    assert.equal(linesWith(none, 'There is no crew project on this machine yet. Make one with `crew new <name>`').length, 1, none);
-    await m.json('new', 'tools');
-    const empty = await m.run(/Next look at/);
-    assert.equal(linesWith(empty, `nothing to do. Open a chat with your agent in ${slashed(join(m.work, 'tools'))} and say what you want.`).length, 1, empty);
-    assert.equal(m.agents().length, 0);
   });
 
   test('gh that is not signed in, or not there, is one line that says what to do, and nothing is half made', async () => {
@@ -203,22 +201,22 @@ describe('the first run', { concurrency: 3 }, () => {
   });
 
   test('claude that is not there, or not signed in, is said by crew run before anything is reserved, and by crew doctor', async () => {
-    const m = machine({ hasClaude: false });
+    const m = machine();
     await m.json('new', 'tools');
     await m.json('task', '--ready', '--repo', 'acme/tools', '--title', 'Add the field', '--text', '## Goal\n\nSomething small.\n\n## Acceptance criteria\n\n- [ ] A test shows it.\n');
-    const missing = /Claude Code's command `claude` was not found.*Install Claude Code/;
-    const out = await m.run(/Next look at/);
-    assert.equal(out.split('\n').filter((l) => missing.test(l)).length, 1, out);
-    assert.match((await m.json('doctor', '--repo', 'acme/tools')).problems.join('\n'), missing);
+    const cases = [
+      [m.noClaude, /Claude Code's command `claude` was not found.*Install Claude Code/],
+      [{ FAKE_CLAUDE_STATUS: '{"loggedIn":false}' }, /Claude Code is not signed in.*Run `claude auth login`/],
+    ];
+    for (const [more, words] of cases) {
+      const out = await m.run(/Next look at/, more);
+      assert.equal(out.split('\n').filter((l) => words.test(l)).length, 1, out);
+      const doctor = JSON.parse((await m.crew(['doctor', '--repo', 'acme/tools'], more)).out);
+      assert.deepEqual([doctor.ok, doctor.problems.length], [false, 1]);
+      assert.match(doctor.problems[0], words);
+    }
     assert.deepEqual(m.board().issues.find((i) => i.title === 'Add the field').labels, ['task', 'ready']);
-
-    const other = machine();
-    await other.json('new', 'tools');
-    const signedOut = { FAKE_CLAUDE_STATUS: '{"loggedIn":false}' };
-    assert.equal(linesWith(await other.run(/Next look at/, signedOut), 'Run `claude auth login`').length, 1);
-    const doctor = JSON.parse((await other.crew(['doctor', '--repo', 'acme/tools'], signedOut)).out);
-    assert.deepEqual([doctor.ok, doctor.problems.length], [false, 1]);
-    assert.match(doctor.problems[0], /Claude Code is not signed in/);
+    assert.equal(m.agents().length, 0);
   });
 
   test('with T3 Code, crew new says what it said before', async () => {
