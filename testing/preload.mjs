@@ -14,6 +14,8 @@ for (const name of ['spawn', 'spawnSync']) {
   cp[name] = (cmd, args, opts) => {
     // No test may start an agent of the Claude Code of whoever runs it: one with a stand-in says where its sessions are.
     if ((/claude(\.exe)?$/.test(cmd) || (cmd === 'cmd.exe' && /claude\.cmd/.test(args.at(-1)))) && !process.env.FAKE_CLAUDE_SESSIONS) throw new Error('A test was about to run the real `claude`.');
+    // FAKE_NO_GH: a machine where `gh` was never installed.
+    if (cmd === 'gh' && process.env.FAKE_NO_GH) return real('gh-that-is-not-there', args, opts);
     return cmd === 'gh' ? real(process.execPath, [FAKE, ...args], opts) : real(cmd, args, opts);
   };
 }

@@ -10,12 +10,14 @@
 // that may not read checks) with `prStatuses`, `jobs` and `actions` of the pull requests' commits and `baseJobs` of the
 // default branch's, `steps` (the after-merge status by commit), `branchRuns` (the CI runs on commits of the default branch) with `workflows` (`{ id, name }`), `history` (its newest commits), `cards` (of the GitHub Project),
 // `keys` (what GitHub tells of each key, by who calls: `{ login, worker }`, see `rightsOf`), and
+// `signedOut` (nobody is signed in to `gh`), `labels` and `rulesets` (as `gh` and REST list them), and
 // `refuse(args)`, which makes a call fail with what it returns, and `elsewhere`, the boards of other repositories by
 // `owner/name`. With FAKE_LIVE the program keeps what is written on the board (`apply`); without it, writes change nothing.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { whenFree } from './when-free.mjs';
 
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 const OWNER = { __typename: 'User', login: 'acme' };
@@ -65,7 +67,7 @@ function rest(b, path) {
   };
   const sha = b.sha ?? 'd'.repeat(40);
   const rows = [...b.issues.map((i) => asIssue(i)), ...(b.prs ?? []).map((i) => asIssue(i, true))].sort((x, y) => y.number - x.number);
-  if (url.pathname === '/user') return ok({ login: 'acme' });
+  if (url.pathname === '/user') return ok({ id: 1, login: 'acme' });
   if (p === '') return ok({ default_branch: b.base ?? 'main', visibility: b.visibility ?? 'private', owner: { login: owner, type: b.ownerType ?? 'User' } });
   if (p === 'issues') {
     const labels = get('labels')?.split(',') ?? [];
@@ -105,7 +107,8 @@ function rest(b, path) {
   // What `--jq` leaves of a comparison (lib/outdated.mjs, `holdsCommit` in lib/reads.mjs): not behind, unless the board
   // says otherwise. `null` there: GitHub does not know one of the two.
   if ((m = /^compare\/(.+)$/.exec(p))) return b.compared?.[m[1]] === null ? none : ok(b.compared?.[m[1]] ?? { ahead_by: 0, behind_by: 0, files: [] });
-  if (p === 'rulesets') return ok([]);
+  if (p === 'rulesets') return ok(b.rulesets ?? []);
+  if ((m = /^rulesets\/(\d+)$/.exec(p))) return ok(b.rulesets?.find((r) => r.id === Number(m[1])) ?? null);
   // What `--jq` leaves of these two (`ruledChecks` in lib/reads.mjs).
   if (/^rules\/branches\/[^/]+$/.test(p)) return ok(b.rules ?? []);
   if (/^branches\/[^/]+$/.test(p)) return ok(b.protection ?? []);
@@ -235,6 +238,8 @@ export function answer(b, args, input = '', who = 'login') {
   const rights = b.keys?.[who] && rightsOf(b, b.keys[who], args, input);
   if (rights) return rights;
   const [a, c, n] = args;
+  if (a === 'auth' && c === 'token') return b.signedOut ? out('', 'no oauth token found for github.com', 1) : out('a made-up token');
+  if (b.signedOut) return out('', 'To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.', 4);
   if (a === 'api' && args.includes('graphql')) {
     const value = graphql(b, args, input);
     if (!value) return out('', `unexpected query: ${args.join(' ')} ${input}`, 1);
@@ -253,7 +258,8 @@ export function answer(b, args, input = '', who = 'login') {
     const found = path && rest(b, path);
     if (!found) return out('', `unexpected request: ${args.join(' ')}`, 1);
     const jq = args.includes('--jq') ? args[args.indexOf('--jq') + 1] : null;
-    const text = jq === '.sha' ? found.value.sha : JSON.stringify(found.value);
+    const raw = args.includes('Accept: application/vnd.github.raw') && found.status === 200 && found.value.content;
+    const text = raw ? Buffer.from(raw, 'base64').toString() : jq === '.sha' ? found.value.sha : JSON.stringify(found.value);
     const tag = `W/"${hash(text)}"`;
     const asked = args.find((x) => x.startsWith('If-None-Match: '))?.slice('If-None-Match: '.length);
     const status = found.status === 200 && asked === tag ? 304 : found.status;
@@ -267,7 +273,8 @@ export function answer(b, args, input = '', who = 'login') {
   if (a === 'pr' && c === 'view') return out((b.prs ?? []).find((p) => String(p.number) === n) ?? null);
   if (a === 'issue' && c === 'list') return out(b.issues.filter((i) => ['all', (i.state ?? 'OPEN').toLowerCase()].includes(flag('--state')) && (!flag('--label') || i.labels.includes(flag('--label')))).map((i) => ({ ...i, state: i.state ?? 'OPEN', labels: i.labels.map((name) => ({ name })) })));
   if (a === 'issue' && c === 'create') return out(`https://example.test/${b.nextIssue ?? 99}`);
-  if (a === 'label' && c === 'list') return out([]);
+  if (a === 'label' && c === 'list') return out((b.labels ?? []).map((name) => ({ name })));
+  if (a === 'repo' && c === 'view') return out({ nameWithOwner: 'acme/tools', defaultBranchRef: { name: 'main' } });
   if (['issue', 'pr', 'label'].includes(a)) return out('');
   return out('', `unexpected request: ${args.join(' ')}`, 1);
 }
@@ -280,10 +287,21 @@ export function apply(b, args, input) {
   const at = new Date().toISOString();
   const all = [...b.issues, ...(b.prs ?? [])];
   const item = (n) => all.find((i) => i.number === Number(n));
-  const next = () => Math.max(...all.map((i) => i.number)) + 1;
+  const next = () => Math.max(0, ...all.map((i) => i.number)) + 1;
   const after = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
   const close = (i) => Object.assign(i, { state: 'CLOSED', closedAt: at, updatedAt: at });
   const [a, c, n] = args;
+  if (b.signedOut) return null;
+  if (a === 'label' && c === 'create') return void (b.labels = [...new Set([...(b.labels ?? []), n])]);
+  if (a === 'repo' && c === 'create') {
+    // A repository of its own beside the folder it is made from, whose files are then those of the default branch.
+    const git = (...words) => execFileSync('git', words, { cwd: after('--source'), encoding: 'utf8' });
+    git('init', '-q', '--bare', '-b', 'main', b.origin);
+    git('remote', 'add', after('--remote'), b.origin);
+    git('push', '-q', '-u', after('--remote'), 'main');
+    b.files = Object.fromEntries(git('ls-files').trim().split('\n').map((f) => [f, git('show', `HEAD:${f}`)]));
+    return `https://example.test/${n}`;
+  }
   if (a === 'issue' && c === 'close') return void close(item(n));
   if (a === 'issue' && c === 'edit' && args.includes('--body-file')) return void Object.assign(item(n), { body: input, updatedAt: at });
   if (a === 'issue' && c === 'create') {
@@ -306,6 +324,11 @@ export function apply(b, args, input) {
     const headRefOid = execFileSync('git', ['rev-parse', sent.head], { cwd: b.origin, encoding: 'utf8' }).trim();
     b.prs.push({ number, title: sent.title, url: `https://example.test/pr/${number}`, body: sent.body, headRefName: sent.head, baseRefName: sent.base, headRefOid, isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', state: 'OPEN', createdAt: at, updatedAt: at, comments: [], closingIssuesReferences: [...sent.body.matchAll(/Closes #(\d+)/g)].map((m) => ({ number: Number(m[1]) })) });
     return { number, html_url: `https://example.test/pr/${number}` };
+  }
+  if (path[0] === 'rulesets') {
+    const saved = { id: Number(path[1] ?? 1), ...sent };
+    b.rulesets = [...(b.rulesets ?? []).filter((r) => r.id !== saved.id), saved];
+    return saved;
   }
   if (path[0] === 'statuses') {
     const key = (b.prs ?? []).some((p) => p.headRefOid === path[1]) ? 'prStatuses' : 'statuses';
@@ -342,7 +365,7 @@ async function alone(file, fn) {
 /** What a call wrote, or null: `{ to, comment }`, `{ to, add }`, `{ to, remove }`, `{ to, set }` (all its labels), else its method and path or its words. */
 export function written({ args, input }) {
   const at = args.indexOf('-X');
-  if (at < 0) return /^(issue|pr|label) (create|edit|comment|close|merge)/.test(args.join(' ')) ? { did: args.slice(0, 2).join(' ') } : null;
+  if (at < 0) return /^(issue|pr|label|repo) (create|edit|comment|close|merge)/.test(args.join(' ')) ? { did: args.slice(0, 2).join(' ') } : null;
   const [method, path] = args.slice(at + 1, at + 3);
   if (method === 'GET') return null;
   const to = Number(/\/issues\/(\d+)\//.exec(path)?.[1]);
@@ -374,11 +397,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   let made = null;
   const board = live
     ? await alone(file, () => {
-        const b = JSON.parse(readFileSync(file, 'utf8'));
+        const b = JSON.parse(whenFree(() => readFileSync(file, 'utf8')));
         made = apply(b, args, input);
         if (written({ args, input })) {
           writeFileSync(`${file}.new`, JSON.stringify(b));
-          renameSync(`${file}.new`, file);
+          // An agent's stand-in reads the board without the lock.
+          whenFree(() => renameSync(`${file}.new`, file));
         }
         return b;
       })

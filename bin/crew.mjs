@@ -12,10 +12,10 @@ import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, groupTakes, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
-import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram } from '../lib/plan.mjs';
+import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
 import { NEWEST_COMMENTS, afterMergeHistory, afterMergeNow, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, dropLeftover, editLabels, fetchAround, fetchSnapshot, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
@@ -28,14 +28,14 @@ import { fixMainTask, noteComment, queueAfterMerge, wholeNote } from '../lib/aft
 import { updateOnce } from '../lib/update-branch.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
 import { actionLines, actionText, carryOutTick, targetOf, tickText } from '../lib/run.mjs';
-import { agentsHere, runnerHere, wayHere, wayProblems, wayReport } from '../lib/way.mjs';
+import { agentsHere, missingHere, runnerHere, wayHere, wayProblems, wayReport } from '../lib/way.mjs';
 import { logPath, openLog } from '../lib/run-log.mjs';
 import { EVERY, takeLock, takeTick, whoIsUp } from '../lib/run-lock.mjs';
 import { T3_AGAIN_MS, TICK_BEGIN_MS, endWithParent, goRound, lookAgainAt, lookAt, runCrew, stayUp, tellParent } from '../lib/stay.mjs';
 import { leaveWake, takeWake } from '../lib/wake.mjs';
 import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
-import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief } from '../lib/briefs.mjs';
+import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief, nextStep } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
 import { readWorkerKey, runWithKey, useWorkerKey, withWorkerKey } from '../lib/worker-key.mjs';
@@ -731,7 +731,8 @@ async function tick(ctx, always, { program = false, ended = [] } = {}) {
   const { sign, repair, couldStart: _forWatch, ...planned } = plan(snap, cfg);
   const { repaired, notes: repairNotes } = repairStates(ctx, repair);
   const { signOfLife, note: signNote } = sign ? signOn(ctx, snap.signs, sign) : {};
-  const p = [boardNote, ...statusNotes, ...repairNotes, signNote].reduce(withNote, planned);
+  const empty = program ? emptyBoardNote(snap.issues, readProjectState(ctx.slug).folder ?? ctx.root) : null;
+  const p = [boardNote, ...statusNotes, ...repairNotes, signNote, empty].reduce(withNote, planned);
   // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
   // Its heartbeat says how soon they may take the count for a dead engine's (`othersRunning` in lib/plan.mjs).
   const onHosts = (p.running.hosts ?? []).filter((h) => h.environmentId && h.agents + h.starting > 0);
@@ -897,15 +898,23 @@ const commands = {
   async 'run-round'({ flags }) {
     const dry = Boolean(flags['dry-run']);
     endWithParent();
+    const version = versionReport(KIT).version ?? "the checkout's own code";
+    // Once for all projects, and before any is looked at: each of them would fail on it.
+    const missing = await missingHere({ dry });
+    if (missing) {
+      print(`${missing} \`crew run\` can stay open: it looks again in ${T3_AGAIN_MS / 60_000} minutes.`);
+      openLog()('crew', `nothing was looked at: ${missing}`);
+      return void (await tellParent({ again: Date.now() + T3_AGAIN_MS, version }));
+    }
     const records = readRecords().sort((a, b) => a.repo.localeCompare(b.repo));
     const { repo } = flags;
     const projects = typeof repo === 'string' ? [records.find((r) => r.repo.toLowerCase() === repo.toLowerCase()) ?? { repo }] : records;
-    if (!projects.length) print('No project has a record on this machine yet. Any crew command run in its folder makes one.');
+    if (!projects.length) print('There is no crew project on this machine yet. Make one with `crew new <name>`, or run `crew init` in the folder of a repository you have.');
     // Read when its turn comes: it may be given to the other while those before it are looked at.
     const mine = (p) => dry || runnerHere(readProjectState(p.repo)) === 'program';
     if (projects.length && !projects.some((p) => !p.broken && mine(p))) print('No project here is set to the program, so there is nothing to do: `crew engine --run-by program` sets one.');
     const again = await goRound({ projects, look: lookAt(KIT, dry ? ['--dry-run'] : []), mine, log: openLog() });
-    await tellParent({ again, version: versionReport(KIT).version ?? "the checkout's own code" });
+    await tellParent({ again, version });
   },
 
   /**
@@ -2622,7 +2631,10 @@ const commands = {
     ensureLabels(ctx);
     const files = commitProjectFiles(ctx, base);
     const playbook = ensurePlaybook(ctx);
-    print({ repo: ctx.slug, labels: 'ok', files, playbook: playbook.number, protected: isProtected(ctx), next: 'Run `crew role setup` and follow it from "Start the engine".' });
+    const gated = isProtected(ctx);
+    // One that waits for the crew's own review is merged by the crew.
+    const merge = files.how === 'pull request' ? files.pr : null;
+    print({ repo: ctx.slug, labels: 'ok', files, playbook: playbook.number, protected: gated, next: nextStep({ t3: wayHere().t3, folder: mainCheckout(ctx.root) ?? ctx.root, merge, gated }) });
   },
 
   /**
@@ -2651,7 +2663,7 @@ const commands = {
     const cfg = loadConfig({ ...ctx, root: dir });
     const ruleset = flags['no-protect'] ? null : protect(ctx, cfg);
     const afterMergeBaseline = setupBaseline(ctx, cfg);
-    print({ repo: ctx.slug, dir, playbook: playbook.number, ruleset, afterMergeBaseline, next: 'Run `crew role setup` and follow it from "Start the engine".' });
+    print({ repo: ctx.slug, dir, playbook: playbook.number, ruleset, afterMergeBaseline, next: nextStep({ t3: wayHere().t3, folder: dir }) });
   },
 
   /** Prints a role's instructions: `crew role engine|manager|worker|job|reviewer|after-merge|setup`. Agents read their role this way. */
@@ -2830,11 +2842,10 @@ const commands = {
     if (cfg.source.drift) problems.push(cfg.source.drift);
     if (!agents.out.includes('crew:start')) problems.push('AGENTS.md has no crew pointer on the default branch, so a new chat will not know it is the manager.');
     if (!cfg.missing) problems.push(...configProblems(cfg));
-    if (!cfg.missing && !cfg.checks.length && !cfg.requiredChecks.length) problems.push('No checks configured: reviewers have nothing fixed to run. Set "checks" in .crew/config.json.');
     const books = openPlaybooks(ctx);
     if (books.length > 1) problems.push(`More than one open playbook: ${books.map((n) => `#${n}`).join(', ')}. crew uses #${books[0]}, the oldest; move anything the others say into it and close them.`);
     if (!isProtected(ctx)) problems.push('Merges are not gated. Run `crew protect`.');
-    problems.push(...wayProblems(readProjectState(ctx.slug)));
+    problems.push(...(await wayProblems(readProjectState(ctx.slug))));
     if (state.runBy === 'thread' && !state.thread && state.t3 !== false) problems.push('No engine registered on this machine. See roles/setup.md, "Start the engine".');
     const rules = state.runBy === 'program' ? engineRulesNow(ctx) : [];
     if (rules.length) problems.push(`The program runs this project, and cannot follow a rule in the "Engine" section of a playbook, which only an engine thread reads: ${rulesLine(rules)} ${DEAL_WITH}`);
@@ -2846,7 +2857,7 @@ const commands = {
     if (examined) problems.push(...examined.problems);
     if (app?.keyFile && requiredReviewApp(ctx) !== app.id) problems.push("GitHub takes the review status from anyone who can write, not only from crew's own GitHub App. Run `crew protect --app`.");
     // What is not wrong, but costs something the owner should know of.
-    const notes = cfg.missing ? [] : [requiredChecksNote(cfg)].filter(Boolean);
+    const notes = cfg.missing ? [] : [checksNote(cfg), requiredChecksNote(cfg)].filter(Boolean);
     const rights = keysReport(ctx, cfg);
     problems.push(...rights.problems);
     notes.push(...rights.notes);
@@ -2991,7 +3002,7 @@ Housekeeping
                                               one whose run is not known, or whose agent may still be at work
 
 Setup
-  new <name> [--dir D] [--description "..."]  a new private repository with crew on it
+  new <name> [--dir D] [--description "..."]  a new private repository with crew on it; "next" says what is left to do
   init                                        put crew on the repository in this folder
   protect [--app | --no-app]                  require a passing crew/review status to merge; --app: set by crew's own
                                               GitHub App (setup role, "A GitHub identity of its own")
