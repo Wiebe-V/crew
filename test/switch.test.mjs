@@ -257,6 +257,32 @@ describe('the engine goes on on a second machine', { concurrency: 3 }, () => {
     assert.deepEqual(await standIn.tick(), []);
   });
 
+  test('a worker on a machine that is the stand-in too hands in to the usual one that started it, and not once another has its task', async () => {
+    const p = project([issue(12, 'Add the field', ['task', 'ready'])]);
+    const usual = p.machine('usual');
+    const standIn = p.machine('stand-in');
+    await usual.json('run-hold');
+    await usual.json('claim', '12');
+    // The message its agent is started with, there by T3 Code, says under which machine that is.
+    const under = /--under ([0-9a-f]{12})/.exec((await usual.crew(['brief', 'worker', '12', '--start'])).out)[1];
+    const w = standIn.worktree('sent');
+    assert.equal((await standIn.crew(['brief', 'worker', '12', '--under', under], w.path)).code, 0);
+    await usual.json('claim', '12', '--ref', 'r1', '--thread', 't1');
+    w.git('switch', '-q', '-c', 't/12-add-the-field');
+    w.git('commit', '-q', '--allow-empty', '-m', 'Add the field');
+    const hand = () => standIn.crew(['submit', '12', '--title', 'Add the field', '--text', 'Done.'], w.path);
+    const r = await hand();
+    assert.equal(r.code, 0, r.err);
+    assert.equal(p.board().prs.length, 1);
+    // The usual machine goes off, and the stand-in has another agent rework it.
+    p.pass(18);
+    await standIn.json('run-hold');
+    await standIn.json('claim', '12', '--rework', '--reason', 'review', '--ref', 'r2', '--thread', 't2');
+    const late = await hand();
+    assert.equal(late.code, 1);
+    assert.match(late.err, /no longer yours, since another worker has it now/);
+  });
+
   test('two that try at once: `crew run-hold` on both, and one holds it', async () => {
     const p = project([]);
     const [a, b] = [p.machine('usual'), p.machine('stand-in')];

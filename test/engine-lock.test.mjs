@@ -15,6 +15,7 @@ const { answer, gitWrite } = await import('../testing/fake-github.mjs');
 const { actsForEngine, endSharing, holdEngine, holderOf, keepHeld, lockReport, lockText, mustHold, readLock, runsElsewhere, startedUnder } = await import('../lib/engine-lock.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { LOCK_LOOK_MINUTES, LOCK_MINUTES, LOCK_SPARE_MINUTES, LOCK_STOP_MINUTES, heldElsewhere, lockMinutes, lockMove, placeOf, planNotHeld, sharesEngine, takenOver } = await import('../lib/plan.mjs');
+const { carryOutTick, whileHeld } = await import('../lib/run.mjs');
 const { CrewError } = await import('../lib/sh.mjs');
 const { engineId, writeState } = await import('../lib/state.mjs');
 const { keepHolding } = await import('../lib/stay.mjs');
@@ -116,6 +117,14 @@ test('a hand-in is refused once the work was started anew on another machine, or
   // The one that was started anew hands in.
   assert.equal(takenOver({ runs: anew, mine: { run: at(200), at: at(201) }, me: 'bbbb' }), null);
   assert.match(takenOver({ runs: first, stopped: [{ at: at(50) }], mine, me: 'aaaa' }), /cancelled/);
+  // A machine the usual one sends workers to may be the stand-in too: who started the run counts, not where the hand-in runs.
+  const away = first.map((r) => ({ ...r, host: 'tag' }));
+  const rework = (by) => ({ role: 'rework', ref: 'r2', by, at: at(300) });
+  for (const its of [mine, { ...mine, by: 'aaaa' }, null]) assert.equal(takenOver({ runs: away, mine: its, me: 'bbbb' }), null);
+  assert.match(takenOver({ runs: [...away, run(200, { by: 'bbbb' })], mine, me: 'bbbb' }), /another worker/);
+  for (const its of [mine, { at: at(150), by: 'aaaa' }]) assert.match(takenOver({ runs: [...away, rework('bbbb')], mine: its, me: 'bbbb' }), /another worker/);
+  // The one that was started for the rework, whose folder knows no reservation.
+  for (const me of ['aaaa', 'bbbb', null]) assert.equal(takenOver({ runs: [...first, rework('bbbb')], mine: { at: at(301), by: 'bbbb' }, me }), null);
   const alone = anew.map(({ by: _, ...r }) => r);
   assert.equal(takenOver({ runs: alone, stopped: [{ at: at(50) }], mine, me: null }), null);
 });
@@ -344,6 +353,100 @@ describe('two machines and one lock', () => {
     Object.values(g.b.git.commits)[0].message = 'something else';
     g.slug = `${g.slug}-again`;
     await assert.rejects(hold(g, a, USUAL), /cannot be read, so nobody acts on it/);
+  });
+});
+
+describe('an action that is under way when the engine goes to the other machine', () => {
+  const start = { do: 'start', issue: 12, title: 'Add the field' };
+  const steps = { do: 'after-merge', sha: 'f'.repeat(40) };
+  const at = '2027-01-10T08:20:00Z';
+  /**
+   * A tick of the stand-in with two actions, `action` first. Right before the crew command or call on agents `when`, `then` happens.
+   * Gives the commands and calls that were made, and what the tick told.
+   */
+  const tick = async (g, m, me, held, action, when, then, { fails = false } = {}) => {
+    const made = [];
+    let come = false;
+    const before = async (what) => {
+      if (come || !what.startsWith(when)) return;
+      come = true;
+      await then();
+    };
+    const crew = async (args) => {
+      made.push(args.join(' '));
+      // As the real one does, which looks by itself.
+      if (actsForEngine(args[0], { pos: args.slice(1), flags: {} })) {
+        const { lock } = await readLock(g.slug, { run: m.run });
+        if (lock.id !== me.id) throw new CrewError("Not done: this is the engine's to do, and this machine does not hold the engine of x now.");
+      }
+      return JSON.stringify({ at });
+    };
+    const agents = {
+      async start() {
+        made.push('AGENT');
+        if (!fails) return { ref: 'r', thread: 't' };
+        await then();
+        throw new CrewError('no agent');
+      },
+    };
+    const stillMine = keepHeld(g.slug, me, held, { run: m.run, clock: clockOf(g.b) });
+    const doing = whileHeld({ crew: async (args) => (await before(args.join(' ')), crew(args)), agents }, async (how) => (await before(how?.begun ? 'look' : 'next'), stillMine(how)));
+    const p = { actions: [action, { ...start, issue: 13, title: 'Another' }], notes: [], models: {}, cleanup: false };
+    const told = await carryOutTick({ plan: async () => p, repo: 'acme/tools', doing, stop: () => stillMine() });
+    return { made, ...told };
+  };
+  const taken = async () => {
+    const g = github();
+    const [a, b] = [g.machine(), g.machine()];
+    await hold(g, a, USUAL);
+    g.pass(20);
+    return { g, a, b, held: await hold(g, b, STAND_IN) };
+  };
+  const FAILURES = /release|--result blocked|flag|host down/;
+
+  for (const [name, action, brief] of [['a start', start, 'brief worker'], ['after-merge steps', steps, 'brief after-merge']]) {
+    test(`${name}: asked for the engine in the middle, it is finished, and the next one does not begin`, async () => {
+      const { g, a, b, held } = await taken();
+      const r = await tick(g, b, STAND_IN, held, action, brief, () => hold(g, a, USUAL));
+      const [reserve, , , record] = r.made;
+      assert.equal(r.made.length, 4, r.made.join('\n'));
+      assert.equal(r.made[2], 'AGENT');
+      assert.match(record, new RegExp(`^${reserve} --ref r --thread t$`));
+      assert.deepEqual([r.done.length, r.done[0].failed], [1, undefined]);
+      assert.match(r.stopped, /asked for the engine/);
+      // It is given back after that.
+      assert.equal((await hold(g, b, STAND_IN)).do, 'give-back');
+    });
+
+    test(`${name}: the engine is lost in the middle, and nothing is started, undone or written about it`, async () => {
+      for (const when of [brief, 'look']) {
+        const { g, a, b, held } = await taken();
+        const r = await tick(g, b, STAND_IN, held, action, when, async () => (g.pass(30), hold(g, a, USUAL)));
+        assert.equal(r.made.includes('AGENT'), false);
+        assert.deepEqual(r.made.filter((c) => FAILURES.test(c)), []);
+        assert.match(r.done[0].left, /not finished: This machine does not hold the engine any more/);
+        assert.match(r.stopped, /does not hold the engine/);
+        assert.equal(r.done.length, 1);
+      }
+      // Also when the agent could not be started, and the engine went meanwhile: the other machine may be at the same work.
+      const { g, a, b, held } = await taken();
+      const r = await tick(g, b, STAND_IN, held, action, 'never', async () => (g.pass(30), hold(g, a, USUAL)), { fails: true });
+      assert.ok(r.made.includes('AGENT'));
+      assert.deepEqual(r.made.filter((c) => /--result blocked|flag/.test(c)), []);
+      assert.match(r.done[0].left, /not finished/);
+      assert.match(r.stopped, /does not hold the engine/);
+    });
+  }
+
+  test('a start on another machine is no failure of that machine when this one cannot renew, and one that did fail still is', async () => {
+    const away = { ...start, host: 'attic', target: {}, message: 'M' };
+    const cut = await taken();
+    const r = await tick(cut.g, cut.b, STAND_IN, cut.held, away, 'look', async () => ((cut.b.off = true), cut.g.pass(LOCK_MINUTES)));
+    assert.deepEqual(r.made, ['claim 12 --host attic']);
+    assert.match(r.stopped, /GitHub does not answer/);
+    const fine = await taken();
+    const failed = await tick(fine.g, fine.b, STAND_IN, fine.held, away, 'never', async () => {}, { fails: true });
+    assert.deepEqual(failed.made.slice(2, 4).map((c) => c.split(' --reason')[0]), ['release 12', 'host down attic']);
   });
 });
 

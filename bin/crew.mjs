@@ -28,7 +28,7 @@ import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, noteComment, queueAfterMerge, wholeNote } from '../lib/after-merge.mjs';
 import { updateOnce } from '../lib/update-branch.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
-import { actionLines, actionText, carryOutTick, targetOf, tickText } from '../lib/run.mjs';
+import { actionLines, actionText, carryOutTick, targetOf, tickText, whileHeld } from '../lib/run.mjs';
 import { agentsHere, missingHere, runnerHere, wayHere, wayProblems, wayReport } from '../lib/way.mjs';
 import { logPath, openLog } from '../lib/run-log.mjs';
 import { EVERY, takeLock, takeTick, tryLock, whoIsUp } from '../lib/run-lock.mjs';
@@ -687,16 +687,6 @@ async function runTick(flags) {
     if (!project) throw new CrewError(`The folder of ${slug} on this machine is not known. Run this in its checkout.`);
     const cfg = await loadConfigFresh(ctx);
     const agents = agentsFor(slug, project, cfg);
-    if (shared) {
-      for (const call of ['start', 'message', 'stop', 'stopStarted', 'openThread']) {
-        const does = agents[call];
-        agents[call] = async (given) => {
-          const why = await stillMine();
-          if (why) throw new CrewError(why);
-          return does(given);
-        };
-      }
-    }
     try {
       await agents.ready();
     } catch (e) {
@@ -717,7 +707,7 @@ async function runTick(flags) {
         return tick(ctx, {}, { program: true, ended: ends, engine: held && holderOf(held) });
       },
       repo: slug,
-      doing: { crew, agents },
+      doing: shared ? whileHeld({ crew, agents }, stillMine) : { crew, agents },
       stop: async () => {
         if (aside()) return 'The project was given to the engine thread in the middle of this tick, so the rest is left to that.';
         return Date.now() - from > TICK_BEGIN_MS ? 'This tick took long, so the rest is left to the next, which begins at once.' : stillMine();
@@ -847,7 +837,7 @@ async function tick(ctx, always, { program = false, ended = [], engine = null } 
     // `ask`: what this look saw, and when, to ask between two looks what was handed in since (`questions` in lib/stay.mjs).
     ...(program ? { atWork, waitsForPlace, ask: agentsAway ? { seen: snap.seen, from: Date.parse(snap.now) } : null } : {}),
     running,
-    actions: withHostMessages(program ? forProgram(p.actions, snap, cfg.models) : p.actions, ctx, snap, snap.machine.hosts),
+    actions: withHostMessages(program ? forProgram(p.actions, snap, cfg.models) : p.actions, ctx, snap, snap.machine.hosts, engine?.id),
     signOfLife,
     ...(repaired.length ? { repaired } : {}),
     models: cfg.models,
@@ -1314,12 +1304,14 @@ const commands = {
       reason: typeof flags.reason === 'string' ? flags.reason : null,
       sha: typeof flags.sha === 'string' ? flags.sha : null,
       job: jobN,
+      // Under which of two machines its agent is started, for its folder: a hand-in goes by it (`takenOver` in lib/plan.mjs).
+      under: ['worker', 'rework'].includes(role) ? (typeof flags.under === 'string' ? flags.under : flags.start ? (startedUnder(ctx.slug).by ?? null) : null) : null,
       repo: typeof flags.repo === 'string' ? flags.repo : null,
     };
     // `run`: what the agent that reads this brief here works on, noted for `crew cleanup` (lib/folders.mjs). Without
     // one, the folder is nobody's run.
     const give = (start, text, { run = null, ...more } = {}) => {
-      if (!flags.start) run ? noteRun(ctx, run) : noteFolder(ctx);
+      if (!flags.start) run ? noteRun(ctx, given.under ? { ...run, by: given.under } : run) : noteFolder(ctx);
       print(flags.start ? startMessage(start, briefCommand(n == null ? role : `${role} ${n}`, { ...given, ...more })) : text);
     };
     // When the run was reserved, which names it on the board: `runs` are the markers of its work, oldest first.

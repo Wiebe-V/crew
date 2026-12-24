@@ -405,7 +405,7 @@ crew engine --place stand-in     # on the other, before crew run starts there
 crew engine                      # on either: which of the two holds the engine, since when and until when
 ```
 
-[`roles/setup.md`](roles/setup.md), "A stand-in machine", has every step for a Linux machine without a screen. There can be one stand-in, and it starts agents on itself only.
+[`roles/setup.md`](roles/setup.md), "A stand-in machine", has every step for a Linux machine without a screen. There can be one stand-in, and it starts agents on itself only. It may be a machine the usual one sends agents to already.
 
 **Never two at once.** One machine at a time holds the engine of a project, by a lock on GitHub: a git ref, `refs/crew/engine`, which GitHub moves only for one that knows where it is now, so of two that try only the first gets it. It holds for 15 minutes and is renewed every five. A machine that does not hold it starts, merges and frees nothing, and looks again right before each start and each merge; every command that acts for the engine refuses there too, also one run by hand.
 
