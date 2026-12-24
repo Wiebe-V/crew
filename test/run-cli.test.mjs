@@ -180,7 +180,7 @@ describe('crew agent', { concurrency: 3 }, () => {
   const helperModel = { provider: 'p', model: 'small', effort: 'low' };
 
   test('on the sandbox it starts one with the calls of crew run, on the small model, and looks at it', async () => {
-    const m = machine(board, { sandbox: 'Acme/tools', helperModel });
+    const m = machine(board, { sandbox: 'Acme/tools', helperModel, agentsInSidebar: false });
     const started = await m.run('agent', 'start', '--project', folder, '--title', 'Trial', '--text', 'Say "hello".');
     assert.deepEqual(JSON.parse(started.out || started.err), { ref: 'a'.repeat(32), thread: 'workflow:made' });
     const start = m.t3().find((c) => c.args[0] === 'workflow' && c.args[1] === 'start').args;
@@ -236,7 +236,7 @@ describe('crew run --once', { concurrency: 3 }, () => {
   });
 
   test('it reserves, starts and records a worker, opens the thread with questions, and says what it did', async () => {
-    const m = byProgram(small, {});
+    const m = byProgram(small, { agentsInSidebar: false });
     const r = await m.run('run', '--once');
     assert.equal(r.code, 0, r.err);
     const { done } = JSON.parse(r.out);

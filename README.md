@@ -324,7 +324,7 @@ A project that fails is logged and passed over, and tried again in the next roun
 With T3 Code it reserves, starts, follows, messages and stops real agents through T3 Code's own command, `t3`: on this machine, and workers and reviewers also on the others you listed (see [A second machine](#a-second-machine)).
 
 - **It holds no key to T3 Code**, and asks for none. Agents are started with a T3 Code workflow. Turn those on once, under Settings, Labs; crew does not do that for you. It puts one file of its own, `crew-agent.ts`, in the `workflows` folder of T3 Code's data folder, and replaces it when crew has a newer one. If workflows are off, or T3 Code is not running, it says so before it reserves anything.
-- **An agent counts as stopped only when its thread says so**, twice in a row. Where `t3` cannot stop an agent (it waits for a command in the background), or has to speak to one at work, crew starts a **helper**: an agent that makes that one call and ends. A small model will do. Name it in `defaults.json`; without it, helpers use the project's reviewer model:
+- **An agent counts as stopped only when its thread says so**, twice in a row. Where `t3` cannot stop an agent (it waits for a command in the background), has to speak to one at work, or has to open a thread in the sidebar, crew starts a **helper**: an agent that makes that one call and ends. A small model will do. Name it in `defaults.json`; without it, helpers use the project's reviewer model:
 
 ```json
 { "machine": { "helperModel": { "provider": "<provider instance>", "model": "<model>", "effort": "low" } } }
@@ -334,7 +334,15 @@ With T3 Code it reserves, starts, follows, messages and stops real agents throug
   - **Manager rounds start on this machine only**, also when `roles` of the other one names `round`. The program could start one there only out of your sight, or risk starting two.
   - **New directions for a worker there must be short**, about 4,000 characters on Windows, since they go through a command line. Longer ones are refused, never cut off, and the log says so; cancel the task or put them in its brief instead.
 - **An agent on a machine that is not in `machine.hosts`** (any more) is left alone, and the log says so.
-- **Its agents have full access**, since nobody is there to approve anything. T3 Code leaves their threads out of the sidebar; you find them on its Workflows page. The threads meant for you, with questions or a manager round, do stand in the sidebar.
+- **Its agents have full access**, since nobody is there to approve anything.
+
+**Where you find the agents.** Those of a project stand together in T3 Code's sidebar, in a group with the project's name, on this machine and on the others. A thread is called after its work, such as "#12 Add the field · tools". It leaves the sidebar by itself (T3 Code calls that settled) at a look of `crew run` after its agent has ended and the board has its work, and comes back when the worker is sent back. One that you pin stays. Helpers never stand there: they are on T3 Code's Workflows page. Now and then an agent is only there too, when no thread could be opened for it in the sidebar; `run.log` then says why. The threads meant for you, with questions or a manager round, stand outside the group.
+
+Each start takes 15 to 30 seconds longer for this, and a short run of the helper model. For a quiet sidebar, switch it off in `defaults.json`; agents that start after that are on the Workflows page only:
+
+```json
+{ "machine": { "agentsInSidebar": false } }
+```
 
 `crew help` lists every command. Agents use them; you rarely will.
 

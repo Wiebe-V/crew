@@ -32,7 +32,7 @@ async function carry(action, { fails = () => null, says = {} } = {}) {
     if (why) throw typeof why === 'string' ? new CrewError(why) : why;
     return value;
   };
-  const usual = { start: { ref: 'agent-1', thread: 'thread-1' }, look: { state: 'working' }, message: { ref: 'run-2' }, stop: {}, stopStarted: {}, openThread: { thread: 'thread-1' }, ungroup: {}, load: '{"attic-box":null}' };
+  const usual = { start: { ref: 'agent-1', thread: 'thread-1' }, look: { state: 'working' }, message: { ref: 'run-2' }, stop: {}, stopStarted: {}, openThread: { thread: 'thread-1' }, ungroup: {}, settle: {}, load: '{"attic-box":null}' };
   const agents = Object.fromEntries(Object.keys(usual).map((name) => [name, (given) => answer(name, given, says[name] ?? usual[name])]));
   const done = await carryOut(Array.isArray(action) ? action : steps(action), {
     agents,
@@ -347,6 +347,8 @@ test('come-back only waits, and the tick ends there', async () => {
   assert.deepEqual(closingSteps({ actions: [action] }), []);
   assert.deepEqual(closingSteps({ actions: [] }).map(stepText), ['crew cleanup']);
   assert.deepEqual(closingSteps({ actions: [], cleanup: false }), []);
+  // Its worktrees are its own to clear, but the threads of its agents still leave the sidebar.
+  assert.deepEqual(closingSteps({ actions: [], cleanup: false, atWork: [{ thread: 't1' }] }).map((x) => [x.agent, x.with]), [['settle', { atWork: ['t1'] }]]);
 });
 
 // ---- a whole tick ---------------------------------------------------------------------------------------------------------
@@ -363,7 +365,7 @@ async function ticking(plans, { fails = () => null, stop, agents = {} } = {}) {
       if (e) throw typeof e === 'string' ? new CrewError(e) : e;
       return '{"merged":true}';
     },
-    agents,
+    agents: { settle: async () => ({}), ...agents },
   };
   const result = await carryOutTick({ plan: async (_, ended) => (given.push([...ended]), { models, notes: [], ...plans.shift() }), repo: 'acme/tools', doing, stop, say: async (lines) => void said.push(lines) });
   return { ...result, commands, said, given };
@@ -505,6 +507,26 @@ test('a tick looks at every agent at work once, after its actions, and plans aga
   // Nobody ended: no second plan. One that works leaves no line in the log.
   const quiet = await ticking([{ actions: [], atWork: [busy(3)] }], { agents });
   assert.deepEqual([quiet.given.length, quiet.done], [1, []]);
+});
+
+test('an agent that could not be put in the sidebar is at work all the same, and the log says why it is not seen', async () => {
+  const start = { do: 'start', issue: 12, title: 'x', reserved: 'then' };
+  const agents = { start: async () => ({ ref: 'r', thread: 't', unseen: 'no helper opened a thread for it' }) };
+  const r = await ticking([{ actions: [start] }], { agents });
+  assert.equal(r.commands.at(-2), 'claim 12 --ref r --thread t');
+  assert.deepEqual(actionLines(r.done), ['done: start #12 x', "note: start #12 x: its agent works, but out of T3 Code's sidebar: no helper opened a thread for it"]);
+});
+
+test('a tick ends with the threads that may leave the sidebar: not those its last plan has at work; a failure there stops nothing', async () => {
+  const asked = [];
+  const agents = { ...crowd({ t1: [] }), settle: async (given) => (asked.push(given), Promise.reject(new CrewError('no answer'))) };
+  const r = await ticking([{ actions: [], atWork: [busy(1), busy(2)] }, { actions: [], atWork: [busy(2), busy(3, { thread: undefined })] }], { agents });
+  assert.deepEqual(asked, [{ atWork: ['t2'] }]);
+  assert.deepEqual([r.commands, actionLines(r.done)], [['cleanup'], ['FAILED: cleanup: take the threads of agents that ended out of the sidebar: atWork ["t2"]: no answer']]);
+  // Without a plan that says who is at work, or while GitHub refuses, nobody's thread is touched.
+  await ticking([{ actions: [] }], { agents });
+  await ticking([{ actions: [chore('a')], atWork: [] }], { agents, fails: () => new LimitError({ limit: 'core', until: 2000 }, 1000) });
+  assert.equal(asked.length, 1);
 });
 
 test('a place that an ended agent held is used in the same tick, also after rounds that merged', async () => {
