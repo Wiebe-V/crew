@@ -1943,16 +1943,19 @@ const commands = {
   },
 
   /**
-   * Has GitHub merge the base branch into an approved pull request on whose head commit a required check never started:
-   * `crew update-branch <pr> --sha <the commit the plan names>`. Once for each commit (lib/update-branch.mjs).
+   * Has GitHub merge the base branch into a finished pull request that is behind on its own files, or an approved one on
+   * whose head commit a required check never started: `crew update-branch <pr> --sha <the commit the plan names>`. Once
+   * for each commit (lib/update-branch.mjs).
    */
   async 'update-branch'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
     const prN = number(pos[0], 'a pull request number');
     if (typeof flags.sha !== 'string') throw new CrewError('Usage: crew update-branch <pr> --sha <the head commit the plan names>');
-    const { pr } = findPr(await fetchAround(ctx, cfg, { pr: prN }), prN);
+    const { pr, task } = findPr(await fetchAround(ctx, cfg, { pr: prN }), prN);
     const result = updateOnce({
       pr,
+      task,
+      startLimit: cfg.startTimeoutMinutes,
       sha: flags.sha,
       base: cfg.baseBranch,
       comments: () => issueComments(ctx, prN),
@@ -2878,8 +2881,9 @@ Engine
   review-start <pr> [--ref R --thread T]      reserve a review (refused if held); record its reviewer  review-clear <pr>
                                               (for a job: --job <issue> instead of <pr>)
   merge <pr>                                  queues the after-merge steps, if the playbook has any
-  update-branch <pr> --sha S                  have GitHub merge the base branch into an approved pull request whose head S
-                                              has no run of a required check; once for each commit
+  update-branch <pr> --sha S                  have GitHub merge the base branch into a finished pull request whose head S is
+                                              behind on its own files, or an approved one whose head S has no run of a
+                                              required check; once for each commit
   close <issue>                               closes a job whose report is done and approved
   chore <key>                                 file a recurring chore from .crew/chores.json as a ready task
   fix-main --sha S                            file the priority task that fixes a branch broken at S

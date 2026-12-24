@@ -93,6 +93,8 @@ Three things keep it honest:
 - **One dispatcher.** Only the engine starts agents and merges, so no task is ever started twice.
 - **The reviewer is a real gate.** GitHub is set to refuse any merge whose head commit lacks a passing `crew/review` status. A push after approval is a new commit without that status, so it is reviewed again. The reviewer is always a fresh agent that has not seen the worker's reasoning.
 
+A finished pull request that has fallen behind on files it changes itself is brought up to date before its review. crew has GitHub merge the base branch in, without an agent or a new hand-in; only a conflict, or an update GitHub refuses, goes back to a worker.
+
 ## What you see
 
 Open a chat in the project and ask how things stand. The manager reads the board and answers in plain language. Underneath, this is what it sees:

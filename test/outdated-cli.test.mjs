@@ -139,3 +139,17 @@ test('the worker of an outdated pull request is told to merge the base branch', 
   assert.match(text, /out of date.*merge `origin\/main` into the branch/);
   assert.match(text, /Do not rebase/);
 });
+
+test('a worker whose branch GitHub updated since its hand-in is told to pull first, whatever the rework is for', async () => {
+  const [head, old] = ['b'.repeat(40), 'c'.repeat(40)];
+  const at = (minute) => `2026-01-01T12:${minute}:00.000Z`;
+  const text = (reason, over) => reworkBrief({ slug: 'o/r', public: false }, DEFAULT_CONFIG, { playbook: null, runs: {} }, { number: 31, sha: head, branch: 't/7-change-a', verdicts: [], ...over }, { number: 7, title: 'Change a' }, reason);
+  const updates = [{ sha: old, for: 'review', at: at(20) }];
+  const moved = /The branch moved on GitHub.*`git pull --no-rebase origin t\/7-change-a`.*before anything else/;
+  for (const reason of ['review', 'conflict', 'outdated', 'checks']) {
+    assert.match(text(reason, { updates }), moved, reason);
+    assert.match(text(reason, { updates, handIns: [{ sha: 'older', at: at(10) }] }), moved, reason);
+  }
+  // Never updated, asked for on this very commit and not done, or handed in since, so the worker has it.
+  for (const over of [{}, { updates: [{ sha: head, at: at(20) }] }, { updates, handIns: [{ sha: head, at: at(30) }] }]) assert.doesNotMatch(text('review', over), /moved on GitHub/);
+});
