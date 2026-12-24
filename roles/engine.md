@@ -39,7 +39,7 @@ An action that carries `job: true` is for a **job**: a task that ends in a repor
 
 You never pass on a brief itself. `crew brief ... --start` prints a short message that names the command which prints the brief, and that message, word for word, is what an agent or thread starts with: the agent then reads its brief from crew itself, where a copy you typed out would cost you time on every agent and could differ from the original.
 
-`models.worker` and `models.reviewer` are either null or `{ provider, model, effort }`. When set, pass `target: { providerInstanceId: provider, model: model, options: { effort: effort } }` to `delegate_task`. When null, leave `target` out and the agent inherits your settings. `models.manager` is for a manager round, see `round`.
+`models.worker` and `models.reviewer` are either null or `{ provider, model, effort }`. When set, pass `target: { providerInstanceId: provider, model: model, options: { effort: effort } }` to `delegate_task`. When null, leave `target` out and the agent inherits your settings. `models.manager` is for a manager round, see `round`, and `models.questions` for a chat with questions, see `ask-owner`.
 
 ### An action with `host` (its agent runs on another machine)
 
@@ -185,7 +185,7 @@ These are questions nobody has put to the owner yet (a worker's, one crew filed 
 
 1. `crew asked <question numbers...>` reserves the questions. If it refuses, another turn is asking them: skip this action, do not retry.
 2. `crew brief inbox --start`
-3. `t3_thread_launch({ title: "Questions for you · <repo name>", message: <what it printed, word for word> })`. This opens a separate thread where a manager sorts the questions, decides the ones that are its own to decide, puts the rest to the owner, and records the answers. That manager also notifies the owner; you do not.
+3. `t3_thread_launch({ title: "Questions for you · <repo name>", message: <what it printed, word for word> })`, and when `models.questions` is set also `modelSelection`, made from it as for a `round`. This opens a separate thread where a manager sorts the questions, decides the ones that are its own to decide, puts the rest to the owner, and records the answers. That manager also notifies the owner; you do not.
 4. `t3_thread_group({ action: "ungroup", threadId: <new thread id> })`. T3 Code puts a thread an agent launches into a group, where the owner can overlook it; this one must stand on its own in the sidebar. If the call fails, go on: the question is asked either way.
 5. `crew asked <question numbers...> --thread <new thread id>`
 
