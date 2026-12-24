@@ -71,7 +71,7 @@ function rest(b, path) {
   if (p === '') return ok({ default_branch: b.base ?? 'main', visibility: b.visibility ?? 'private', owner: { login: owner, type: b.ownerType ?? 'User' } });
   if (p === 'issues') {
     const labels = get('labels')?.split(',') ?? [];
-    const list = rows.filter((r) => ['all', r.state].includes(get('state', 'open')) && labels.every((l) => r.labels.some((x) => x.name === l)));
+    const list = rows.filter((r) => ['all', r.state].includes(get('state', 'open')) && labels.every((l) => r.labels.some((x) => x.name === l)) && !(Date.parse(r.updated_at) < Date.parse(get('since', ''))));
     if (get('sort') === 'updated') list.sort((x, y) => Date.parse(y.updated_at) - Date.parse(x.updated_at));
     return paged(list);
   }

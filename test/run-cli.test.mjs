@@ -106,6 +106,16 @@ describe('crew run --dry-run', { concurrency: 3 }, () => {
     for (const line of ['- crew claim 12', '- crew review-start 40', '- crew merge 41', '- crew cleanup']) assert.ok(dry.out.split('\n').includes(line), line);
   });
 
+  test('with machine.noCleanup neither the program nor crew next cleans up after that project, crew doctor says so, and a mistyped one is refused', async () => {
+    const [off, on] = [machine(board, { noCleanup: ['Acme/Tools'] }), machine(board, { noCleanup: ['acme/other'] })];
+    const [dry, next, doctor, dryOn, nextOn, doctorOn] = await Promise.all([off, on].flatMap((m) => [m.run('run', '--dry-run', '--once'), m.run('next'), m.run('doctor')]));
+    for (const r of [dry, next, doctor, dryOn, nextOn, doctorOn]) assert.equal(r.code, 0, r.err);
+    assert.deepEqual([dry, dryOn].map((r) => r.out.includes('crew cleanup')), [false, true]);
+    assert.deepEqual([next, nextOn].map((r) => JSON.parse(r.out).cleanup), [false, undefined]);
+    assert.deepEqual([doctor, doctorOn].map((r) => JSON.parse(r.out).notes.some((n) => /^Cleaning up is off for this project on this machine/.test(n))), [true, false]);
+    for (const noCleanup of ['acme/tools', ['tools'], [3], true]) assert.match((await machine(board, { noCleanup }).run('next')).err, /machine\.noCleanup in .* must be a list of projects/);
+  });
+
   test('a plan that wants to know how busy a host is says so, and leaves no trace of having asked', async () => {
     const m = machine(board, { hosts: [{ ...HOST, maxAgents: 5 }] });
     assert.equal((await m.run('host')).code, 0);

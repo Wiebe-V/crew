@@ -1099,7 +1099,8 @@ test('with afterMergeEveryMinutes, a retry and the run after a fix for a broken 
   assert.deepEqual(plan(snap({ ...amBusy(), afterMerge: am('queued', { lastStart: { sha: HEAD, at: ago(20) } }) }), c).actions, [{ do: 'after-merge', sha: HEAD }]);
   // A fix merged on top of a broken commit: its steps are what starts the line again.
   const line = { state: 'broken', sha: EARLIER, note: 'the build fails' };
-  assert.deepEqual(kinds(plan(snap({ ...amBusy(), afterMerge: startedAgo(20, { line }) }), c)), ['after-merge:']);
+  const repairs = [{ number: 7, sha: EARLIER, closedAt: ago(5) }];
+  assert.deepEqual(kinds(plan(snap({ ...amBusy(), afterMerge: startedAgo(20, { line, repairs }) }), c)), ['after-merge:']);
 });
 
 test('with afterMergeEveryMinutes at 0, missing, or not a whole number, steps run after every merge', () => {
@@ -1160,16 +1161,49 @@ test('with the head broken, merges, reviews and reworks are still planned', () =
   assert.deepEqual(p.actions.map((a) => `${a.do}:${a.pr ?? ''}`), ['merge:13', 'rework:14', 'review:12', 'fix-main:']);
 });
 
+test('a broken commit that nobody mends gets its fix filed, once, although a newer head has steps that have not finished', () => {
+  // Something else merged on top, and its steps can be a long time coming: waiting for them left the line standing still.
+  const sha = 'b'.repeat(40);
+  const line = { state: 'broken', sha, note: 'the build fails', nextAt: ago(30) };
+  const fixes = (afterMerge, issues = []) => plan(snap({ issues: [task(1, 'ready'), ...issues], afterMerge }), cfg()).actions.filter((a) => a.do === 'fix-main');
+  const heads = [['queued'], ['running', { at: ago(5) }], ['blocked', { blockedRuns: 4 }], [null, { missed: true }]];
+  for (const [state, over] of heads) {
+    const at = (repairs, issues) => fixes(am(state, { line, repairs, ...over }), issues);
+    assert.deepEqual(at([]), [{ do: 'fix-main', sha, note: 'the build fails' }], state);
+    // Being mended, for this commit or an earlier one of the same break.
+    assert.deepEqual(at([], [fixTask(7, sha, 'in-progress')]), [], state);
+    assert.deepEqual(at([], [fixTask(7, 'c'.repeat(40), 'in-review')]), [], state);
+    // Mended by a task that closed: for this commit, or for an earlier one and merged on top of this one.
+    assert.deepEqual(at([{ number: 7, sha, closedAt: ago(20) }]), [], state);
+    assert.deepEqual(at([{ number: 7, sha: 'c'.repeat(40), closedAt: ago(29) }]), [], state);
+    // One that closed before the next commit was made is in the broken commit, so it did not mend it.
+    assert.deepEqual(at([{ number: 7, sha: 'c'.repeat(40), closedAt: ago(31) }]).length, 1, state);
+  }
+  // Its own steps are to run again: they judge it anew. And checks that open the line leave nothing to mend.
+  assert.deepEqual(fixes(am('queued', { line: { ...line, sha: HEAD } })), []);
+  const opening = { names: ['CI'], owed: 'x', runs: [{ name: 'CI', workflow: 1, event: 'push', number: 1, sha: HEAD, state: 'green' }] };
+  assert.deepEqual(fixes(am('queued', { line, opening })), []);
+});
+
+test('a fix that was closed while its commit is still the newest is not filed again, and a note says what to do', () => {
+  const p = plan(snap({ afterMerge: broken({ repairs: [{ number: 7, sha: HEAD, closedAt: ago(5) }] }) }), cfg());
+  assert.deepEqual(kinds(p), []);
+  assert.match(p.notes.join(' '), /#7, which was to fix it, is closed, so no second task is filed for it\. If the branch is still broken, `crew fix-main --sha aaaaaaa` files another/);
+  // One for an earlier commit is in this one: the branch broke again.
+  assert.deepEqual(kinds(plan(snap({ afterMerge: broken({ repairs: [{ number: 7, sha: 'c'.repeat(40), closedAt: ago(5) }] }) }), cfg())), ['fix-main:']);
+});
+
 test('a broken commit under a newer head whose steps have not finished keeps the line stopped, and files no second fix', () => {
-  // A fix (or anything else) merged on top: until its own steps pass, the branch is still known to be broken.
+  // Its fix merged on top: until its own steps pass, the branch is still known to be broken.
   const line = { state: 'broken', sha: 'b'.repeat(40), note: 'the build fails' };
-  for (const head of [am('queued', { line }), am('running', { at: ago(5), line }), am('blocked', { line, blockedRuns: 4 })]) {
+  const repairs = [{ number: 7, sha: line.sha, closedAt: ago(5) }];
+  for (const head of [am('queued', { line, repairs }), am('running', { at: ago(5), line, repairs }), am('blocked', { line, repairs, blockedRuns: 4 })]) {
     const p = plan(snap({ issues: [task(1, 'ready')], afterMerge: head }), cfg());
     assert.equal(p.actions.some((a) => a.do === 'start' || a.do === 'fix-main'), false, head.state);
     assert.match(p.notes.join(' '), /broken at bbbbbbb: the build fails/, head.state);
   }
   // The steps of the newer head still run: their passing is what starts the line again.
-  assert.deepEqual(kinds(plan(snap({ issues: [task(1, 'ready')], afterMerge: am('queued', { line }) }), cfg())), ['after-merge:']);
+  assert.deepEqual(kinds(plan(snap({ issues: [task(1, 'ready')], afterMerge: am('queued', { line, repairs }) }), cfg())), ['after-merge:']);
 });
 
 test('once a later commit passes its after-merge steps, everything starts as before', () => {
@@ -1216,6 +1250,16 @@ test('a stopped line holds the tasks a priority task names in "Together with", a
 test('fix-main is filed while paused: it starts no agent', () => {
   const p = plan(snap({ issues: [task(1, 'ready', { priority: true })], afterMerge: broken(), machine: { paused: { at: ago(5) } } }), cfg());
   assert.deepEqual(kinds(p), ['fix-main:']);
+});
+
+// ---- a project crew does not clean up after ------------------------------------------------------------------------
+
+test('the plan says that crew does not clean up only where the machine says so, and is the same for the rest', () => {
+  const at = (machine) => plan(snap({ issues: [task(1, 'ready')], machine }), cfg());
+  const { cleanup, ...rest } = at({ noCleanup: true });
+  assert.equal(cleanup, false);
+  assert.deepEqual(rest, at({}));
+  assert.equal('cleanup' in at({}), false);
 });
 
 // ---- a limit on agents in total -----------------------------------------------------------------------------------
