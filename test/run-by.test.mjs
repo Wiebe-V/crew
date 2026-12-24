@@ -91,7 +91,7 @@ const APP = { slug: 'acme-crew', id: 42, keyFile, projects: { 'acme/tools': { in
 
 let machines = 0;
 /** A machine whose record of the project is `record`, with a GitHub Project and, with `app`, crew's own App and a key for its workers. */
-function machine(record = null, { app = false } = {}) {
+function machine(record = null, { app = false, on = board, live = false } = {}) {
   const name = `machine ${(machines += 1)}`;
   const home = join(dir, name);
   mkdirSync(join(home, 'projects'), { recursive: true });
@@ -99,10 +99,10 @@ function machine(record = null, { app = false } = {}) {
   const file = join(home, 'projects', 'acme__tools.json');
   if (record) writeFileSync(file, JSON.stringify(record));
   const boardFile = join(dir, `${name}.json`);
-  writeFileSync(boardFile, JSON.stringify(board));
+  writeFileSync(boardFile, JSON.stringify(on));
   const [log, signed] = [join(dir, `${name}.log`), join(dir, `${name}.signed`)];
   const { GH_TOKEN: _own, GITHUB_TOKEN: _too, ...clean } = process.env;
-  const env = { ...clean, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log, FAKE_SIGNED: signed };
+  const env = { ...clean, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log, FAKE_SIGNED: signed, ...(live ? { FAKE_LIVE: '1' } : {}) };
   const args = ['--import', PRELOAD, ...(app ? ['--import', pathToFileURL(signIn).href] : []), `${KIT}/bin/crew.mjs`];
   const crew = (...words) => new Promise((resolve) => execFile(process.execPath, [...args, ...words], { cwd: folder, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err })));
   const json = async (...words) => {
@@ -221,6 +221,69 @@ describe('who runs a project, end to end', { concurrency: 3 }, () => {
     assert.deepEqual([m.record().thread, m.record().schedule], ['thread-1', 'schedule-1']);
   });
 
+  const book = (body) => ({ ...board, issues: [...board.issues, issue(9, 'Crew playbook', ['playbook'])].map((i) => (i.number === 9 ? { ...i, body } : i)) });
+  const RULE = 'Tell the owner by mail of every question.';
+  /** Writes a text to a file of its own and gives the path. */
+  const file = (text) => {
+    const path = join(dir, `book ${(machines += 1)}.md`);
+    writeFileSync(path, text);
+    return path;
+  };
+
+  test('a rule for the engine in either playbook keeps the program from being set, by name, until it is confirmed', async () => {
+    const inProject = machine(ENGINE, { on: book(`## Everyone\n- Be kind.\n\n## Engine\n- ${RULE}\n`) });
+    const inMachine = machine(ENGINE, { on: book('## Engine\n\n## Manager\n') });
+    await inMachine.json('playbook', '--machine', '--set-file', file(`## Engine\n\n${RULE}\n`));
+    for (const [m, where, from] of [[inProject, "the project's playbook", 'project'], [inMachine, "this machine's playbook", 'machine']]) {
+      const r = await m.crew('engine', '--run-by', 'program');
+      assert.equal(r.code, 1);
+      assert.ok(r.err.includes(`- ${where}: ${RULE}`), r.err);
+      assert.match(r.err, /--rules-dealt-with/);
+      assert.doesNotMatch(r.err, /Be kind/);
+      assert.equal(m.record().runBy, undefined);
+      // Back to the thread, or only looking, is never held.
+      await m.json('engine', '--run-by', 'thread');
+      await m.json('engine');
+
+      const done = await m.json('engine', '--run-by', 'program', '--rules-dealt-with');
+      assert.deepEqual([done.runBy, done.rulesNotFollowed], ['program', [{ from, rule: RULE }]]);
+      assert.equal(m.record().runBy, 'program');
+    }
+    // The section every new playbook has, with nothing in it.
+    assert.equal((await machine(ENGINE, { on: book('## Engine\n\n## Manager\n') }).json('engine', '--run-by', 'program')).rulesNotFollowed, undefined);
+  });
+
+  test('a rule added later is said when it is added, and reported by crew doctor, where the program runs the project', async () => {
+    const text = `## Engine\n- An old rule.\n- ${RULE}\n`;
+    const [program, thread] = ['program', 'thread'].map((runBy) => machine({ ...ENGINE, runBy }, { on: book('## Engine\n- An old rule.\n') }));
+    const added = await program.json('playbook', '--set-file', file(text));
+    assert.ok(added.note.includes(RULE) && !added.note.includes('An old rule'), added.note);
+    assert.equal((await thread.json('playbook', '--set-file', file(text))).note, undefined);
+    assert.equal((await program.json('playbook', '--set-file', file('## Engine\n- An old rule.\n\n## Everyone\n- New.\n'))).note, undefined);
+    for (const [m, told] of [[program, true], [thread, false]]) {
+      const { note } = await m.json('playbook', '--machine', '--set-file', file(`## Engine\n- ${RULE}\n`));
+      assert.equal(Boolean(note?.includes(RULE) && note.includes('acme/tools')), told);
+      const { problems } = await m.json('doctor');
+      const said = problems.filter((p) => /cannot follow a rule/.test(p));
+      assert.equal(said.length, told ? 1 : 0);
+      if (told) for (const words of ["the project's playbook: An old rule.", `this machine's playbook: ${RULE}`]) assert.ok(said[0].includes(words), said[0]);
+    }
+  });
+
+  test('the whole note of broken after-merge steps is kept, and the task to fix the branch names every failure', async () => {
+    const sha = 'd'.repeat(40);
+    const note = `npm test: "reads the parser file" fails, expected 3 and got 4, which may only be a busy machine. ${'More of it. '.repeat(8)}\nnpm run lint: unused variable in lib/reader.mjs, which is probably the real fault`;
+    const m = machine(ENGINE, { on: book('## After a merge\n1. Run the checks.\n'), live: true });
+    const { description } = await m.json('after-merge', 'done', '--sha', sha, '--result', 'broken', '--note', note);
+    assert.equal(description.includes('npm run lint'), false);
+    // The note first: the task may be filed as soon as the status is there.
+    assert.deepEqual(m.calls().filter((c) => isWrite(c.args, c.input)).map((c) => c.args.find((a) => a.startsWith('repos/'))), ['repos/acme/tools/issues/9/comments', `repos/acme/tools/statuses/${sha}`]);
+
+    assert.equal((await m.json('fix-main', '--sha', sha)).filed, true);
+    const filed = m.calls().find((c) => c.args[0] === 'issue' && c.args[1] === 'create').input;
+    for (const words of ['reads the parser file', 'npm run lint: unused variable in lib/reader.mjs']) assert.ok(filed.includes(words), filed);
+  });
+
   test('another value is refused and changes nothing', async () => {
     const m = machine({ ...ENGINE, runBy: 'program' });
     for (const words of [['--run-by', 'both'], ['--run-by']]) {
@@ -246,6 +309,11 @@ describe('who runs a project, end to end', { concurrency: 3 }, () => {
     const help = (await machine().crew('help')).out;
     assert.match(help, /engine --run-by thread\|program/);
     assert.match(help, /next \[--load <json>\] \[--as program\]/);
-    assert.match(readFileSync(`${KIT}/README.md`, 'utf8'), /### Who runs a project[\s\S]*crew engine --run-by program/);
+    assert.match(help, /--rules-dealt-with/);
+    const readme = readFileSync(`${KIT}/README.md`, 'utf8');
+    assert.match(readme, /### Who runs a project[\s\S]*crew engine --run-by program/);
+    // What a project's rules for the engine become, and when what agents are started with may be changed.
+    for (const text of [readme, readFileSync(`${KIT}/roles/setup.md`, 'utf8')]) assert.match(text, /rules[^\n]*`Engine`[^\n]*(become nothing|hold for nothing)[^\n]*--rules-dealt-with/i);
+    assert.match(readme, /Change it only while no agent is at work/);
   });
 });

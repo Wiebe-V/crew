@@ -17,7 +17,10 @@ const { KIT } = await import('../lib/briefs.mjs');
 const { isWrite } = await import('../lib/writes.mjs');
 const { logLine, openLog, withoutSecrets } = await import('../lib/run-log.mjs');
 const { lockAddress, takeLock, takeTick } = await import('../lib/run-lock.mjs');
-const { goRound, runCrew, stayUp, whyFailed } = await import('../lib/stay.mjs');
+const { goRound, lookAgainAt, runCrew, stayUp, untilDue, whyFailed } = await import('../lib/stay.mjs');
+const { DEFAULT_CONFIG } = await import('../lib/model.mjs');
+const { plan } = await import('../lib/plan.mjs');
+const { carryOutTick } = await import('../lib/run.mjs');
 
 const NOW = Date.parse('2026-06-01T12:00:00Z');
 const HEARTBEAT = 30 * 60_000;
@@ -75,6 +78,31 @@ test('a project that is not the program\'s is passed over without a look or a li
   assert.deepEqual(looked, ['acme/a']);
   assert.deepEqual(lines, ['acme/a: done: merge #41 x', 'acme/a: FAILED: start #12 y: crew claim 12: no', 'acme/d: FAILED, tried again in the next round: not valid JSON']);
   assert.equal(again, NOW + HEARTBEAT);
+});
+
+test('with work held back the program looks again within a quarter of an hour, by a clock of its own, whatever the heartbeat', async () => {
+  const issue = (number, state) => ({ number, title: 'x', kind: 'task', state, labels: ['task', state], deps: [], area: [], priority: false, updatedAt: new Date(NOW).toISOString() });
+  /** When the program looks at a project whose heartbeat is three hours: `held` tells whether its machine has no place left. */
+  const looksAt = async (held) => {
+    let clock = NOW;
+    const looks = [];
+    const cfg = { ...DEFAULT_CONFIG, minStock: 0, managerRounds: false, heartbeatMinutes: 180 };
+    const snap = () => ({ now: new Date(clock).toISOString(), issues: [issue(1, held ? 'ready' : 'draft')], prs: [], deps: {}, runs: {}, releases: {}, requests: {}, asks: {}, playbook: null, afterMerge: null, machine: { maxAgents: 0 } });
+    const look = async () => {
+      looks.push((clock - NOW) / 60_000);
+      const tick = await carryOutTick({ plan: async () => ({ models: {}, ...plan(snap(), cfg) }), repo: 'acme/a', doing: { crew: async () => '{}', agents: {} } });
+      return { said: { again: lookAgainAt(tick, cfg.heartbeatMinutes, clock), actions: [] }, failed: null };
+    };
+    const now = () => clock;
+    const round = async () => ({ said: { again: await goRound({ projects: [{ repo: 'acme/a' }], look, log: () => {}, now }), version: 'v1' }, failed: null });
+    await stayUp({ round, log: () => {}, print: () => {}, now, sleep: (at) => untilDue(at, () => null, { now, pause: async (ms) => void (clock += ms) }), rounds: 3 });
+    return looks;
+  };
+  assert.deepEqual(await looksAt(true), [0, 15, 30]);
+  assert.deepEqual(await looksAt(false), [0, 180, 360]);
+  // A limit that resets, and a tick that ran out of time, say when themselves.
+  assert.equal(lookAgainAt({ until: '2026-06-01T12:03:00Z', waits: true }, 30, NOW), NOW + 3 * 60_000);
+  assert.equal(lookAgainAt({ stopped: 'It took long.', waits: true }, 30, NOW), NOW);
 });
 
 test('a look that crashes, ends by itself or hangs is a failure with its reason, and no more than that', async () => {
