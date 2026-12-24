@@ -106,7 +106,9 @@ describe('real processes', { concurrency: true }, () => {
     const two = await family();
     const root = await identityOf(two.parent.pid);
     two.parent.kill('SIGKILL');
-    await until(() => !runs(two.parent.pid), 'the first to end');
+    // Windows may list it for a while after a signal to it fails. Until it is off that list its number is nobody else's, so
+    // what it started is still ended with it, rightly.
+    await until(async () => !(await isRunning(root)), 'the first to be off the list');
     assert.equal(runs(two.child), true);
     // Not known to have lived when it started the second: that one is left alone.
     await endTree(root);

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import { test } from 'node:test';
@@ -344,6 +345,34 @@ test('removeTree refuses a file', (t) => {
   const { tree } = fixture(t);
   assert.throws(() => removeTree(join(tree, 'own.txt')), /not a directory/);
   assert.equal(existsSync(join(tree, 'own.txt')), true);
+});
+
+test('removeTree goes on when a file is in use for a moment, and any other refusal is thrown at once', (t) => {
+  const { tree } = fixture(t);
+  const real = fs.unlinkSync;
+  t.after(() => {
+    fs.unlinkSync = real;
+    syncBuiltinESMExports();
+  });
+  /** From now on a delete is refused with `code`, as many times as this says. */
+  const refuse = (code, times) => {
+    let left = times;
+    fs.unlinkSync = (p) => {
+      if (left-- > 0) throw Object.assign(new Error(`${code}: made up`), { code });
+      real(p);
+    };
+    syncBuiltinESMExports();
+  };
+  refuse('EIO', 1);
+  assert.throws(() => removeTree(tree), { code: 'EIO' });
+  assert.equal(existsSync(join(tree, 'own.txt')), true);
+  for (const code of ['EPERM', 'EBUSY']) {
+    mkdirSync(tree, { recursive: true });
+    writeFileSync(join(tree, 'own.txt'), 'mine');
+    refuse(code, 4);
+    removeTree(tree);
+    assert.equal(existsSync(tree), false, code);
+  }
 });
 
 // ---- saving leftover changes -----------------------------------------------------------------------------------
