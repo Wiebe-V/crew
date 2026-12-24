@@ -46,17 +46,15 @@ function checkout(name) {
 }
 
 let machines = 0;
-/** A machine with these records of projects and the board `b` behind `gh`; `board(b)` replaces that. `hosts` are its other machines. */
-function machine(b, records, { hosts } = {}) {
+/** A machine with these records of projects and the board `b` behind `gh`; `board(b)` replaces that. `hosts` are its other machines, `settings` the rest of its settings. */
+function machine(b, records, { hosts, settings } = {}) {
   const name = `machine ${(machines += 1)}`;
   const home = join(dir, name);
   const cwd = checkout(`${name} checkout`);
   mkdirSync(join(home, 'projects'), { recursive: true });
   for (const [repo, record] of Object.entries(records)) writeFileSync(join(home, 'projects', `${repo.replace('/', '__')}.json`), JSON.stringify({ folder: cwd, ...record }));
-  if (hosts) {
-    writeFileSync(join(home, 'defaults.json'), JSON.stringify({ machine: { hosts } }));
-    writeFileSync(join(home, 'host-tags.key'), SECRET);
-  }
+  if (hosts || settings) writeFileSync(join(home, 'defaults.json'), JSON.stringify({ machine: { ...settings, ...(hosts ? { hosts } : {}) } }));
+  if (hosts) writeFileSync(join(home, 'host-tags.key'), SECRET);
   const [boardFile, log, t3Log] = ['json', 'log', 't3.log'].map((x) => join(dir, `${name}.${x}`));
   const board = (now) => writeFileSync(boardFile, JSON.stringify(now));
   board(b);
@@ -86,8 +84,12 @@ async function until(ready, what) {
   }
   throw new Error(`It took too long: ${what()}`);
 }
-const starts = (m) => m.t3().filter(([what, verb]) => what === 'workflow' && verb === 'start');
 const keyOf = (args) => args[args.indexOf('--key') + 1];
+const inputOf = (args) => JSON.parse(args[args.indexOf('--input') + 1]);
+const allStarts = (m) => m.t3().filter(([what, verb]) => what === 'workflow' && verb === 'start');
+/** The helpers that open a thread for an agent, and every other start. */
+const opens = (m) => allStarts(m).filter((args) => inputOf(args).title === 'helper: open');
+const starts = (m) => allStarts(m).filter((args) => inputOf(args).title !== 'helper: open');
 const commentsOn = (m, n) => m.writes().filter((c) => c.args.some((a) => a.endsWith(`/issues/${n}/comments`))).map((c) => JSON.parse(c.input).body);
 
 describe('crew run with real agents', { concurrency: 4 }, () => {
@@ -156,16 +158,17 @@ describe('crew run with real agents', { concurrency: 4 }, () => {
     assert.ok(limited.said.again > limited.from, 'when the limit resets');
   });
 
-  test('a tick killed after the start and before its record: the next finds that agent, reserves nothing and records it', async () => {
+  for (const [when, cut] of [['after the start and before its record', { of: starts, FAKE_T3_HANGS_AT: '"thread"' }], ['while the thread is opened that the agent is to work in', { of: opens }]]) test(`a tick killed ${when}: the next finds what is there, reserves nothing, and starts and records one agent`, async () => {
+    const { of, ...at } = cut;
     const b = { config: { ...config, startTimeoutMinutes: 0 }, issues: [issue(12, 'Add the field', ['task', 'ready'])], prs: [] };
     const m = machine(b, { 'acme/tools': { runBy: 'program' } });
     // T3 Code has taken the start, and the program is gone before it hears so.
-    const child = m.start({ FAKE_T3_HANGS: 'workflow start' }, 'run', '--once', '--repo', 'acme/tools');
+    const child = m.start({ FAKE_T3_HANGS: 'workflow start', ...at }, 'run', '--once', '--repo', 'acme/tools');
     let out = '';
     for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
     const ended = new Promise((resolve) => child.on('close', resolve));
-    await until(() => starts(m).length || child.exitCode !== null, () => out);
-    assert.equal(starts(m).length, 1, out);
+    await until(() => of(m).length || child.exitCode !== null, () => out);
+    assert.equal(of(m).length, 1, out);
     child.kill('SIGKILL');
     await ended;
     const [reservation, ...others] = commentsOn(m, 12);
@@ -177,9 +180,10 @@ describe('crew run with real agents', { concurrency: 4 }, () => {
     const next = await m.look();
     assert.equal(next.failed, null);
     assert.ok(next.said.actions.includes('done: start #12 Add the other field'), next.said.actions.join('\n'));
-    const keys = starts(m).map(keyOf);
+    const keys = of(m).map(keyOf);
     assert.equal(keys.length, 2);
-    assert.equal(keys[1], keys[0], 'the same name, so T3 Code gives the agent that has it');
+    assert.equal(keys[1], keys[0], 'the same name, so T3 Code gives the one that has it');
+    assert.equal(new Set(starts(m).map(keyOf)).size, 1);
     const [record, ...more] = commentsOn(m, 12).slice(1);
     assert.match(record, /"ref":"a{32}"/);
     assert.deepEqual(more, []);
@@ -192,7 +196,7 @@ describe('crew run with another machine', { concurrency: 4 }, () => {
   const room = { t3_environment_read: { environmentId: LINKED, machine: { memoryAvailableGb: 900, memoryTotalGb: 999, diskFreeGb: 900 } } };
   const pull = (n, task) => ({ number: n, title: 'x', url: `https://example.test/pr/${n}`, body: `Closes #${task}`, headRefName: `t/${task}-x`, headRefOid: SHA, isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', updatedAt: ago(5), closingIssuesReferences: [{ number: task }], comments: [], state: 'OPEN', statusCheckRollup: [] });
   const records = { 'acme/tools': { runBy: 'program' } };
-  const inputs = (m) => starts(m).map((args) => JSON.parse(args[args.indexOf('--input') + 1]));
+  const inputs = (m) => starts(m).map(inputOf);
   /** Everything it sent to GitHub, which must name neither the machine, nor its id, nor a path on it. */
   const nothingNamed = (m) => {
     const all = m.writes().map((c) => [...c.args, c.input].join(' ')).join('\n');
@@ -230,7 +234,7 @@ describe('crew run with another machine', { concurrency: 4 }, () => {
     for (const reason of ['Released: could not start an agent', 'Released: the worker stopped without a pull request']) assert.ok(all.includes(reason), all);
     for (const what of ['start #12 .*: start an agent', 'check #13 .*: look at the agent', 'rework #41 .*: send a message']) assert.match(told.actions.join('\n'), new RegExp(`^FAILED: ${what}`, 'm'));
     // Not on the machine that failed: that is left out, and the plan made again.
-    for (const title of ['#12 Add the field', '#14 Add the menu']) assert.ok(inputs(m).some((a) => a.title === title && a.project && !a.environment), told.actions.join('\n'));
+    for (const title of ['#12 Add the field', '#14 Add the menu']) assert.ok(inputs(m).some((a) => a.title === title && (a.project || a.thread) && !a.environment && !a.thread?.environment), told.actions.join('\n'));
     const { hosts } = JSON.parse((await m.run('host')).out);
     assert.equal(hosts[0].down, true);
   });
@@ -347,6 +351,32 @@ describe('an agent that ended', { concurrency: 4 }, () => {
     assert.match(released, /^Released: the worker stopped without a pull request /);
     assert.match(reserved, /^Reserved for a worker/);
     assert.equal(starts(m).length, 1, told.actions.join('\n'));
+  });
+
+  test('an agent stands in the sidebar in the group of its project, and leaves it once it ended and the board has its work', async () => {
+    const m = machine({ config, issues: [issue(12, 'Add the field', ['task', 'ready'])], prs: [] }, records);
+    assert.equal((await m.look()).failed, null);
+    const [open] = opens(m).map(inputOf);
+    assert.match(open.brief, /"title":"#12 Add the field · tools"/);
+    assert.deepEqual(starts(m).map((args) => inputOf(args).thread), [{ threadId: 'opened-idle' }]);
+    const group = JSON.parse(/"group":(\{[^}]*\})/.exec(open.brief)[1]);
+    assert.equal(group.name, 'tools');
+    // #12 is still at work by the board; `t9` handed in, `t8` goes on, and `t7` is no agent of crew's.
+    m.board(board('in-progress', [worker()]));
+    const thread = (threadId, status, more = {}) => ({ threadId, status, settled: false, pinned: false, pendingBackgroundTasks: [], updatedAt: ago(20), group, ...more });
+    const listed = JSON.stringify([thread('t12', 'completed'), thread('t9', 'completed'), thread('t8', 'running'), thread('t7', 'completed', { group: undefined })]);
+    assert.equal((await m.look({ FAKE_LIVE: '1', FAKE_T3_LISTED: listed })).failed, null);
+    assert.deepEqual(m.t3().filter((args) => args[1] === 'settle').map((args) => args[2]), ['t9']);
+  });
+
+  test('switched off, an agent starts out of the sidebar, and a value that is neither says so before anything is reserved', async () => {
+    const b = { config, issues: [issue(12, 'Add the field', ['task', 'ready'])], prs: [] };
+    const m = machine(b, records, { settings: { agentsInSidebar: false } });
+    assert.equal((await m.look()).failed, null);
+    assert.deepEqual([opens(m).length, starts(m).map((args) => inputOf(args).base)], [0, ['main']]);
+    const wrong = machine(b, records, { settings: { agentsInSidebar: 'no' } });
+    assert.match(String((await wrong.look()).failed), /machine\.agentsInSidebar in .* must be true or false/);
+    assert.deepEqual(wrong.writes(), []);
   });
 
   test('one that is at work is only looked at', async () => {

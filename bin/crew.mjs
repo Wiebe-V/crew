@@ -2938,7 +2938,8 @@ Read the board
   run [--repo owner/name]                the engine as a program: stays up and does that, with real agents, for every project
                                          of this machine that is set to the program (engine --run-by program). They are started
                                          with T3 Code, or with Claude Code alone where that is not there, or as
-                                         "machine": { "agentsWith": "t3-code" | "claude-code" } in defaults.json says:
+                                         "machine": { "agentsWith": "t3-code" | "claude-code" } in defaults.json says, and
+                                         stand in T3 Code's sidebar unless "agentsInSidebar" there is false. It looks
                                          now, at every heartbeat, when an agent hands in and when "wake" says so, with a
                                          log in run.log. One copy at a time. Workers and reviewers also start on this
                                          machine's hosts (see "host"); manager rounds only here
