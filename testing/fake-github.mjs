@@ -11,6 +11,7 @@
 // default branch's, `steps` (the after-merge status by commit), `branchRuns` (the CI runs on commits of the default branch) with `workflows` (`{ id, name }`), `history` (its newest commits), `cards` (of the GitHub Project),
 // `keys` (what GitHub tells of each key, by who calls: `{ login, worker }`, see `rightsOf`), and
 // `signedOut` (nobody is signed in to `gh`), `labels` and `rulesets` (as `gh` and REST list them), and
+// `git` (the refs outside branches, and the commits crew makes itself: `{ refs, commits }`, see `gitWrite`), and
 // `refuse(args)`, which makes a call fail with what it returns, and `elsewhere`, the boards of other repositories by
 // `owner/name`. With FAKE_LIVE the program keeps what is written on the board (`apply`); without it, writes change nothing.
 import { createHash } from 'node:crypto';
@@ -95,6 +96,11 @@ function rest(b, path) {
     return pr ? ok(asPull(pr)) : none;
   }
   if (p.startsWith('git/ref/heads/')) return ok({ object: { sha } });
+  if (p.startsWith('git/matching-refs/')) {
+    const from = `refs/${p.slice('git/matching-refs/'.length)}`;
+    return ok(Object.entries({ ...b.branches, ...b.git?.refs }).filter(([ref]) => ref.startsWith(from)).map(([ref, at]) => ({ ref, object: { sha: at, type: 'commit' } })));
+  }
+  if ((m = /^git\/commits\/(\w+)$/.exec(p))) return b.git?.commits[m[1]] ? ok(b.git.commits[m[1]]) : none;
   if (p.startsWith('contents/')) {
     const file = p.slice('contents/'.length);
     const text = file === '.crew/config.json' && b.config !== undefined ? (typeof b.config === 'string' ? b.config : JSON.stringify(b.config)) : b.files?.[file];
@@ -268,7 +274,7 @@ export function answer(b, args, input = '', who = 'login') {
     const tag = `W/"${hash(text)}"`;
     const asked = args.find((x) => x.startsWith('If-None-Match: '))?.slice('If-None-Match: '.length);
     const status = found.status === 200 && asked === tag ? 304 : found.status;
-    const head = args.includes('-i') ? `HTTP/2.0 ${status} X\r\nEtag: ${tag}\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4500\r\nX-Ratelimit-Reset: 1893456000\r\nX-Ratelimit-Resource: core\r\n\r\n` : '';
+    const head = args.includes('-i') ? `HTTP/2.0 ${status} X\r\nDate: ${new Date(b.now ?? Date.now()).toUTCString()}\r\nEtag: ${tag}\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4500\r\nX-Ratelimit-Reset: 1893456000\r\nX-Ratelimit-Resource: core\r\n\r\n` : '';
     if (status === 304) return out(head, 'gh: HTTP 304', 1);
     return out(head + text, status === 200 ? '' : `gh: ${found.value.message} (HTTP ${status})`, status === 200 ? 0 : 1);
   }
@@ -285,6 +291,38 @@ export function answer(b, args, input = '', who = 'login') {
 }
 
 /**
+ * What GitHub does with git's own objects, as it did when tried: it dates a commit itself, refuses to make a ref that is
+ * there, and to move one, without force, to a commit that is not built on where it is. Returns what it answers, or
+ * `{ refused }` with what `gh` then says; undefined for any other call. `branches` on the board are only read.
+ */
+export function gitWrite(b, args, input) {
+  const method = args[args.indexOf('-X') + 1];
+  const path = args.includes('-X') ? /^repos\/[^/]+\/[^/]+\/git\/(.+)$/.exec(args.find((x) => x.startsWith('repos/')) ?? '')?.[1] : null;
+  if (!path || path.startsWith('refs/heads/')) return undefined;
+  const git = (b.git ??= { refs: {}, commits: {} });
+  const sent = input ? JSON.parse(input) : {};
+  if (path === 'trees') return { sha: hash(input).slice(0, 40) };
+  if (path === 'commits') {
+    const date = `${new Date(b.now ?? Date.now()).toISOString().slice(0, 19)}Z`;
+    const who = { ...sent.author, date };
+    const sha = hash(`${input} ${date} ${Object.keys(git.commits).length}`).slice(0, 40);
+    return (git.commits[sha] = { sha, author: who, committer: who, message: sent.message, tree: { sha: sent.tree }, parents: sent.parents.map((p) => ({ sha: p })) });
+  }
+  const refused = (message) => ({ refused: `gh: ${message} (HTTP 422)` });
+  if (path === 'refs' && method === 'POST') {
+    if (git.refs[sent.ref]) return refused('Reference already exists');
+    git.refs[sent.ref] = sent.sha;
+    return { ref: sent.ref, object: { sha: sent.sha } };
+  }
+  const ref = path;
+  if (method !== 'PATCH' || !git.refs[ref]) return refused('Reference does not exist');
+  const holds = (sha) => sha === git.refs[ref] || (git.commits[sha]?.parents ?? []).some((p) => holds(p.sha));
+  if (!sent.force && !holds(sent.sha)) return refused('Reference cannot be updated');
+  git.refs[ref] = sent.sha;
+  return { ref, object: { sha: sent.sha } };
+}
+
+/**
  * Does on the board what a writing call asks, for a test in which the board goes on by itself (FAKE_LIVE). Returns what
  * GitHub answers to one that makes something, or null. `origin` on the board is the repository pull requests come from.
  */
@@ -297,6 +335,8 @@ export function apply(b, args, input) {
   const close = (i) => Object.assign(i, { state: 'CLOSED', closedAt: at, updatedAt: at });
   const [a, c, n] = args;
   if (b.signedOut) return null;
+  const git = a === 'api' ? gitWrite(b, args, input) : undefined;
+  if (git) return git;
   if (a === 'label' && c === 'create') return void (b.labels = [...new Set([...(b.labels ?? []), n])]);
   if (a === 'repo' && c === 'create') {
     // A repository of its own beside the folder it is made from, whose files are then those of the default branch.
@@ -416,7 +456,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const hit = (board.refusals ?? []).find((r) => (!r.as || r.as === who) && args.join(' ').includes(r.match) && !(r.except && args.join(' ').includes(r.except)));
   // gh does not do this; if it, or anything it calls, ever repeats its token, crew must not pass it on (FAKE_LEAK).
   const leak = process.env.FAKE_LEAK && args[0] === 'pr' ? { stderr: `bad credentials: ${token} ${token}` } : null;
-  const bad = leak ?? hit;
+  const bad = leak ?? hit ?? (made?.refused ? { stdout: '{}', stderr: made.refused } : null);
   const r = bad ? { status: 1, stdout: bad.stdout ?? '', stderr: bad.stderr } : made ? { status: 0, stdout: typeof made === 'string' ? made : JSON.stringify(made), stderr: '' } : answer(board, args, input, who);
   process.stdout.write(r.stdout);
   process.stderr.write(r.stderr);

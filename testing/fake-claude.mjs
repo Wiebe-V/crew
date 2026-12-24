@@ -59,7 +59,10 @@ function asCrew(text) {
   const brief = crew('brief', role, n);
   if (role === 'worker') {
     const git = (...words) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...words], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    git('switch', '-q', '-c', /branch named `([^`]+)`/.exec(brief)[1]);
+    // A new branch, or the one an earlier worker left.
+    const left = /Go on with the branch `([^`]+)`/.exec(brief)?.[1];
+    if (left) git('fetch', '-q', 'origin');
+    git('switch', '-q', '-c', ...(left ? [left, `origin/${left}`] : [/branch named `([^`]+)`/.exec(brief)[1]]));
     writeFileSync('made.txt', 'made\n');
     git('add', 'made.txt');
     git('commit', '-q', '-m', 'Do it');

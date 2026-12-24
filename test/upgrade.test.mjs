@@ -51,6 +51,8 @@ function fakeVersion(broken = {}) {
     if (cmd === 'run' || cmd === 'run-round') return ok('- crew cleanup');
     if (cmd === 'wake') return ok({ runBy: 'thread', tickPrompt: 'Crew tick.' });
     if (cmd === 'watch') return ok({ standsStill: false });
+    if (cmd === 'run-hold') return ok('');
+    if (cmd === 'engine') return ok({ runBy: 'thread' });
     if (cmd === 'after-merge') return ok({ opened: false });
     if (cmd === 'agent') {
       if (broken[`agent ${a}`]) return broken[`agent ${a}`](args, on);
@@ -88,7 +90,7 @@ test('a version that works passes its trial: a plan, a brief of each kind, a sta
   assert.equal(r.ok, true);
   const briefs = new Set(r.calls.filter((c) => c.args[0] === 'brief').map((c) => [c.args[1], c.args[2] === '--job' ? 'job' : ''].join(' ').trim()));
   assert.deepEqual([...briefs].sort(), ['after-merge', 'decide', 'inbox', 'reviewer', 'reviewer job', 'rework', 'rework job', 'round', 'worker']);
-  for (const c of ['next', 'claim', 'submit', 'review-start', 'verdict', 'wait', 'release', 'run', 'run-round', 'wake', 'watch', 'after-merge', 'asked']) assert.ok(r.calls.some((x) => x.args[0] === c), c);
+  for (const c of ['next', 'claim', 'submit', 'review-start', 'verdict', 'wait', 'release', 'run', 'run-round', 'wake', 'watch', 'after-merge', 'asked', 'run-hold', 'engine']) assert.ok(r.calls.some((x) => x.args[0] === c), c);
   assert.equal(r.calls.some((c) => c.args[0] === 'merge'), false, 'a trial merges nothing');
   // Tidied before, for what an earlier trial left, and after, with everything this one made.
   assert.deepEqual(r.closed[0], []);
@@ -114,7 +116,8 @@ test('a version whose planner is broken fails its trial, and what the trial made
 
 test('where the program runs the projects, the version is asked as the program, and must say that it runs them', async () => {
   const wake = () => ({ code: 0, out: '{"runBy":"program","next":"Tell the owner."}', err: '' });
-  const r = await tryFake({ wake }, { runBy: 'program' });
+  const engine = () => ({ code: 0, out: '{"runBy":"program"}', err: '' });
+  const r = await tryFake({ wake, engine }, { runBy: 'program' });
   assert.equal(r.failed, null);
   const asked = r.calls.filter((c) => c.args[0] === 'next').map((c) => c.args.join(' '));
   assert.deepEqual([...new Set(asked)], ['next --as program']);
@@ -344,6 +347,8 @@ if (cmd === 'role') ok('crew next');
 if (cmd === 'run' || cmd === 'run-round') ok('- crew cleanup');
 if (cmd === 'wake') ok(process.env.FAKE_NO_T3 ? { runBy: 'program' } : { runBy: 'thread', tickPrompt: 'Crew tick.' });
 if (cmd === 'watch') ok({ standsStill: false });
+if (cmd === 'run-hold') ok('');
+if (cmd === 'engine') ok({ runBy: process.env.FAKE_NO_T3 ? 'program' : 'thread' });
 if (cmd === 'after-merge') ok({ opened: false });
 if (cmd === 'agent') {
   if (a === 'start') ok({ ref: 'run-1', thread: 'thread-1', started: set('agent', 1) });

@@ -10,6 +10,7 @@ Each of your turns is one **tick**. You remember nothing between ticks, and that
 
 1. Run `crew next`. It returns JSON: `actions` in the order to do them, `running`, `heartbeat`, `engine` (your thread and schedule ids), `models`, `command` (this version of crew, see above), `tickPrompt`, and `playbook` (your rules: this machine's for every project, then this project's, each under its own heading).
    When `engine.runBy` is `program`, a program runs this project and not you, whoever woke you: two engines on one board would do work twice. Do step 5, run no other `crew` command, also not for an agent whose result you were given, and end with `tick: the program runs this project`.
+   When its notes begin with "This machine does not hold the engine", another machine of the owner's runs this project at the moment, or has only just let go of it. Do the `come-back` if there is one, then step 5, run no other `crew` command, and end with `tick: another machine holds the engine`.
    If it also has `loadWanted`, it wants to start something and does not know how busy those machines are. Do none of its actions yet:
    - Call `t3_environment_read` once for each entry, all at the same time, with the entry's `environmentId` (none for the entry without one, which is this machine).
    - Run `crew next --load '<json>'`. The JSON has each entry's `host` as a key, with the `machine` the call gave, or `null` when it failed: `{"<host>": {"memoryAvailableGb": 12.5, "memoryTotalGb": 48, "diskFreeGb": 180, "pressure": {"memory": "none"}}, "<other host>": null}`. In PowerShell, which drops the double quotes, pipe the JSON to `crew next --load -`.
@@ -19,6 +20,7 @@ Each of your turns is one **tick**. You remember nothing between ticks, and that
    Read no load at any other time: without `loadWanted` there is nothing to start, or crew knows enough.
 2. Do every action as described under "Actions". If one fails, note it in a word and go on to the next; the board will show the leftover and the next tick will pick it up.
    One failure is different: a `crew` command that says a limit of GitHub's is used up. Nothing else will work before it resets, so leave the other actions, run `crew next` once more (it asks GitHub nothing then) and do the `come-back` it gives.
+   Another is different too: a `crew` command that answers "Not done: this is the engine's to do, and this machine does not hold the engine". Another machine took over in the middle of your tick. Leave all other actions, undo nothing, and end the tick.
    Wait for every `crew` command in the foreground, however slow, and act only on the `crew next` this turn ran itself: another turn may be acting on the same board meanwhile.
 3. If you merged or escalated anything, or opened a stopped line, run `crew next` again and do the new actions: a merge unblocks tasks, an open line lets the held ones start, and a task that was given up needs a manager round. Stop after three times.
 4. Run `crew cleanup`, at the end of every tick, unless `crew next` says `"cleanup": false`: then something else on this machine clears this project's worktrees, and both at once would work in the same folders, so leave it out. Every worker and reviewer gets a worktree, often hundreds of megabytes, and it can go ten minutes after its agent's run ended: a reviewer's after its verdict, a worker's once its pull request is merged or closed. Agents end all the time, also while nothing merges. It is quick, asks GitHub one or two things however many worktrees there are, and leaves the folder of an agent that is still at work. It prints `removed` and `kept`. A worktree under `kept` needs nothing from you. If `removed` is not empty, say so in your closing line (`cleaned 2 worktrees`). If the command fails, note it in a word and go on.
@@ -55,13 +57,15 @@ Agents may run on other machines of the owner's; `crew next` decides which, by h
 
 **Never write a host's name, its environment id, a path on it or an error that may hold one anywhere on GitHub**: not in a reason, a note or a question. The repository may be public. `--host` writes an opaque tag that only this machine can read.
 
-### `come-back` (a limit of GitHub's is used up until just before `at`; it is the only action then)
+### `come-back` (nothing can be done before `at`; it is the only action then)
+
+There are two reasons, and `why` says which. Another machine holds the engine and was asked to give it back, or its time runs out by then: leave the wake below, and do nothing else. Or a limit of GitHub's is used up:
 
 GitHub allows a login only so much an hour, and it is spent. Nothing on the board can be read or changed until it resets, and trying makes it worse. The heartbeat may be half an hour later than the reset, so leave a wake of its own:
 
 `schedule_task({ title: "crew back · <repo name>", prompt: <tickPrompt, word for word>, schedule: { type: "once", runAt: <at> }, bindToCurrentThread: true, freshSession: true, clientRequestId: <key> })`
 
-`key` is the same for every tick refused until that time. If one of your other calls shows such a wake for `at` exists already, make no second. Leave the heartbeat on, skip `crew cleanup`, and end the tick: `tick: GitHub's limit is used up · back at <at>`. Do not release, clear or mark anything: agents at work go on, and wait for the reset themselves.
+`key` is the same for every tick refused until that time. If one of your other calls shows such a wake for `at` exists already, make no second. Leave the heartbeat on, skip `crew cleanup`, and end the tick: `tick: GitHub's limit is used up · back at <at>`, or `tick: another machine holds the engine · back at <at>`. Do not release, clear or mark anything: agents at work go on, and wait for the reset themselves.
 
 ### `stop` (the manager cancelled a task; `refs` are the agents working on it now)
 
