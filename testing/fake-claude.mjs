@@ -17,6 +17,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { whenFree } from './when-free.mjs';
 
 const args = process.argv.slice(2);
 const after = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : null);
@@ -127,7 +128,7 @@ function take(text) {
     answer('I read my brief.');
     // A real one takes longer than crew needs to write down that it started it. Handing in before that would be undone by it.
     const look = setInterval(() => {
-      if (!readFileSync(env.FAKE_BOARD, 'utf8').includes(env.CREW_AGENT)) return;
+      if (!whenFree(() => readFileSync(env.FAKE_BOARD, 'utf8')).includes(env.CREW_AGENT)) return;
       clearInterval(look);
       const done = asCrew(text);
       working = false;

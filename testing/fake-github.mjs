@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { whenFree } from './when-free.mjs';
 
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 const OWNER = { __typename: 'User', login: 'acme' };
@@ -396,11 +397,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   let made = null;
   const board = live
     ? await alone(file, () => {
-        const b = JSON.parse(readFileSync(file, 'utf8'));
+        const b = JSON.parse(whenFree(() => readFileSync(file, 'utf8')));
         made = apply(b, args, input);
         if (written({ args, input })) {
           writeFileSync(`${file}.new`, JSON.stringify(b));
-          renameSync(`${file}.new`, file);
+          // An agent's stand-in reads the board without the lock.
+          whenFree(() => renameSync(`${file}.new`, file));
         }
         return b;
       })
