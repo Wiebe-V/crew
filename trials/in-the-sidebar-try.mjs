@@ -2,9 +2,10 @@
 // The experiments of the trial in `trials/in-the-sidebar.md` (#206), not a part of crew. They need the two servers that
 // `trials/without-a-key.mjs up` starts, and real agents, so they cost a little of a subscription.
 //
-//   node trials/in-the-sidebar-try.mjs <folder> <experiment> --provider P --model M
+//   node trials/in-the-sidebar-try.mjs <folder> <experiment> [<project id>] --provider P --model M
 //
-// An experiment is one of: opened, shown, idle, far. They can run side by side. Each prints what it did and what came
+// An experiment is one of: opened, shown, idle, far. They can run side by side. `idle` needs the id of the project on the
+// first server and `far` that on the second, as `up` printed them, while there is no thread yet to read it from. Each prints what it did and what came
 // back, with the seconds since it began. "Listed" is what `t3 thread list` gives: it leaves out what the sidebar does.
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
