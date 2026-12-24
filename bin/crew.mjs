@@ -791,7 +791,7 @@ const ruleText = (r) => `${r.from === 'machine' ? "this machine's playbook" : "t
 /** The rules in a message, a line for each, or on one line for a text within JSON. */
 const rulesText = (rules) => rules.map((r) => `- ${ruleText(r)}`).join('\n');
 const rulesLine = (rules) => rules.map((r, i) => `(${i + 1}) ${ruleText(r)}`).join(' ');
-const DEAL_WITH = 'It does only what is in its code. For each, see whether crew does it by itself by now or a setting does (README, "Configuration"), and otherwise file it as work on crew; then take it out of the section (`crew playbook --set-file`, with --machine for this machine\'s).';
+const DEAL_WITH = 'A program does only what is in its code. For each rule, see whether crew does it by itself by now or a setting does (README, "Configuration"), and otherwise file it as work on crew; then take it out of the section (`crew playbook --set-file`, with --machine for this machine\'s).';
 
 /** The rules for the engine that hold for the project now. */
 const engineRulesNow = (ctx) => engineRules({ machine: readMachinePlaybook(), project: readPlaybook(ctx)?.body });
