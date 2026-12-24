@@ -232,7 +232,7 @@ test('a draft that fixes the broken branch, and one that is a chore, are known b
 test('a brief about one pull request reads it, the tasks it closes, the playbook and the counters, not the board', async () => {
   const fake = fakeGitHub(board());
   const snap = await fetchAround(ctx, cfg, { pr: 40, ...io(fake) });
-  assert.deepEqual(fake.calls.map((c) => /labels=\w+/.exec(c.op)?.[0] ?? c.op.split('?')[0]).sort(), ['PullRequest', 'issues/15', 'issues/21', 'issues/40/comments', 'labels=counters', 'labels=playbook'].sort());
+  assert.deepEqual(fake.calls.map((c) => /labels=\w+/.exec(c.op)?.[0] ?? c.op.split('?')[0]).sort(), ['PullRequest', 'issues/15', 'issues/15/comments', 'issues/21', 'issues/40/comments', 'labels=counters', 'labels=playbook'].sort());
   assert.deepEqual(snap.issues.map((i) => i.number).sort((a, b) => a - b), [15, 21]);
   assert.deepEqual([snap.prs[0].issue, snap.prs[0].issues], [15, [15, 21]]);
   assert.equal(snap.playbook.number, 1);

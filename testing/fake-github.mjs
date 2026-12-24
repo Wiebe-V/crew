@@ -164,6 +164,11 @@ function graphql(b, args, input) {
       repository[`i${n}`] = i ? node(i) : null;
       if (!i) errors.push({ type: 'NOT_FOUND', path: ['repository', `i${n}`], message: 'Could not resolve to an issue.' });
     }
+  } else if (op === 'GroupPullRequests') {
+    // Which pull requests merged, and which GitHub links to each issue asked about, open or not.
+    const fact = (p) => ({ number: p.number, mergedAt: p.state === 'MERGED' ? (p.mergedAt ?? p.updatedAt) : null, headRefName: p.headRefName, isCrossRepository: Boolean(p.isCrossRepository) });
+    repository.pullRequests = { nodes: (b.prs ?? []).filter((p) => p.state === 'MERGED').map(fact) };
+    for (const [, n] of query.matchAll(/\bi(\d+): issue/g)) repository[`i${n}`] = { closedByPullRequestsReferences: { nodes: (b.prs ?? []).filter((p) => (p.closingIssuesReferences ?? []).some((i) => i.number === Number(n))).map(fact) } };
   } else if (op === 'Worktrees') {
     // The parts lib/cleanup-reads.mjs asks for, each under its own name.
     const missing = (key) => errors.push({ type: 'NOT_FOUND', path: ['repository', key], message: 'Could not resolve to an issue.' });

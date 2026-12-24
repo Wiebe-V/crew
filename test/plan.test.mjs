@@ -1649,6 +1649,30 @@ test('when the pull request of a group is closed, one release names every task o
   assert.deepEqual(p.actions, [{ do: 'release', issue: 12, title: 'task 12', also: [13, 14], reason: 'Its pull request was closed without merging.' }]);
 });
 
+test('a task whose group has merged is left alone, holds no place and no area, and the board says what to do', () => {
+  const groups = { 13: { lead: 12, at: ago(60) }, 14: { lead: 12, at: ago(60) } };
+  const left = [task(13, 'in-review', { area: ['api'] }), task(14, 'in-progress')];
+  const at = (over = {}, issues = left) => plan({ ...snap({ issues, ...over }), groups, groupPrs: { 12: [{ number: 20, mergedAt: ago(5) }] }, ...over }, cfg({ maxWorkers: 1 }));
+  const p = at();
+  assert.deepEqual([p.actions, p.running.workers], [[], 0]);
+  for (const n of [13, 14]) assert.match(p.notes.join('\n'), new RegExp(`Task #${n} is still open, but pull request #20 of its group has merged.*gh issue close ${n} --reason completed.*crew cancel ${n}`));
+  assert.deepEqual(kinds(at({}, [...left, task(15, 'ready', { area: ['api'] })])), ['start:15']);
+  // The first task too, where the merged pull request named none.
+  const whole = plan({ ...snap({ issues: inReview(), runs: { 12: [{ role: 'worker', also: [13, 14], at: ago(60) }] } }), groups: { ...groups, 12: { lead: 12, at: ago(60) } }, groupPrs: { 12: [{ number: 20, mergedAt: ago(5) }] } }, cfg());
+  assert.deepEqual(whole.actions, []);
+  // Cancelled, they are put back.
+  assert.deepEqual(kinds(at({ requests: { 13: { cancel: [{ at: ago(1) }] } } })), ['stop:13']);
+});
+
+test('a group none of whose pull requests merged since it was claimed goes back to ready', () => {
+  const groups = { 13: { lead: 12, at: ago(60) }, 14: { lead: 12, at: ago(60) } };
+  const issues = [task(13, 'in-review'), task(14, 'in-review')];
+  for (const groupPrs of [{}, { 12: [] }, { 12: [{ number: 9, mergedAt: ago(90) }] }]) {
+    const p = plan({ ...snap({ issues }), groups, groupPrs }, cfg());
+    assert.deepEqual(p.actions.filter((a) => a.do === 'release').map((a) => [a.issue, a.reason]), [13, 14].map((n) => [n, 'Its pull request was closed without merging.']), JSON.stringify(groupPrs));
+  }
+});
+
 test('a task closed by two open pull requests counts with the first', () => {
   const issues = [task(12, 'in-review'), task(13, 'in-review'), task(14, 'in-review')];
   const p = plan(snap({ issues, prs: [pr(20, 12, { issues: [12, 13] }), pr(21, 14, { issues: [14, 13] })] }), cfg());
