@@ -351,10 +351,12 @@ describe('agents', { concurrency: 6 }, () => {
       const its = launches().filter((l) => l.agent === idOf(given));
       return its.length && its;
     }, '`claude` to be run');
+    // By more than its number, which Windows may give to another program as soon as this one has ended.
+    const claude = await identityOf(run.pid);
     assert.equal(readAgent(idOf(given)).state, 'starting');
     assert.deepEqual(await agents.stopStarted(given), {});
     await refused;
-    assert.deepEqual([readAgent(idOf(given)).state, runs(run.pid)], ['stopped', false]);
+    assert.deepEqual([readAgent(idOf(given)).state, await isRunning(claude)], ['stopped', false]);
 
     // Its keeper was started, and comes up only after the stop.
     const late = work('say hello');

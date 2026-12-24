@@ -344,8 +344,11 @@ test('escalate is one command without any writing, after which the engine plans 
 test('come-back only waits, and the tick ends there', async () => {
   const action = { do: 'come-back', at: '2026-01-01T12:00:30.000Z', limit: 'core', key: 'k', why: 'x' };
   assert.deepEqual((await carry(action)).calls, [['wait', action.at]]);
-  assert.deepEqual(closingSteps([action]), []);
-  assert.deepEqual(closingSteps([]).map(stepText), ['crew cleanup']);
+  assert.deepEqual(closingSteps({ actions: [action] }), []);
+  assert.deepEqual(closingSteps({ actions: [] }).map(stepText), ['crew cleanup']);
+  assert.deepEqual(closingSteps({ actions: [], cleanup: false }), []);
+  // Its worktrees are its own to clear, but the threads of its agents still leave the sidebar.
+  assert.deepEqual(closingSteps({ actions: [], cleanup: false, atWork: [{ thread: 't1' }] }).map((x) => [x.agent, x.with]), [['settle', { atWork: ['t1'] }]]);
 });
 
 // ---- a whole tick ---------------------------------------------------------------------------------------------------------
@@ -375,6 +378,14 @@ test('a tick does every action past one that fails, plans again after a merge, a
   assert.deepEqual(r.commands, ['chore a', 'merge 40', 'chore b', 'cleanup']);
   assert.deepEqual([r.until, r.stopped, r.notes], [null, null, ['n']]);
   assert.deepEqual(actionLines(r.done), ['FAILED: chore a: crew chore a: no such chore', 'done: merge #40 x', 'done: chore b', "left alone: check #9 far: its agent is on a machine that this one's settings (machine.hosts) do not name"]);
+});
+
+test('a tick of a project crew does not clean up after ends without the cleanup, also after a merge, and its dry run says none', async () => {
+  const r = await ticking([{ actions: [merging], cleanup: false }, { actions: [chore('b')], cleanup: false }]);
+  assert.deepEqual([r.commands, r.done.length], [['merge 40', 'chore b'], 2]);
+  const text = (more) => tickText({ repo: 'a/b', at: '2026-01-01T12:00:00.000Z', p: { actions: [], heartbeat: 'pause', notes: [], ...more }, models });
+  assert.equal(text({ cleanup: false }), text({}).replace('- crew cleanup\n', ''));
+  assert.match(text({ cleanup: false }), /end of the tick\n- set the heartbeat to pause/);
 });
 
 test('a tick reads how busy the machines are that a plan asks for, each once however often it plans, and goes by the plan after that', async () => {

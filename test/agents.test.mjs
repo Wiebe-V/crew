@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { LOOK_AGAIN_MS, installWorkflow, keepWorkflow, stateOf, t3Agents } from '../lib/agents.mjs';
 import { KIT } from '../lib/briefs.mjs';
+import { blockedReason } from '../lib/model.mjs';
 import { carryOut, stepsOf } from '../lib/run.mjs';
 import { CrewError } from '../lib/sh.mjs';
 import { TooLongError, t3, t3Command } from '../lib/t3.mjs';
@@ -45,6 +46,10 @@ function server({ threads = {}, on = () => null, helped = () => {}, away = {}, l
     if (tool !== 't3_thread_read') return '{"status":"interrupt_requested"}';
     if (!brief.includes(`environmentId "${FAR}"`) || !away[id]) return '{"_tag":"OrchestratorMcpFailure","code":"thread_not_found","message":"Thread is no longer available."}';
     const thread = asThread(next(away[id]));
+    if (brief.includes('"pendingBackgroundTasks": <how many')) {
+      const last = (sent[id] ?? []).findLast((i) => i.type === 'assistant_message')?.text ?? null;
+      return JSON.stringify({ threadId: id, status: thread.status, pendingRequestCount: thread.pendingRequestCount ?? 0, pendingBackgroundTasks: thread.pendingBackgroundTasks?.length ?? 0, ...(brief.includes('"last"') ? { last: last?.split('\n').findLast((l) => l.includes('RESULT:')) ?? last } : {}) });
+    }
     // As a model gives it now and then.
     return `\`\`\`json\n${JSON.stringify({ thread: { threadId: id, pendingRequestCount: 0, activeRunId: thread.status === 'running' ? 'run:1' : null, ...thread }, items: sent[id] ?? [] })}\n\`\`\``;
   };
@@ -556,12 +561,41 @@ test('look there: a run that is over says nothing of the agent, so its thread is
   assert.deepEqual(await slip.agents().look({ ref: 'node:x', thread: THREAD, environmentId: FAR }), { state: 'working' });
 });
 
+test('look there: a helper is asked for a few fields and not for the whole thread, and those are enough', async () => {
+  const at = { ref: 'node:x', thread: THREAD, environmentId: FAR };
+  const look = async (...answers) => {
+    const s = server({ says: () => (answers.length > 1 ? answers.shift() : answers[0]) });
+    return [(await s.agents().look(at)).state, briefs(s)];
+  };
+  const answer = (over) => JSON.stringify({ threadId: THREAD, status: 'completed', pendingRequestCount: 0, pendingBackgroundTasks: 0, ...over });
+  const [state, asked] = await look(answer());
+  assert.deepEqual([state, asked.length], ['ended', 2]);
+  assert.match(asked[0], /`t3_thread_read` with environmentId "env-far", threadId "workflow:t1", limit 1 /);
+  assert.match(asked[0], /answer with only this JSON/);
+  assert.doesNotMatch(asked[0], /only the JSON the tool gave|"last"/);
+  assert.equal((await look(answer({ status: 'running' })))[0], 'working');
+  assert.equal((await look(answer({ status: 'waiting', pendingRequestCount: 1 })))[0], 'waiting');
+  assert.equal((await look(answer({ pendingBackgroundTasks: 1 })))[0], 'working');
+  // Between other words, and the tool's whole answer after all.
+  assert.equal((await look(`Here it is:\n\`\`\`json\n${answer()}\n\`\`\``))[0], 'ended');
+  assert.equal((await look(JSON.stringify({ thread: { threadId: THREAD, status: 'completed', pendingRequestCount: 0 }, items: [] })))[0], 'ended');
+
+  // Garbled, about another thread, or without what says that it waits: never an agent that ended. The next helper may do better.
+  const { pendingBackgroundTasks: _, ...without } = JSON.parse(answer());
+  const wrong = [answer().slice(0, -5), answer({ threadId: 'workflow:t2' }), JSON.stringify(without), answer({ pendingRequestCount: 'none' }), answer({ pendingBackgroundTasks: null }), answer({ status: 'done' }), answer({ status: '<its status>' }), '{}', 'It has ended.'];
+  for (const words of wrong) {
+    await assert.rejects(look(words), (e) => refusal(e) && /could not be read/.test(e.message), words);
+    assert.equal((await look(words, answer({ status: 'running' })))[0], 'working', words);
+  }
+});
+
 test('said there: the result of its run when that was its last word, else what a helper reads in the thread', async () => {
   const s = server({ away: { [THREAD]: ['completed'] }, helped: (brief, { sent }) => (sent[THREAD] = [{ type: 'user_message', text: 'Go.' }, { type: 'assistant_message', text: 'Gone.' }]) });
   const { ref } = await s.agents().start(farStart);
   assert.deepEqual(await s.agents().said({ ref, thread: THREAD, environmentId: FAR }), ['Gone.']);
-  // Whole: a message that is cut off has lost its last line.
+  // The helper sees it whole, since a message that is cut off has lost its last line, and repeats that line alone.
   assert.match(s.started().at(-1).brief, /maxCharsPerItem 8000/);
+  assert.match(s.started().at(-1).brief, /"last" is one line of the newest item whose type is `assistant_message`/);
   // Its run ends with its first turn, and a command that it waited for woke it after that.
   const its = [...s.runs.values()][0];
   its.result = { outcome: 'done', value: 'I wait for the tests.' };
@@ -570,6 +604,9 @@ test('said there: the result of its run when that was its last word, else what a
   const before = s.started().length;
   assert.deepEqual(await s.agents().said({ ref, thread: THREAD, environmentId: FAR }), ['Handed in.\n\nRESULT: pr=x']);
   assert.equal(s.started().length, before);
+  // A worker woken after its first turn, which then gave up: the reason is on the one line that is asked for.
+  const woken = server({ away: { [THREAD]: ['completed'] }, helped: (brief, { sent }) => (sent[THREAD] = [{ type: 'assistant_message', text: 'I tried it.\n\nRESULT: blocked=The key is missing.\n' }]) });
+  assert.equal(blockedReason(await woken.agents().said({ ref: 'node:x', thread: THREAD, environmentId: FAR })), 'The key is missing.');
 });
 
 test('message there: a rework is a new run in the thread, new directions go by a helper and count once they are read in it', async () => {
