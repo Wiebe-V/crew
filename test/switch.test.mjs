@@ -15,6 +15,7 @@ process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged, noT3 } = await import('../testing/fake-github.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
+const { readMarkers } = await import('../lib/model.mjs');
 const { isWrite } = await import('../lib/writes.mjs');
 
 const FAKE = fileURLToPath(new URL('../testing/fake-claude.mjs', import.meta.url));
@@ -203,7 +204,7 @@ describe('the engine goes on on a second machine', { concurrency: 3 }, () => {
     const merges = [usual, standIn].flatMap((m) => m.writes()).filter((c) => c.args[0] === 'pr' && c.args[1] === 'merge');
     assert.equal(merges.length, 1);
     // The first one's marker and the second's say under which machine each was started.
-    const by = p.said(12).flatMap((c) => /"role":"worker".*?"by":"(\w+)"/.exec(c)?.[1] ?? []);
+    const by = readMarkers(p.task(12).comments, 'run').filter((r) => r.role === 'worker').map((r) => r.by);
     assert.deepEqual([by.length, new Set(by).size, by[0] === by[1], by[2] === by[3]], [4, 2, true, true]);
     // The second went on from the first one's commit, which the brief named.
     w.git('fetch', '-q', 'origin', '+refs/heads/*:refs/seen/*');
