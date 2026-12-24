@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="#with-t3-code">With T3 Code</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#configuration">Configuration</a> ·
   <a href="#public-repositories">Public repositories</a> ·
@@ -138,28 +139,42 @@ It is also where you say what comes first: drag a card up and that task starts s
 
 **You need**
 
-- [T3 Code](https://t3.codes) with a coding agent in it. crew's engine uses T3 Code's threads, delegated tasks and schedules. It was built and is tested with [Claude Code](https://claude.com/claude-code).
-- The [GitHub CLI](https://cli.github.com), signed in, and Node 20 or later.
-- For private repositories, a GitHub plan that includes rulesets. They are what makes the review gate binding.
+- Node 20 or later, and git.
+- The [GitHub CLI](https://cli.github.com), signed in: `gh auth login`. Say yes when it asks to sign git in as well.
+- [Claude Code](https://claude.com/claude-code), signed in: `claude auth login`. crew was built and is tested with it.
+- For private repositories, a GitHub plan that includes rulesets. They are what makes the review gate binding, and `crew new` makes a private repository.
 
 **Install**
 
 ```sh
 git clone https://github.com/Wiebe-V/crew.git
 cd crew
-npm link                                # puts the `crew` command on your path
-crew install-skill ~/.claude/skills     # so a chat outside any project knows crew exists
+npm link          # puts the `crew` command on your path
 ```
 
-**Start a project**
+**Start a project**, in the folder you keep projects in:
 
-Say to your agent, in any chat:
+```sh
+crew new demo     # a folder, a private repository, the labels, the settings and the merge rule
+crew run          # starts the agents and merges what passed review; leave it open
+```
 
-> start a new crew project called demo, it should …
+For a repository you already have, run `crew init` in its folder in place of `crew new`; what it prints says what is next.
 
-It follows [`roles/setup.md`](roles/setup.md): `crew new demo` creates the folder, a private repository, the labels, the config and the merge rule, and then it starts the engine. For a repository that already exists the command is `crew init`.
+**Say what you want.** Open Claude Code in the project's folder and tell it. That chat is the manager: it writes the tasks, wakes `crew run`, and asks you what only you can decide.
 
-From then on, open a chat in the project and say what you want.
+`crew run` works for every project on the machine, so one is enough. Its agents have full access to your machine, since nobody is there to approve what they do. When something is missing it says in one line what to do, and `crew doctor`, run in the project's folder, checks everything. `crew autostart on` has it start when you sign in, and [Configuration](#configuration) says more about it.
+
+To let a chat outside any project know that crew exists, run `crew install-skill "$HOME/.claude/skills"` once. Then "start a new crew project called demo, it should …" is enough: the agent follows [`roles/setup.md`](roles/setup.md).
+
+## With T3 Code
+
+[T3 Code](https://t3.codes) is not needed. With it you also get:
+
+- **Threads to look at.** The engine is a thread of its own, and so is each worker and reviewer it starts. Questions for you arrive as a thread.
+- **[A second machine](#a-second-machine)** for workers and reviewers.
+
+Install crew as above, with the skill, and say to your agent in any chat: "start a new crew project called demo, it should …". It runs `crew new` or `crew init`, which then say what is left, and sets up the engine thread as [`roles/setup.md`](roles/setup.md) describes. `crew run` can do the engine's work there too: see [Who runs a project](#who-runs-a-project).
 
 ## A task
 

@@ -1,6 +1,11 @@
 # Setting up a crew project
 
-For the agent asked to put crew on a project. The owner does none of these steps; you do all of them.
+For the agent asked to put crew on a project. The owner does none of these steps unless one says so; you do the rest.
+
+**First see what this machine has.** `crew where` prints `agentsWith`: what agents are started with here, and why. Two parts below differ by it:
+
+- **Without T3 Code** (it says T3 Code is not on this machine) a program, `crew run`, does the engine's work. Follow "Start crew run" and skip "Start the engine" and "Add a second machine". Tools whose name begins with `t3_` are not there, and nothing here needs them.
+- **With T3 Code** an engine thread does it. Follow "Start the engine" and skip "Start crew run".
 
 `crew` is a command on this machine. If your shell cannot find it, do "Once per machine" first.
 
@@ -37,7 +42,7 @@ crew new <name> --description "<one line: what it is>"
 
 This creates the folder (in `projectsDir`, else the current folder, or where `--dir` says), a private GitHub repository, the labels, `.crew/config.json`, the pointer in `AGENTS.md`, the playbook, and the rule that nothing merges without a passing review. It prints the folder and the repository.
 
-Then go to "Start the engine".
+Its `next` says what follows: "Start crew run" without T3 Code, "Start the engine" with it.
 
 ## A repository that already exists
 
@@ -49,7 +54,19 @@ Run these from the project folder.
 
 Running `crew init` again later is safe: it changes only what is out of date. On a repository that is already protected, its change arrives on the board as a task in review, and the engine has it reviewed and merged like any other.
 
+## Start crew run
+
+Only without T3 Code. There is nothing to register: `crew new` and `crew init` made this machine's record of the project, and `crew run` serves every project that has one.
+
+1. Run `crew doctor` in the project folder. `problems` names what is missing, such as Claude Code that is not installed or not signed in (`claude auth login`, which the owner does in the browser). `ok: true` means the project is ready. That it has no checks yet is a note: the first tasks of a new project can add them.
+2. **`crew run` has to stay up**, and one that you start ends with your chat. So this step is the owner's: ask them to run `crew run` in a terminal and leave it open. If it is up already, a second one says so and ends, and the first finds the new project by itself.
+3. Ask whether it should start by itself when they sign in to the machine. If so, run `crew autostart on`.
+
+When something is missing, `crew run` says so in one line and looks again a few minutes later.
+
 ## Start the engine
+
+Only with T3 Code.
 
 1. **The project in T3 Code.** Find it with `t3_project_list` (match the folder). If it is not there, `t3_project_create({ title: "<name>", workspaceRoot: "<folder>" })`.
 2. **The engine thread.** One per project. Run `crew engine` in the project folder and take `threadTitle` and `bootPrompt` from its output:
@@ -81,14 +98,14 @@ Agents write nearly everything a crew project publishes: issues, comments, pull 
 Tell them, in three lines:
 
 - From now on, opening any new chat in this project gives them the manager. They say what they want; the crew does it.
-- Questions that need them arrive as a thread called "Questions for you".
-- Nothing else is needed from them.
+- Questions that need them arrive as a thread called "Questions for you". Without T3 Code they wait on the board, and any chat they open in the project asks them.
+- Nothing else is needed from them. Without T3 Code: only that `crew run` stays up.
 
 If they described what the project should do, you are now its manager: run `crew role manager`, read all of it, and turn what they said into the first tasks.
 
 ## Add a second machine
 
-Workers, reviewers and manager rounds can also run on another machine of the owner's, which takes the load off this one. The engine, the board, merges and after-merge steps stay here, and so do jobs whose brief does not say `Runs on: any machine`.
+Only with T3 Code. Workers, reviewers and manager rounds can also run on another machine of the owner's, which takes the load off this one. The engine, the board, merges and after-merge steps stay here, and so do jobs whose brief does not say `Runs on: any machine`.
 
 **Tell the owner first, plainly: that machine will hold the project's code and a key that can write to its repository.** Whoever controls the machine controls both. Go on only when they agree.
 
@@ -287,5 +304,5 @@ A machine runs one version of crew for all its projects. `crew version` prints i
 - **Limits and checks** (`maxWorkers`, `checks`, `titlePattern`, ...) are in the project's `.crew/config.json`. Change them through a task, like any other change to the repository.
 - **Standing rules** for a project are in its playbook: `crew playbook`. Rules for every project on this machine are in the machine's: `crew playbook --machine`.
 - **Waking whoever runs the project**, the engine thread or the program, after a change that should hold at once: `crew wake` in the project folder, then do what `next` in its output says. It is the same for both.
-- **Stopping the crew:** disable its heartbeat (`schedule_task({ scheduledTaskId, enabled: false })`, id from `crew engine`). Workers already running finish; nothing new starts until the engine is woken.
-- **Moving to another machine:** the board is on GitHub and moves by itself. Only the engine thread and `~/.crew` are local: install crew there and do "Start the engine" again.
+- **Stopping the crew:** without T3 Code, `crew pause` for one project, or end `crew run` for all of them; agents at work go on to their end. With an engine thread, disable its heartbeat (`schedule_task({ scheduledTaskId, enabled: false })`, id from `crew engine`). Workers already running finish; nothing new starts until the engine is woken.
+- **Moving to another machine:** the board is on GitHub and moves by itself. Only the engine thread and `~/.crew` are local: install crew there and do "Start the engine", or "Start crew run", again.
