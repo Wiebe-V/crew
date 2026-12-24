@@ -3,8 +3,7 @@
     {
       "key": "schema",
       "title": "Invoices have a number per year",
-      "body": "## Goal\n...\n\n## Acceptance criteria\n- [ ] ...\n",
-      "ready": true
+      "body": "## Goal\n...\n\n## Acceptance criteria\n- [ ] ...\n"
     },
     {
       "key": "sender",
@@ -21,8 +20,12 @@
         "sender",
         "#12"
       ],
-      "ready": true,
       "priority": false
+    },
+    {
+      "key": "reminders",
+      "title": "Customers are reminded of an unpaid invoice",
+      "body": "## Goal\n...\n\n## Before this is ready\nHow many days to wait: still to be worked out with the numbers of last year.\n"
     }
   ]
 }

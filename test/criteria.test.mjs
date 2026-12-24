@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { beyondWorker, criteriaOf, criteriaProblems } from '../lib/criteria.mjs';
+import { beyondWorker, criteriaOf, criteriaProblems, filedAs } from '../lib/criteria.mjs';
 import { requiredChecksNote } from '../lib/model.mjs';
 
 const brief = (items, fields = 'Depends on: none') => `## Goal\n\nSomething.\n\n## Acceptance criteria\n\n${items.map((i) => `- [ ] ${i}`).join('\n')}\n\n---\n${fields}\n`;
@@ -55,6 +55,8 @@ test('the template a manager writes a brief from raises nothing when its lines a
   const template = readFileSync(new URL('../templates/task.md', import.meta.url), 'utf8');
   assert.ok(criteriaOf(template).length > 0);
   assert.deepEqual(criteriaProblems(template), []);
+  // Nor does a section left in make a draft of it: what explains it is no text.
+  assert.deepEqual(filedAs(template), { ready: true, why: [] });
 });
 
 test('more criteria that are not', () => {
