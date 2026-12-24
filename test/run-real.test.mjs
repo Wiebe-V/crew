@@ -242,7 +242,7 @@ describe('a hand-in on another machine', { concurrency: 2 }, () => {
   const calm = { ...config, heartbeatMinutes: 100_000, workerTimeoutMinutes: 100_000, reviewTimeoutMinutes: 100_000, maxReviewers: 0 };
   const boardOf = (state, ...comments) => ({ config: calm, issues: [issue(20, 'Move it', ['task', 'job', state], [away, ...comments])], prs: [] });
   const records = { 'acme/tools': { runBy: 'program' } };
-  const atWork = { FAKE_T3_SAYS: JSON.stringify({ t3_thread_read: { thread: { status: 'running' } } }) };
+  const atWork = { FAKE_T3_SAYS: JSON.stringify({ t3_thread_read: { threadId: 't', status: 'running', pendingRequestCount: 0, pendingBackgroundTasks: 0 } }) };
 
   test('the program that is up asks GitHub, and looks at the project once the report is there', async () => {
     // Its clock runs sixty times as fast as the real one, or this would take the two minutes between two questions.
@@ -253,7 +253,7 @@ describe('a hand-in on another machine', { concurrency: 2 }, () => {
     let out = '';
     for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
     const ended = new Promise((resolve) => child.on('close', resolve));
-    const questionsAsked = () => m.calls().filter((c) => c.args.some((a) => a.includes('sort=updated&direction=desc') && a.includes('/issues?'))).length;
+    const questionsAsked = () => m.calls().filter((c) => c.args.some((a) => a.includes('/issues?state=open&sort=updated'))).length;
     try {
       await until(() => questionsAsked() >= 2 || child.exitCode !== null, () => out);
       assert.doesNotMatch(m.log(), /woken|handed in/);
@@ -366,7 +366,7 @@ describe('a check of an agent that is still at work', { concurrency: 4 }, () => 
   const shown = (m) => m.t3().filter(([what, verb]) => what === 'thread' && verb === 'show').map((args) => args[2]);
 
   test('its record is written anew with its thread, and all else it said, so the next look finds it', async () => {
-    // As an engine thread records one: its id is of a kind only that thread can look up.
+    // As an engine thread records one: its id is of a kind only that thread can look up. #13, done with it, is closed by now.
     const m = machine(boardOf(['in-progress'], said('run', { role: 'worker', ref: 'node:x', thread: 't12', also: [13] }, LATE)), records);
     const { said: told, failed } = await m.look({ FAKE_LIVE: '1' });
     assert.equal(failed, null);

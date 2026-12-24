@@ -1670,9 +1670,10 @@ const commands = {
     let also = alsoOf(flags, n);
     const runs = readRuns(issue.comments);
     const previous = runs.at(-1);
-    // The record of an agent that is known already, written anew: it keeps what this call does not say.
+    // The record of an agent that is known already, written anew: it keeps what this call does not say. Whether the tasks
+    // done with this one are still open is not asked again then: one that was closed must not keep the clock from going on.
     const kept = attach && !flags.rework ? recordAgain(runs.filter((r) => r.role !== 'reviewer'), flags.ref) : null;
-    if (attach && flags.also === undefined) also = (previous?.ref ? kept : previous)?.also ?? [];
+    if (attach && flags.also === undefined && !previous?.ref) also = previous?.also ?? [];
     const followers = also.map((m) => ({ m, issue: viewIssue(ctx, m) }));
     for (const { m, issue: f } of followers) {
       const fl = labelNames(f);
