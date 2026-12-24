@@ -285,6 +285,7 @@ export function apply(b, args, input) {
   const close = (i) => Object.assign(i, { state: 'CLOSED', closedAt: at, updatedAt: at });
   const [a, c, n] = args;
   if (a === 'issue' && c === 'close') return void close(item(n));
+  if (a === 'issue' && c === 'edit' && args.includes('--body-file')) return void Object.assign(item(n), { body: input, updatedAt: at });
   if (a === 'issue' && c === 'create') {
     const number = next();
     b.issues.push({ number, title: after('--title'), labels: after('--label').split(','), body: input, comments: [], state: 'OPEN', createdAt: at, updatedAt: at });

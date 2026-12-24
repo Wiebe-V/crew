@@ -556,12 +556,20 @@ test('look there: a run that is over says nothing of the agent, so its thread is
   assert.deepEqual(await slip.agents().look({ ref: 'node:x', thread: THREAD, environmentId: FAR }), { state: 'working' });
 });
 
-test('said there: the result of its run, else what a helper reads in the thread', async () => {
+test('said there: the result of its run when that was its last word, else what a helper reads in the thread', async () => {
   const s = server({ away: { [THREAD]: ['completed'] }, helped: (brief, { sent }) => (sent[THREAD] = [{ type: 'user_message', text: 'Go.' }, { type: 'assistant_message', text: 'Gone.' }]) });
   const { ref } = await s.agents().start(farStart);
   assert.deepEqual(await s.agents().said({ ref, thread: THREAD, environmentId: FAR }), ['Gone.']);
-  [...s.runs.values()][0].result = { outcome: 'done', value: 'READY' };
-  assert.deepEqual(await s.agents().said({ ref, thread: THREAD, environmentId: FAR }), ['READY']);
+  // Whole: a message that is cut off has lost its last line.
+  assert.match(s.started().at(-1).brief, /maxCharsPerItem 8000/);
+  // Its run ends with its first turn, and a command that it waited for woke it after that.
+  const its = [...s.runs.values()][0];
+  its.result = { outcome: 'done', value: 'I wait for the tests.' };
+  assert.deepEqual(await s.agents().said({ ref, thread: THREAD, environmentId: FAR }), ['Gone.']);
+  its.result = { outcome: 'done', value: 'Handed in.\n\nRESULT: pr=x' };
+  const before = s.started().length;
+  assert.deepEqual(await s.agents().said({ ref, thread: THREAD, environmentId: FAR }), ['Handed in.\n\nRESULT: pr=x']);
+  assert.equal(s.started().length, before);
 });
 
 test('message there: a rework is a new run in the thread, new directions go by a helper and count once they are read in it', async () => {
