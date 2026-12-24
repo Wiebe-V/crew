@@ -12,7 +12,7 @@ import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, groupedWith, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, groupedWith, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, readRuns, recordAgain, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, groupTakes, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
 import { RESTACK, RUNNERS, afterMergeHolder, claimedWith, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote } from '../lib/plan.mjs';
@@ -31,8 +31,9 @@ import { actionLines, actionText, carryOutTick, targetOf, tickText } from '../li
 import { agentsHere, missingHere, runnerHere, wayHere, wayProblems, wayReport } from '../lib/way.mjs';
 import { logPath, openLog } from '../lib/run-log.mjs';
 import { EVERY, takeLock, takeTick, whoIsUp } from '../lib/run-lock.mjs';
-import { T3_AGAIN_MS, TICK_BEGIN_MS, endWithParent, goRound, lookAgainAt, lookAt, runCrew, stayUp, tellParent } from '../lib/stay.mjs';
+import { ASK_LIMIT_MS, T3_AGAIN_MS, TICK_BEGIN_MS, endWithParent, goRound, lookAgainAt, lookAt, runCrew, stayUp, tellParent } from '../lib/stay.mjs';
 import { leaveWake, takeWake } from '../lib/wake.mjs';
+import { handInsSince } from '../lib/handed-in.mjs';
 import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
 import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief, nextStep } from '../lib/briefs.mjs';
@@ -664,7 +665,7 @@ async function runTick(flags) {
     });
     pruneAnswers(slug);
     print({ repo: slug, done, ...(ended.until ? { comeBack: ended.until } : {}), notes });
-    await tellParent({ again: lookAgainAt(ended, cfg.heartbeatMinutes), actions: actionLines(done) });
+    await tellParent({ again: lookAgainAt(ended, cfg.heartbeatMinutes), actions: actionLines(done), ask: ended.ask });
   } catch (e) {
     if (!(e instanceof LimitError)) throw e;
     // Refused before it could plan. That is no failure: there is nothing to do before the limit resets.
@@ -765,14 +766,15 @@ async function tick(ctx, always, { program = false, ended = [] } = {}) {
     }
   }
   // What was only for that record. The machines to read come first: they are read before any action is done.
-  const { placing: _placing, wake: _wake, atWork, waitsForPlace, loadWanted, ...shown } = p;
+  const { placing: _placing, wake: _wake, atWork, waitsForPlace, agentsAway, loadWanted, ...shown } = p;
   const { counts: _counts, ...running } = p.running;
   const book = sections(snap.playbook?.body ?? '');
   return {
     repo: ctx.slug,
     ...(loadWanted ? { loadWanted } : {}),
     ...shown,
-    ...(program ? { atWork, waitsForPlace } : {}),
+    // `ask`: what this look saw, and when, to ask between two looks what was handed in since (`questions` in lib/stay.mjs).
+    ...(program ? { atWork, waitsForPlace, ask: agentsAway ? { seen: snap.seen, from: Date.parse(snap.now) } : null } : {}),
     running,
     actions: withHostMessages(program ? forProgram(p.actions, snap, cfg.models) : p.actions, ctx, snap, snap.machine.hosts),
     signOfLife,
@@ -906,7 +908,8 @@ const commands = {
       const repo = woken ?? only;
       return runCrew(`${STABLE_KIT}/bin/crew.mjs`, ['run-round', ...(dry ? ['--dry-run'] : []), ...(repo ? ['--repo', repo] : [])]);
     };
-    await stayUp({ round, log, print, wake: () => takeWake(only) });
+    const ask = (repo, seen) => runCrew(`${STABLE_KIT}/bin/crew.mjs`, ['run-ask', '--repo', repo, '--seen', JSON.stringify(seen)], { limitMs: ASK_LIMIT_MS });
+    await stayUp({ round, log, print, wake: () => takeWake(only), ask });
   },
 
   /**
@@ -932,8 +935,38 @@ const commands = {
     // Read when its turn comes: it may be given to the other while those before it are looked at.
     const mine = (p) => dry || runnerHere(readProjectState(p.repo)) === 'program';
     if (projects.length && !projects.some((p) => !p.broken && mine(p))) print('No project here is set to the program, so there is nothing to do: `crew engine --run-by program` sets one.');
-    const again = await goRound({ projects, look: lookAt(KIT, dry ? ['--dry-run'] : []), mine, log: openLog() });
-    await tellParent({ again, version });
+    const asks = {};
+    const again = await goRound({ projects, look: lookAt(KIT, dry ? ['--dry-run'] : []), mine, asking: (name, q) => void (asks[name] = q), log: openLog() });
+    await tellParent({ again, version, asks });
+  },
+
+  /**
+   * One question to GitHub between two looks of `crew run`, which starts it: whether an agent on another machine handed in
+   * since `--seen` (lib/handed-in.mjs). Then the program is woken, as by a hand-in on this machine. It reads as the `gh`
+   * login, also where crew has its own App: signing in as that would be more requests than the question.
+   */
+  'run-ask'({ flags }) {
+    endWithParent();
+    const { slug } = repoContext(flags);
+    let given = {};
+    try {
+      given = JSON.parse(typeof flags.seen === 'string' ? flags.seen : '{}');
+    } catch {
+      throw new CrewError('--seen takes the JSON the question before this one gave as `seen`.');
+    }
+    const say = (answer) => (process.send ? tellParent(answer) : print({ repo: slug, ...answer }));
+    try {
+      const { seen, handIns } = walk(handInsSince(asker(slug), slug, given, peopleOf(slug)));
+      const mine = runnerHere(readProjectState(slug)) === 'program';
+      if (handIns.length && mine) {
+        openLog()(slug, `handed in: ${handIns.map((h) => `${h.what} on #${h.number}`).join(', ')}`);
+        leaveWake(slug);
+      }
+      return say({ seen: mine || !process.send ? seen : null, handIns });
+    } catch (e) {
+      if (!(e instanceof LimitError)) throw e;
+      return say({ seen: given, handIns: [], again: e.until });
+    }
   },
 
   /**
@@ -1635,7 +1668,11 @@ const commands = {
     // Tasks done together with this one (`also` on the start action). Their run markers stay on this one, the lead;
     // the second call (with --ref) keeps the group the first recorded.
     let also = alsoOf(flags, n);
-    const previous = readMarkers(issue.comments, 'run').pop();
+    const runs = readRuns(issue.comments);
+    const previous = runs.at(-1);
+    // The record of an agent that is known already, written anew: it keeps what this call does not say. Whether the tasks
+    // done with this one are still open is not asked again then: one that was closed must not keep the clock from going on.
+    const kept = attach && !flags.rework ? recordAgain(runs.filter((r) => r.role !== 'reviewer'), flags.ref) : null;
     if (attach && flags.also === undefined && !previous?.ref) also = previous?.also ?? [];
     const followers = also.map((m) => ({ m, issue: viewIssue(ctx, m) }));
     for (const { m, issue: f } of followers) {
@@ -1670,9 +1707,9 @@ const commands = {
         ({ numbers, took } = given);
       }
     }
-    const role = flags.rework ? 'rework' : 'worker';
+    const role = flags.rework ? 'rework' : (kept?.role ?? 'worker');
     // A job's issue holds its reviewers' runs too, which say nothing about where its worker is.
-    const data = { role, at: now(), ...hostOnBoard(flags, readMarkers(issue.comments, 'run').filter((r) => r.role !== 'reviewer')) };
+    const data = { ...kept, role, at: now(), ...hostOnBoard(flags, runs.filter((r) => r.role !== 'reviewer')) };
     if (fresh && numbersText(numbers)) data.numbers = numbers;
     if (attach) data.ref = flags.ref;
     if (typeof flags.thread === 'string') data.thread = flags.thread;
@@ -1693,7 +1730,7 @@ const commands = {
       if (dep) data.depSha = dep.headRefOid;
     }
     if (typeof flags.reason === 'string') data.reason = flags.reason;
-    const words = attach ? (flags.rework ? 'A worker is reworking the pull request.' : 'A worker has started.') : 'Reserved for a worker.';
+    const words = !attach ? 'Reserved for a worker.' : kept ? 'Its worker is still at work.' : flags.rework ? 'A worker is reworking the pull request.' : 'A worker has started.';
     const withWords =
       (also.length ? ` Together with ${also.map((m) => `#${m}`).join(', ')}.` : '') +
       (data.stackOn ? ` On the branch of pull request #${data.stackOn.pr} (task #${data.stackOn.issue}, in review); it merges only after #${data.stackOn.pr} has merged.` : '');
@@ -2910,6 +2947,8 @@ Read the board
   run --dry-run [--once]                 only prints: each step it would take, whoever runs the project. It starts no agent
                                          and changes nothing (--once: one look at one project)
   run-round [--dry-run]                  one round of either, which "run" starts
+  run-ask [--seen <json>]                asks GitHub what agents on other machines handed in, which "run" does every two
+                                         minutes between two looks while such agents are at work
   wake                                   after a change on the board: wakes whoever runs the project on this machine, the
                                          engine thread or the program; "next" says what is left for you to do
   show <issue>                           a task or question with its dependencies and answers

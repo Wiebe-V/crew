@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 const dir = mkdtempSync(join(tmpdir(), 'crew-run-real-'));
 after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
@@ -15,7 +16,7 @@ const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
 const { LINKED, fakeT3 } = await import('../testing/fake-t3.mjs');
 const { hostTag } = await import('../lib/hosts.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
-const { ROUNDS_LABEL, marker } = await import('../lib/model.mjs');
+const { ROUNDS_LABEL, marker, readMarkers } = await import('../lib/model.mjs');
 const { T3_AGAIN_MS, runCrew } = await import('../lib/stay.mjs');
 const { isWrite } = await import('../lib/writes.mjs');
 
@@ -239,6 +240,62 @@ describe('crew run with another machine', { concurrency: 4 }, () => {
   });
 });
 
+describe('a hand-in on another machine', { concurrency: 2 }, () => {
+  const HOST = { name: 'attic-box', environmentId: LINKED, crew: '/srv/kit/bin/crew.mjs', maxAgents: 9, projects: { 'acme/tools': { projectId: 'proj-9', roles: ['worker', 'reviewer'] } } };
+  const away = said('run', { role: 'worker', ref: 'r', thread: 't', host: hostTag(SECRET, LINKED) }, 5);
+  const calm = { ...config, heartbeatMinutes: 100_000, workerTimeoutMinutes: 100_000, reviewTimeoutMinutes: 100_000, maxReviewers: 0 };
+  const boardOf = (state, ...comments) => ({ config: calm, issues: [issue(20, 'Move it', ['task', 'job', state], [away, ...comments])], prs: [] });
+  const records = { 'acme/tools': { runBy: 'program' } };
+  const atWork = { FAKE_T3_SAYS: JSON.stringify({ t3_thread_read: { threadId: 't', status: 'running', pendingRequestCount: 0, pendingBackgroundTasks: 0 } }) };
+
+  test('the program that is up asks GitHub, and looks at the project once the report is there', async () => {
+    // Its clock runs sixty times as fast as the real one, or this would take the two minutes between two questions.
+    const fast = join(dir, 'fast-clock.mjs');
+    writeFileSync(fast, `const real = Date.now; const from = ${Date.now()}; Date.now = () => from + (real() - from) * 60;`);
+    const m = machine(boardOf('in-progress'), records, { hosts: [HOST] });
+    const child = m.start({ ...atWork, NODE_OPTIONS: `--import=${PRELOAD} --import=${pathToFileURL(fast).href}` }, 'run');
+    let out = '';
+    for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
+    const ended = new Promise((resolve) => child.on('close', resolve));
+    const questionsAsked = () => m.calls().filter((c) => c.args.some((a) => a.includes('/issues?state=open&sort=updated'))).length;
+    try {
+      await until(() => questionsAsked() >= 2 || child.exitCode !== null, () => out);
+      assert.doesNotMatch(m.log(), /woken|handed in/);
+      m.board(boardOf('in-review', { ...said('report', { result: 'done' }, 0), id: 99_999 }));
+      await until(() => /acme\/tools: woken/.test(m.log()) || child.exitCode !== null, () => out);
+      assert.match(m.log(), /Z acme\/tools: handed in: report on #20\n\S+ acme\/tools: woken\n/);
+      assert.equal(starts(m).filter((args) => !args.join(' ').includes('helper: ')).length, 0, 'no agent is started to ask');
+    } finally {
+      child.kill('SIGKILL');
+      await ended;
+    }
+  });
+
+  test('a look says what to ask from only while an agent is at work there, and a question starts nothing', async () => {
+    const m = machine(boardOf('in-progress'), records, { hosts: [HOST] });
+    const { said: told, failed } = await m.look(atWork);
+    assert.equal(failed, null);
+    assert.deepEqual(told.ask.seen.prs, []);
+    assert.ok(told.ask.from <= Date.now() && told.ask.seen.comment > 0);
+    const [before, t3] = [m.calls().length, m.t3().length];
+    const quiet = await m.run('run-ask', '--seen', JSON.stringify(told.ask.seen), '--repo', 'acme/tools');
+    assert.deepEqual(JSON.parse(quiet.out), { repo: 'acme/tools', seen: told.ask.seen, handIns: [] });
+    assert.deepEqual([m.calls().length - before, m.t3().length - t3, m.signs()], [1, 0, []]);
+
+    const here = machine({ ...boardOf('in-progress'), issues: [issue(20, 'Move it', ['task', 'job', 'in-progress'], [said('run', { role: 'worker', ref: 'r', thread: 't' }, 5)])] }, records, { hosts: [HOST] });
+    assert.equal((await here.look()).said.ask, null);
+  });
+
+  test('a limit of GitHub that is used up is no failure, and says when asking is of use again', async () => {
+    const m = machine({ ...boardOf('in-progress'), refusals: [{ match: 'issues?', stderr: 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' }] }, records);
+    const seen = { prs: [40], comment: 7, board: 'x' };
+    const r = await m.run('run-ask', '--seen', JSON.stringify(seen), '--repo', 'acme/tools');
+    const { again, ...rest } = JSON.parse(r.out);
+    assert.deepEqual([r.code, rest], [0, { repo: 'acme/tools', seen, handIns: [] }]);
+    assert.ok(again > Date.now());
+  });
+});
+
 describe('an agent that ended', { concurrency: 4 }, () => {
   const records = { 'acme/tools': { runBy: 'program' } };
   const at = 5;
@@ -328,6 +385,49 @@ describe('an agent that ended', { concurrency: 4 }, () => {
     assert.equal(failed, null);
     assert.deepEqual([on12(m), told.actions], [[], []]);
     assert.deepEqual(m.t3().filter((args) => args[0] === 'thread' && args[1] === 'show').map((args) => args[2]), ['t12']);
+  });
+});
+
+describe('a check of an agent that is still at work', { concurrency: 4 }, () => {
+  const records = { 'acme/tools': { runBy: 'program' } };
+  const LATE = 5000;
+  const boardOf = (labels, ...comments) => ({ config: { ...config, maxWorkers: 1 }, issues: [issue(12, 'Add the field', ['task', ...labels], comments)], prs: [] });
+  const recorded = (m) => commentsOn(m, 12).map((body) => readMarkers([{ body, createdAt: ago(0), authorAssociation: 'OWNER' }], 'run')[0]);
+  const shown = (m) => m.t3().filter(([what, verb]) => what === 'thread' && verb === 'show').map((args) => args[2]);
+
+  test('its record is written anew with its thread, and all else it said, so the next look finds it', async () => {
+    // As an engine thread records one: its id is of a kind only that thread can look up. #13, done with it, is closed by now.
+    const m = machine(boardOf(['in-progress'], said('run', { role: 'worker', ref: 'node:x', thread: 't12', also: [13] }, LATE)), records);
+    const { said: told, failed } = await m.look({ FAKE_LIVE: '1' });
+    assert.equal(failed, null);
+    assert.ok(told.actions.includes('done: check #12 Add the field'), told.actions.join('\n'));
+    const [{ at, ...record }, ...more] = recorded(m);
+    assert.deepEqual([record, more], [{ role: 'worker', ref: 'node:x', thread: 't12', also: [13], again: true }, []]);
+    assert.ok(Date.parse(at) > Date.parse(ago(LATE / 2)));
+    // Its clock was restarted, so it is looked at as one at work, at the end of a tick, once it is two minutes old.
+    m.board(boardOf(['in-progress'], said('run', { role: 'worker', ref: 'node:x', thread: 't12' }, LATE), said('run', record, 5)));
+    const before = shown(m).length;
+    const next = await m.look({ FAKE_LIVE: '1' });
+    assert.deepEqual([next.failed, next.said.actions], [null, []]);
+    assert.deepEqual(shown(m).slice(before), ['t12']);
+  });
+
+  test('the rework of a job stays a rework, with its reason', async () => {
+    const m = machine(boardOf(['job', 'in-progress'], said('run', { role: 'worker', ref: 'r12', thread: 't12' }, LATE + 9), said('run', { role: 'rework', reason: 'review', ref: 'r12', thread: 't12' }, LATE)), records);
+    assert.equal((await m.look({ FAKE_LIVE: '1' })).failed, null);
+    const [{ at: _, ...record }] = recorded(m);
+    assert.deepEqual(record, { role: 'rework', reason: 'review', ref: 'r12', thread: 't12', again: true });
+  });
+
+  test('one whose record lost its thread is found by the record before it, and looked at', async () => {
+    const m = machine(boardOf(['in-progress'], said('run', { role: 'worker', ref: 'node:x', thread: 't12' }, 90), said('run', { role: 'worker', ref: 'node:x' }, 5)), records);
+    const { said: told, failed } = await m.look({ FAKE_LIVE: '1' });
+    assert.deepEqual([failed, told.actions, shown(m)], [null, [], ['t12']]);
+    // Another agent's thread is not its own: that would be asked how someone else is doing.
+    const other = machine(boardOf(['in-progress'], said('run', { role: 'worker', ref: 'node:y', thread: 't-other' }, 90), said('run', { role: 'worker', ref: 'node:x' }, 5)), records);
+    const second = await other.look({ FAKE_LIVE: '1' });
+    assert.deepEqual(shown(other), []);
+    assert.match(second.said.actions.join('\n'), /Neither a thread nor a run of this agent is recorded/);
   });
 });
 
