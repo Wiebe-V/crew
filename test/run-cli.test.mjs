@@ -165,7 +165,7 @@ describe('crew run --dry-run', { concurrency: 3 }, () => {
       child.kill();
       await ended;
     }
-    assert.match(out, /Next look at .* UTC/);
+    assert.match(out, /next look at .* UTC/);
     assert.deepEqual(writes(m), []);
   });
 

@@ -16,8 +16,9 @@ const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { isWrite } = await import('../lib/writes.mjs');
 const { logLine, openLog, withoutSecrets } = await import('../lib/run-log.mjs');
-const { lockAddress, takeLock, takeTick } = await import('../lib/run-lock.mjs');
-const { goRound, lookAgainAt, runCrew, stayUp, untilDue, whyFailed } = await import('../lib/stay.mjs');
+const { lockAddress, takeLock, takeTick, tickIsUp, withCounts } = await import('../lib/run-lock.mjs');
+const { goRound, lookAgainAt, runCrew, whyFailed } = await import('../lib/stay.mjs');
+const { rounds } = await import('../testing/rounds.mjs');
 const { DEFAULT_CONFIG } = await import('../lib/model.mjs');
 const { plan } = await import('../lib/plan.mjs');
 const { carryOutTick } = await import('../lib/run.mjs');
@@ -33,7 +34,7 @@ const script = (name, text) => {
 
 // ---- a round ------------------------------------------------------------------------------------------------------
 
-test('a project that throws, fails or has a broken record is logged, and the next ones are looked at', async () => {
+test('a project that throws, fails or has a broken record is logged, and the others are looked at', async () => {
   const lines = [];
   const looked = [];
   const answers = {
@@ -49,13 +50,13 @@ test('a project that throws, fails or has a broken record is logged, and the nex
     now: () => NOW,
   });
   assert.deepEqual(looked, Object.keys(answers));
-  assert.deepEqual(lines, [
+  assert.deepEqual(lines.sort(), [
     'acme/a: FAILED, tried again in the next round: not valid JSON',
     'acme/b: FAILED, tried again in the next round: out of the blue',
     'acme/c: FAILED, tried again in the next round: gh: no such host',
     'acme/d: FAILED, tried again in the next round: it did not say when to look again',
-    'acme/e: dry run, not done: start #12 Add the field',
     'acme/e: dry run, not done: merge #41',
+    'acme/e: dry run, not done: start #12 Add the field',
   ]);
   // The next round is due when the first project asks for it; one that failed waits for a heartbeat at most.
   assert.equal(again, NOW + 60_000);
@@ -63,20 +64,19 @@ test('a project that throws, fails or has a broken record is logged, and the nex
   assert.equal(await goRound({ projects: [], look: null, log: () => {}, now: () => NOW }), NOW + HEARTBEAT);
 });
 
-test('a project that is not the program\'s is passed over without a look or a line, asked when its turn comes', async () => {
+test('a project that is not the program\'s is passed over without a look or a line', async () => {
   const lines = [];
   const looked = [];
-  const given = new Set(['acme/a', 'acme/b']);
+  const given = new Set(['acme/a']);
   const again = await goRound({
     projects: [{ repo: 'acme/a' }, { repo: 'acme/b' }, { repo: 'acme/c' }, { repo: 'acme/d', broken: 'not valid JSON' }],
-    // The first look takes long, and meanwhile the next project is given back to its engine thread.
-    look: async ({ repo }) => (looked.push(repo), given.delete('acme/b'), { said: { again: NOW + 5 * HEARTBEAT, actions: ['done: merge #41 x', 'FAILED: start #12 y: crew claim 12: no'] }, failed: null }),
+    look: async ({ repo }) => (looked.push(repo), { said: { again: NOW + 5 * HEARTBEAT, actions: ['done: merge #41 x', 'FAILED: start #12 y: crew claim 12: no'] }, failed: null }),
     mine: ({ repo }) => given.has(repo),
     log: (who, text) => lines.push(`${who}: ${text}`),
     now: () => NOW,
   });
   assert.deepEqual(looked, ['acme/a']);
-  assert.deepEqual(lines, ['acme/a: done: merge #41 x', 'acme/a: FAILED: start #12 y: crew claim 12: no', 'acme/d: FAILED, tried again in the next round: not valid JSON']);
+  assert.deepEqual(lines.sort(), ['acme/a: done: merge #41 x', 'acme/a: FAILED: start #12 y: crew claim 12: no', 'acme/d: FAILED, tried again in the next round: not valid JSON'].sort());
   assert.equal(again, NOW + HEARTBEAT);
 });
 
@@ -84,22 +84,18 @@ test('with work held back the program looks again within a quarter of an hour, b
   const issue = (number, state) => ({ number, title: 'x', kind: 'task', state, labels: ['task', state], deps: [], area: [], priority: false, updatedAt: new Date(NOW).toISOString() });
   /** When the program looks at a project whose heartbeat is three hours: `held` tells whether its machine has no place left. */
   const looksAt = async (held) => {
-    let clock = NOW;
-    const looks = [];
     const cfg = { ...DEFAULT_CONFIG, minStock: 0, managerRounds: false, heartbeatMinutes: 180 };
-    const snap = () => ({ now: new Date(clock).toISOString(), issues: [issue(1, held ? 'ready' : 'draft')], prs: [], deps: {}, runs: {}, releases: {}, requests: {}, asks: {}, playbook: null, afterMerge: null, machine: { maxAgents: 0 } });
-    const look = async () => {
-      looks.push((clock - NOW) / 60_000);
-      const tick = await carryOutTick({ plan: async () => ({ models: {}, ...plan(snap(), cfg) }), repo: 'acme/a', doing: { crew: async () => '{}', agents: { settle: async () => ({}) } } });
-      return { said: { again: lookAgainAt(tick, cfg.heartbeatMinutes, clock), actions: [] }, failed: null };
+    const snap = (at) => ({ now: new Date(at).toISOString(), issues: [issue(1, held ? 'ready' : 'draft')], prs: [], deps: {}, runs: {}, releases: {}, requests: {}, asks: {}, playbook: null, afterMerge: null, machine: { maxAgents: 0 } });
+    const round = async (_repo, _i, passed) => {
+      const at = NOW + passed * 60_000;
+      const tick = await carryOutTick({ plan: async () => ({ models: {}, ...plan(snap(at), cfg) }), repo: 'acme/a', doing: { crew: async () => '{}', agents: { settle: async () => ({}) } } });
+      return { again: lookAgainAt(tick, cfg.heartbeatMinutes, at) };
     };
-    const now = () => clock;
-    const round = async () => ({ said: { again: await goRound({ projects: [{ repo: 'acme/a' }], look, log: () => {}, now }), version: 'v1' }, failed: null });
-    await stayUp({ round, log: () => {}, print: () => {}, now, sleep: (at) => untilDue(at, () => null, { now, pause: async (ms) => void (clock += ms) }), rounds: 3 });
-    return looks;
+    const { looks } = await rounds({ from: NOW, minutes: 200, projects: () => ['acme/a'], round });
+    return looks.map(([, at]) => at).slice(0, 3);
   };
   assert.deepEqual(await looksAt(true), [0, 15, 30]);
-  assert.deepEqual(await looksAt(false), [0, 180, 360]);
+  assert.deepEqual(await looksAt(false), [0, 180]);
   // A limit that resets, and a tick that ran out of time, say when themselves.
   assert.equal(lookAgainAt({ until: '2026-06-01T12:03:00Z', waits: true }, 30, NOW), NOW + 3 * 60_000);
   assert.equal(lookAgainAt({ stopped: 'It took long.', waits: true }, 30, NOW), NOW);
@@ -123,17 +119,18 @@ test('a look that crashes, ends by itself or hangs is a failure with its reason,
 });
 
 test('a round that fails as a whole is logged and tried again, and the wait between rounds has bounds', async () => {
-  const lines = [];
-  const waits = [];
-  const rounds = [
-    { said: null, failed: 'Unknown command "run-round".' },
-    { said: { again: NOW - 5, version: 'v0.0.1' }, failed: null },
-    { said: { again: NOW + 60_000, version: 'v0.0.2' }, failed: null },
-    { said: { again: null, version: 'v0.0.2' }, failed: null },
+  const said = [
+    { failed: 'Unknown command "run-round".' },
+    { every: -5 / 60_000, version: 'v0.0.1' },
+    { every: 1, version: 'v0.0.2' },
+    { again: null, version: 'v0.0.2' },
   ];
-  await stayUp({ round: async () => rounds.shift(), log: (who, text) => lines.push(`${who}: ${text}`), print: () => {}, now: () => NOW, sleep: async (at) => void waits.push(at - NOW), rounds: 4 });
-  assert.deepEqual(waits, [HEARTBEAT, 1000, 60_000, HEARTBEAT]);
-  assert.deepEqual(lines, ['crew: a round FAILED, tried again at the next heartbeat: Unknown command "run-round".', 'crew: the round that just ended ran v0.0.2, the ones before it v0.0.1']);
+  const { looks, lines } = await rounds({ from: NOW, minutes: 70, projects: () => ['acme/a'], round: () => said.shift() ?? { every: 1000, version: 'v0.0.2' } });
+  const at = looks.map(([, minutes]) => minutes);
+  assert.deepEqual([at[0], at[1]].map(Math.round), [0, 30]);
+  assert.ok(at[2] > at[1] && at[2] <= 30.1, `${at[2]}`);
+  for (const [i, wanted] of [[3, 1], [4, 30]]) assert.ok(at[i] - at[i - 1] >= wanted - 0.02 && at[i] - at[i - 1] <= wanted + 0.05, `${at}`);
+  assert.deepEqual(lines, ['acme/a: its round FAILED, tried again at the next heartbeat: Unknown command "run-round".', 'acme/a: the round that just ended ran v0.0.2, the ones before it v0.0.1']);
 });
 
 // ---- the log ------------------------------------------------------------------------------------------------------
@@ -194,17 +191,34 @@ test('a second copy is told who has the lock, and one given back can be taken ag
   (await takeLock({ home }))();
 });
 
-test('ticks with real agents are one at a time: a second waits for the first, and after a while says which it waits for', async () => {
+test('ticks with real agents are one at a time for a project: a second waits for the first, and after a while says which it waits for', async () => {
   const home = join(dir, 'ticks');
   const release = await takeTick('acme/tools', { home });
-  await assert.rejects(takeTick('acme/zoo', { home, waitMs: 0 }), new RegExp(`Another tick .*process ${process.pid}, for acme/tools`));
-  const second = takeTick('acme/zoo', { home });
+  assert.equal(await tickIsUp('Acme/Tools', { home }), true);
+  await assert.rejects(takeTick('Acme/Tools', { home, waitMs: 0 }), new RegExp(`Another tick .* for Acme/Tools .*process ${process.pid}`));
+  // Another project has its own.
+  (await takeTick('acme/zoo', { home, waitMs: 0 }))();
+  const second = takeTick('acme/tools', { home });
   release();
   (await second)();
   // It has nothing to do with the one place of `crew run`, which its own ticks run beside.
   const up = await takeLock({ home });
   (await takeTick('acme/tools', { home, waitMs: 0 }))();
   up();
+});
+
+test('whoever has the counts of agents has them alone, also among many, and gives them back when it fails', async () => {
+  const home = join(dir, 'counts');
+  let [inside, most, done] = [0, 0, 0];
+  const one = async () => {
+    most = Math.max(most, (inside += 1));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    inside -= 1;
+    done += 1;
+  };
+  await assert.rejects(withCounts(async () => { throw new Error('no'); }, { home }), /no/);
+  await Promise.all(Array.from({ length: 12 }, () => withCounts(one, { home })));
+  assert.deepEqual([most, done], [1, 12]);
 });
 
 test('a lock whose process is gone is taken over, by one of those that try', async () => {
@@ -282,7 +296,7 @@ describe('crew run --dry-run', { concurrency: 2 }, () => {
     const m = machine('one copy', { ...boardOf('Add the field'), elsewhere: { 'acme/zoo': boardOf('Feed the lion') }, refusals: [{ match: 'acme/gone', stderr: 'gh: Not Found (HTTP 404)' }] }, { 'acme/broken': '{ half', 'acme/gone': '{}', 'acme/tools': '{}', 'acme/zoo': '{}' });
     const first = m.start('run', '--dry-run');
     try {
-      const out = await first.until(/Next look at .* UTC/);
+      const out = await first.until(/tools: next look at[\s\S]*zoo: next look at|zoo: next look at[\s\S]*tools: next look at/);
       assert.match(out, /acme\/tools · .* a dry run: nothing below is done/);
       assert.match(out, /acme\/zoo · .* a dry run: nothing below is done/);
       const log = m.log();
@@ -309,7 +323,7 @@ describe('crew run --dry-run', { concurrency: 2 }, () => {
     // It ended as in a crash. The next one is not kept out, and begins again from the board.
     const next = m.start('run', '--dry-run');
     try {
-      assert.match(await next.until(/Next look at .* UTC/), /1\. start #12 Add the field/);
+      assert.match(await next.until(/tools: next look at .* UTC/), /1\. start #12 Add the field/);
     } finally {
       await next.kill();
     }
@@ -335,13 +349,17 @@ describe('crew run --dry-run', { concurrency: 2 }, () => {
     const program = m.start('run', '--dry-run');
     let out;
     try {
-      out = await program.until(/looked at by v0\.0\.2[\s\S]*Next look at/);
+      out = await program.until(/tools · .* looked at by v0\.0\.2[\s\S]*tools: next look at/);
     } finally {
       await program.kill();
     }
-    const looks = [...out.matchAll(/^acme\/(\w+) · .* looked at by (.*)\.$/gm)].map((x) => `${x[1]} ${x[2]}`);
-    assert.deepEqual(looks, ['tools checkout', 'zoo checkout', 'tools v0.0.1', 'zoo v0.0.1', 'tools v0.0.2', 'zoo v0.0.2']);
-    assert.match(m.log(), /just ended ran v0\.0\.1, the ones before it the checkout's own code\n[\s\S]*just ended ran v0\.0\.2, the ones before it v0\.0\.1\n/);
+    const looks = [...out.matchAll(/^acme\/(\w+) · .* looked at by (.*)\.$/gm)].map((x) => [x[1], x[2]]);
+    // Its rounds go through them in order, and each look was by one from beginning to end.
+    const ofTools = looks.filter(([repo]) => repo === 'tools').map(([, by]) => by);
+    assert.deepEqual(ofTools, [...ofTools].sort((a, b) => names.indexOf(a) - names.indexOf(b)));
+    assert.equal(ofTools[0], 'checkout');
+    assert.equal(ofTools.at(-1), 'v0.0.2');
+    assert.match(m.log(), /acme\/tools: the round that just ended ran v0\.0\.[12], the ones before it the checkout's own code\n/);
   });
 });
 

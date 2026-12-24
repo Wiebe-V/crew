@@ -1,13 +1,14 @@
 // T3 Code's `t3` as the tests of the real command see it: it starts what it is told to, and logs each call. Not a test
 // itself. `fakeT3(folder)` makes the program, for T3CODE_CLI_PATH; FAKE_T3_LOG says where to log, and FAKE_T3_REFUSES is
-// what every call answers instead. FAKE_T3_SAYS is what a helper answers, by the tool it is to call, and FAKE_T3_AWAY why no
+// what every call answers instead, FAKE_T3_REFUSES_START what a start does. FAKE_T3_SAYS is what a helper answers, by the tool it is to call, and FAKE_T3_AWAY why no
 // agent starts on another machine; the only one that is linked is LINKED. FAKE_T3_ENDED holds the threads
-// of agents that ended, each with what it said (`{ <thread>: ["...", ...] }`); every other agent is at work. FAKE_T3_HANGS names a call that is taken and not answered for some seconds, as `workflow start`,
+// of agents that ended, each with what it said (`{ <thread>: ["...", ...] }`); every other agent is at work. FAKE_T3_HANGS names a call that is taken and not answered for some seconds, or with FAKE_HANGS_UNTIL until that file is there, as `workflow start`,
 // and with FAKE_T3_HANGS_AT only when its arguments hold that text.
 // A helper opens the thread `opened-idle` for an agent; FAKE_T3_LISTED holds the threads of the project, as JSON.
 import { appendFileSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { hang } from './hang.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 
@@ -62,9 +63,10 @@ function answer(args) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
   appendFileSync(process.env.FAKE_T3_LOG, `${JSON.stringify({ args, input: args.includes('-') ? readFileSync(0, 'utf8') : null })}\n`);
-  if (process.env.FAKE_T3_HANGS === args.slice(0, 2).join(' ') && args.join(' ').includes(process.env.FAKE_T3_HANGS_AT ?? '')) await new Promise((resolve) => setTimeout(resolve, 5000));
-  if (process.env.FAKE_T3_REFUSES) {
-    process.stderr.write(`${process.env.FAKE_T3_REFUSES}\n`);
+  if (process.env.FAKE_T3_HANGS === args.slice(0, 2).join(' ') && args.join(' ').includes(process.env.FAKE_T3_HANGS_AT ?? '')) await hang();
+  const refusal = process.env.FAKE_T3_REFUSES ?? (args[0] === 'workflow' && args[1] === 'start' ? process.env.FAKE_T3_REFUSES_START : undefined);
+  if (refusal) {
+    process.stderr.write(`${refusal}\n`);
     process.exitCode = 1;
   } else process.stdout.write(JSON.stringify(answer(args)));
 }

@@ -446,7 +446,8 @@ describe('an action that is under way when the engine goes to the other machine'
     assert.match(r.stopped, /GitHub does not answer/);
     const fine = await taken();
     const failed = await tick(fine.g, fine.b, STAND_IN, fine.held, away, 'never', async () => {}, { fails: true });
-    assert.deepEqual(failed.made.slice(2, 4).map((c) => c.split(' --reason')[0]), ['release 12', 'host down attic']);
+    // The next task begins while this one waits for its agent, so its commands may stand in between.
+    assert.deepEqual(failed.made.map((c) => c.split(' --reason')[0]).filter((c) => /^(release 12|host down)/.test(c)).slice(0, 2), ['release 12', 'host down attic']);
   });
 });
 

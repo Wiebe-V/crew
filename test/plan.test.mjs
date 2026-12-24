@@ -1901,6 +1901,23 @@ test('a task being stopped is not merged, reviewed, checked or started meanwhile
   assert.deepEqual(ready.actions[0].refs, []);
 });
 
+test('the reviewer of a cancelled task keeps its place until it is stopped, also one that was only reserved', () => {
+  const cancel = requests({ cancel: [{ at: ago(1) }] });
+  const under = (run, over, machine = {}) => plan(snap({ issues: [task(1, 'in-review'), task(2, 'ready')], prs: [pr(10, 1, { review: { state: 'PENDING', at: ago(5) }, reviewRuns: [{ role: 'reviewer', sha: 'sha10', at: ago(5), ...run }] })], requests: { 1: cancel }, machine }), cfg(over));
+  for (const run of [{ ref: 'r' }, { ref: null }, { ref: 'r', at: ago(5000) }]) {
+    for (const [over, machine] of [[{}, { maxAgents: 1 }], [{ maxAgents: 1 }, {}]]) {
+      const p = under(run, over, machine);
+      assert.deepEqual(kinds(p), ['stop:1']);
+      // The count the other projects go by.
+      assert.deepEqual([p.running.agents, p.running.counts.reviewers, p.running.starting], [1, 1, 0]);
+    }
+  }
+  assert.deepEqual(kinds(under({ ref: 'r' }, {}, { maxAgents: 2 })), ['stop:1', 'start:2']);
+  // Stopped: its pull request is closed, and the place is free.
+  const after = plan(snap({ issues: [task(1, 'draft'), task(2, 'ready')], requests: { 1: requests({ ...cancel, stopped: [{ at: ago(0) }] }) }, machine: { maxAgents: 1 } }), cfg());
+  assert.deepEqual(kinds(after), ['start:2']);
+});
+
 test('stopping and redirecting are not held by a pause', () => {
   const p = plan(snap({ issues: [task(1, 'in-progress')], runs: working, requests: { 1: requests({ cancel: [{ at: ago(1) }] }) }, machine: { paused: { at: ago(60) } } }), cfg());
   assert.deepEqual(kinds(p), ['stop:1']);

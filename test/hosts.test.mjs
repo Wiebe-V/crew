@@ -356,6 +356,14 @@ test('a stop says for each agent which machine it is on, and names none when one
   assert.equal(stop(TAG, { host: 'cccccccccccc' }).host, null);
 });
 
+test('the reviewer of a cancelled task keeps its place on the host it is on until it is stopped', () => {
+  const cancel = { cancel: [{ at: ago(1), reason: 'no' }], stopped: [], steer: [], steered: [] };
+  const board = (maxAgents) => plan(snap({ issues: [task(2, 'in-review'), task(3, 'ready')], prs: [pr(20, 2, { review: { state: 'PENDING', at: ago(5) }, reviewRuns: [{ role: 'reviewer', ref: 'r', thread: 'tr', sha: 'sha20', at: ago(5), host: TAG }] })], requests: { 2: cancel }, hosts: [host({ maxAgents })], machine: { maxAgents: 0 } }), cfg());
+  const full = board(1);
+  assert.deepEqual([where(full), full.running.hosts[0].agents, full.running.hosts[0].reviewers], [['stop:20@box'], 1, 1]);
+  assert.deepEqual(where(board(2)), ['stop:20@box', 'start:3@box']);
+});
+
 test('a rework whose thread is on a host that is down, or gone from the settings, is placed again', () => {
   const rejected = pr(40, 4, { review: { state: 'FAILURE', at: ago(5) }, verdicts: [{ result: 'reject', sha: 'sha40', at: ago(5) }] });
   const board = { issues: [task(4, 'in-review')], prs: [rejected], runs: { 4: [worker(4, TAG)] } };

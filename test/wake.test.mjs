@@ -15,7 +15,8 @@ process.env.CREW_HOME = join(dir, 'home');
 const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
 const { BOOT_PROMPT, KIT, TICK_PROMPT, wakeStep } = await import('../lib/briefs.mjs');
 const { EVERY, takeLock, whoIsUp } = await import('../lib/run-lock.mjs');
-const { WAKE_EVERY_MS, stayUp, untilDue } = await import('../lib/stay.mjs');
+const { WAKE_EVERY_MS } = await import('../lib/stay.mjs');
+const { rounds } = await import('../testing/rounds.mjs');
 const { leaveWake, takeWake } = await import('../lib/wake.mjs');
 
 const NOW = Date.parse('2026-06-01T12:00:00Z');
@@ -44,79 +45,64 @@ test('a sign that cannot be taken away does not stop the program, nor hide the n
 // ---- the loop -----------------------------------------------------------------------------------------------------
 
 /**
- * The program's loop on a clock of its own, with real signs. `during[i]()` happens in round i. `events` are
- * `[minutes, what]`, done while the loop waits. A round `takes` that many minutes, and
- * asks for the next after `every`, or `wokenEvery` when it was for a project that was woken. Gives what each round looked at, and when.
+ * The program's loop on a clock of its own, with real signs, for two projects. `during[i]()` happens in the i-th round.
+ * `events` are `[minutes, what]`. Gives what each round looked at, and when, for as long as `minutes`.
  */
-async function loop({ rounds, during = {}, events = [], every = 30, wokenEvery = every, takes = 0, only = null }) {
-  let clock = NOW;
-  const looks = [];
-  const lines = [];
-  const pause = async (ms) => {
-    clock += ms;
-    while (events.length && clock >= NOW + events[0][0] * MINUTE) events.shift()[1]();
-  };
-  const wake = () => takeWake(only);
-  await stayUp({
-    round: async (woken) => {
-      looks.push([woken ?? 'all', (clock - NOW) / MINUTE]);
-      during[looks.length - 1]?.();
-      clock += takes * MINUTE;
-      return { said: { again: clock + (woken ? wokenEvery : every) * MINUTE, version: 'v0.0.1' }, failed: null };
-    },
-    log: (who, text) => lines.push(`${who}: ${text}`),
-    print: () => {},
-    wake,
-    now: () => clock,
-    sleep: (at) => (looks.length < rounds ? untilDue(at, wake, { now: () => clock, pause }) : null),
-    rounds,
-  });
-  return { looks, lines };
-}
+const loop = ({ minutes, during = {}, events, every = 30, takes = 0, only = null }) =>
+  rounds({ from: NOW, minutes, events, projects: () => (only ? [only] : ['acme/tools', 'acme/zoo']), wake: () => takeWake(only), round: (repo, i) => (during[i]?.(), { every, takes }) });
+const SOON = WAKE_EVERY_MS / MINUTE;
+const START = [['acme/tools', 0], ['acme/zoo', 0]];
 
-test('the loop notices a wake within seconds, looks at that project alone, and the round over all keeps its time', async () => {
-  const { looks, lines } = await loop({ rounds: 3, events: [[10, () => leaveWake('acme/zoo')]] });
-  assert.deepEqual(looks.map(([what]) => what), ['all', 'acme/zoo', 'all']);
+test('the loop notices a wake within seconds, looks at that project alone, and the others keep their time', async () => {
+  const { looks, lines } = await loop({ minutes: 41, events: [[10, () => leaveWake('acme/zoo')]] });
   assert.ok(WAKE_EVERY_MS <= 5000);
-  assert.ok(looks[1][1] >= 10 && looks[1][1] <= 10 + WAKE_EVERY_MS / MINUTE, `noticed at ${looks[1][1]}`);
-  // Due 30 minutes after the first round, not 30 after the wake.
-  assert.equal(looks[2][1], 30);
+  assert.deepEqual(looks.map(([repo]) => repo), ['acme/tools', 'acme/zoo', 'acme/zoo', 'acme/tools', 'acme/zoo']);
+  assert.ok(looks[2][1] >= 10 && looks[2][1] <= 10 + SOON, `noticed at ${looks[2][1]}`);
+  // Due 30 minutes after its own look, whatever happened to the other.
+  assert.equal(looks[3][1], 30);
+  assert.ok(looks[4][1] >= 40);
   assert.deepEqual(lines, ['acme/zoo: woken']);
 });
 
-test('a wake given during a round leads to one more round, and several at once lead to one', async () => {
+test('a wake given during a round leads to one more round of that project after it, and several at once lead to one', async () => {
   const several = () => [1, 2, 3].forEach(() => leaveWake('acme/tools'));
-  // In the round over all, then again in the round that wake led to, and nothing after that until all are due.
-  const { looks } = await loop({ rounds: 4, during: { 0: several, 1: several } });
-  assert.deepEqual(looks, [['all', 0], ['acme/tools', 0], ['acme/tools', 0], ['all', 30]]);
+  const { looks } = await loop({ minutes: 29, takes: 5, during: { 0: several, 2: several } });
+  assert.deepEqual(looks.slice(0, 2), START);
+  assert.deepEqual(looks.slice(2).map(([repo, at]) => [repo, Math.floor(at)]), [['acme/tools', 5], ['acme/tools', 10]]);
 });
 
 test('wakes of two projects lead to a look at each', async () => {
-  const { looks } = await loop({ rounds: 4, during: { 0: () => ['acme/zoo', 'acme/tools'].forEach(leaveWake) } });
-  assert.deepEqual(looks.map(([what]) => what).sort(), ['acme/tools', 'acme/zoo', 'all', 'all']);
-  assert.equal(looks[3][1], 30);
+  const { looks } = await loop({ minutes: 20, events: [[10, () => ['acme/zoo', 'acme/tools'].forEach(leaveWake)]] });
+  assert.deepEqual(looks.slice(2).map(([repo]) => repo).sort(), ['acme/tools', 'acme/zoo']);
 });
 
-test('a round over all answers the wakes from before it, and one kept to a project leaves those of others', async () => {
+test('the first round answers the wakes from before it, and one kept to a project leaves those of others', async () => {
   leaveWake('acme/tools');
   leaveWake('acme/zoo');
-  assert.deepEqual((await loop({ rounds: 2, only: 'acme/tools' })).looks, [['all', 0], ['all', 30]]);
+  assert.deepEqual((await loop({ minutes: 31, only: 'acme/tools' })).looks, [['acme/tools', 0], ['acme/tools', 30]]);
   assert.equal(takeWake(), 'acme/zoo');
   leaveWake('acme/zoo');
-  assert.deepEqual((await loop({ rounds: 2 })).looks, [['all', 0], ['all', 30]]);
+  assert.deepEqual((await loop({ minutes: 29 })).looks, START);
   assert.equal(takeWake(), null);
 });
 
-test('a project that is woken again and again does not keep the others from their turn', async () => {
-  const again = () => leaveWake('acme/tools');
-  const { looks } = await loop({ rounds: 4, takes: 20, during: { 0: again, 1: again, 2: again } });
-  // All were due at 50, in the middle of the third round.
-  assert.deepEqual(looks, [['all', 0], ['acme/tools', 20], ['acme/tools', 40], ['all', 60]]);
+test('a project whose round hangs keeps no other from being looked at, when that is due or woken, and has no second round itself', async () => {
+  const wakes = () => ['acme/tools', 'acme/zoo'].forEach(leaveWake);
+  const { looks } = await rounds({ from: NOW, minutes: 100, events: [[45, wakes]], projects: () => ['acme/tools', 'acme/zoo'], wake: () => takeWake(), round: (repo) => ({ takes: repo === 'acme/tools' ? Infinity : 0 }) });
+  assert.deepEqual(looks.map(([repo, at]) => [repo, Math.floor(at)]), [['acme/tools', 0], ['acme/zoo', 0], ['acme/zoo', 30], ['acme/zoo', 45], ['acme/zoo', 75]]);
 });
 
-test('a woken project that asks to be looked at sooner than the others are due gets that', async () => {
-  const { looks } = await loop({ rounds: 3, every: 30, wokenEvery: 5, events: [[10, () => leaveWake('acme/zoo')]] });
-  assert.deepEqual(looks, [['all', 0], ['acme/zoo', 10], ['all', 15]]);
+test('a question that is slow to be answered holds up no look and is not asked twice at once', async () => {
+  const asked = [];
+  const { looks } = await rounds({ from: NOW, minutes: 29, events: [[10, () => leaveWake('acme/zoo')]], projects: () => ['acme/tools', 'acme/zoo'], wake: () => takeWake(), round: (repo) => (repo === 'acme/tools' ? { asks: { [repo]: { seen: 'x', from: NOW } } } : {}), ask: (repo) => (asked.push(repo), new Promise((resolve) => setTimeout(() => resolve({ said: null, failed: null }), 0))) });
+  assert.equal(looks.length, 3);
+  assert.ok(asked.length && asked.every((repo) => repo === 'acme/tools'));
+});
+
+test('a project that is new is looked at at once, one whose record is gone no more, and a wake without a record leads to one look', async () => {
+  let names = ['acme/tools'];
+  const { looks } = await rounds({ from: NOW, minutes: 80, events: [[10, () => (names = ['acme/tools', 'acme/new'])], [20, () => (names = ['acme/new'])], [50, () => leaveWake('acme/other')]], projects: () => names, wake: () => takeWake(), round: () => ({}) });
+  assert.deepEqual(looks.map(([repo, at]) => [repo, Math.floor(at)]), [['acme/tools', 0], ['acme/new', 10], ['acme/new', 40], ['acme/other', 50], ['acme/new', 70]]);
 });
 
 // ---- the words ----------------------------------------------------------------------------------------------------
@@ -234,7 +220,7 @@ describe('crew wake', { concurrency: 2 }, () => {
     const until = reading(child);
     const count = (out, re) => out.match(re)?.length ?? 0;
     try {
-      await until((out) => count(out, /Next look at/g) === 1);
+      await until((out) => count(out, /next look at/g) === 2);
       const before = m.calls().length;
       await new Promise((resolve) => setTimeout(resolve, 3 * WAKE_EVERY_MS));
       assert.equal(m.calls().length, before, 'looking for a wake asked GitHub something');
@@ -242,7 +228,7 @@ describe('crew wake', { concurrency: 2 }, () => {
       const from = Date.now();
       const r = await m.json('wake', '--repo', 'acme/zoo');
       assert.match(r.next, new RegExp(`\\(process ${child.pid}\\) is a dry run`));
-      const out = await until((text) => count(text, /Next look at/g) === 2);
+      const out = await until((text) => count(text, /next look at/g) === 3);
       assert.deepEqual([count(out, /^acme\/zoo · /gm), count(out, /^acme\/tools · /gm)], [2, 1]);
       assert.deepEqual(m.signs(), []);
       // Noticed by the wake, not by the next heartbeat half an hour later, which `until` does not wait for. How soon the

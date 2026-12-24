@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { KIT } from '../lib/briefs.mjs';
 import { LimitError } from '../lib/limits.mjs';
-import { afterFailedStart, afterLook } from '../lib/plan.mjs';
+import { DEFAULT_CONFIG } from '../lib/model.mjs';
+import { afterFailedStart, afterLook, plan } from '../lib/plan.mjs';
 import { actionLines, carryOut, carryOutTick, closingSteps, forBoard, loadSteps, stepLines, stepText, stepsOf, tickText, wordsForBoard } from '../lib/run.mjs';
 import { CrewError } from '../lib/sh.mjs';
 
@@ -357,7 +358,7 @@ test('come-back only waits, and the tick ends there', async () => {
 // ---- a whole tick ---------------------------------------------------------------------------------------------------------
 
 /** Does a tick over these plans, one after another. Returns what it gave, the crew commands it ran and what it said. */
-async function ticking(plans, { fails = () => null, stop, agents = {} } = {}) {
+async function ticking(plans, { fails = () => null, stop, agents = {}, places = {} } = {}) {
   const commands = [];
   const said = [];
   const given = [];
@@ -370,7 +371,7 @@ async function ticking(plans, { fails = () => null, stop, agents = {} } = {}) {
     },
     agents: { settle: async () => ({}), ...agents },
   };
-  const result = await carryOutTick({ plan: async (_, ended) => (given.push([...ended]), { models, notes: [], ...plans.shift() }), repo: 'acme/tools', doing, stop, say: async (lines) => void said.push(lines) });
+  const result = await carryOutTick({ plan: async (_, ended) => (given.push([...ended]), { models, notes: [], ...plans.shift() }), repo: 'acme/tools', doing, stop, say: async (lines) => void said.push(lines), ...places });
   return { ...result, commands, said, given };
 }
 const chore = (key) => ({ do: 'chore', key });
@@ -427,6 +428,118 @@ test('whoever listens knows after each action what was done, and which one a tic
     ['done: chore a', 'FAILED: chore b: the tick was cut off in the middle of this'],
     ['done: chore a', 'done: chore b'],
   ]);
+});
+
+/** Something to wait for, and what ends the wait. */
+const held = () => {
+  let end;
+  return { until: new Promise((resolve) => (end = resolve)), end: () => end() };
+};
+const start = (issue) => ({ do: 'start', issue, title: 'x' });
+
+test('while one action waits for an agent the next begins, and their crew commands stay one after another, in the order of the plan', async () => {
+  const slow = held();
+  let atOnce = 0;
+  const commands = [];
+  const doing = {
+    crew: async (args) => {
+      assert.equal((atOnce += 1), 1, 'two crew commands at once');
+      await new Promise((resolve) => setImmediate(resolve));
+      atOnce -= 1;
+      commands.push(args.slice(0, 2).join(' '));
+      return JSON.stringify({ at: RESERVED, merged: false });
+    },
+    agents: {
+      settle: async () => ({}),
+      stop: async () => (await slow.until, {}),
+      // The helper that stops #9 ends only once the last of the others has started.
+      start: async ({ title }) => (title.startsWith('#14') && slow.end(), { ref: `r${title}`, thread: 't' }),
+    },
+  };
+  const plans = [[{ do: 'stop', issue: 9, title: 'x', refs: ['r'] }, merging, start(13), start(14)]];
+  const plan = async () => ({ models, notes: [], actions: plans.shift() ?? [] });
+  const { done } = await carryOutTick({ plan, repo: 'acme/tools', doing });
+  assert.deepEqual(actionLines(done), ['done: stop #9 x', 'done: merge #40 x', 'done: start #13 x', 'done: start #14 x']);
+  assert.deepEqual(commands.filter((c) => c === 'claim 13' || c === 'claim 14'), ['claim 13', 'claim 14', 'claim 13', 'claim 14']);
+  assert.ok(commands.indexOf('stopped 9') > commands.indexOf('claim 14'), commands.join(', '));
+});
+
+test('the place of a stopped agent is used in the same tick, and never before that agent is gone', async () => {
+  const at = '2026-01-01T12:00:00.000Z';
+  const early = '2026-01-01T11:55:00.000Z';
+  let [working, most] = [1, 1];
+  const issue = (number, state) => ({ number, title: 'x', kind: 'task', state, labels: ['task', state], deps: [], area: [], priority: false, updatedAt: early, createdAt: early });
+  const review = { number: 10, issue: 1, issues: [1], title: 'x', sha: SHA, isDraft: false, mergeable: 'MERGEABLE', checks: [], review: { state: 'PENDING', at: early }, reviewRuns: [{ role: 'reviewer', ref: 'r', sha: SHA, at: early }], verdicts: [] };
+  const board = { issues: [issue(1, 'in-review'), issue(2, 'ready')], prs: [review], requests: { 1: { cancel: [{ at: early, draft: true }], stopped: [], steer: [], steered: [] } } };
+  const commands = [];
+  const doing = {
+    crew: async (args) => {
+      commands.push(args.slice(0, 2).join(' '));
+      if (args[0] === 'stopped') Object.assign(board, { issues: [issue(1, 'draft'), board.issues[1]], prs: [], requests: {} });
+      if (args[0] === 'claim') board.issues[1] = issue(2, 'in-progress');
+      return JSON.stringify({ at: RESERVED });
+    },
+    agents: {
+      settle: async () => ({}),
+      look: async () => ({ state: 'working' }),
+      stop: async () => (await new Promise((resolve) => setTimeout(resolve, 30)), (working -= 1), {}),
+      start: async () => ((most = Math.max(most, (working += 1))), { ref: 'w', thread: 't' }),
+    },
+  };
+  const planned = async () => ({ models, ...plan({ repo: 'acme/tools', now: at, deps: {}, runs: {}, releases: {}, asks: {}, playbook: null, afterMerge: null, machine: { maxAgents: 1 }, ...board }, { ...DEFAULT_CONFIG, managerRounds: false }) });
+  const { done } = await carryOutTick({ plan: planned, repo: 'acme/tools', doing });
+  assert.deepEqual(actionLines(done), ['done: stop #10 x', 'done: start #2 x']);
+  assert.deepEqual([most, working], [1, 1]);
+  assert.ok(commands.indexOf('claim 2') > commands.indexOf('stopped 1'), commands.join(', '));
+});
+
+test('a stop leads to a new plan only when it stopped an agent', async () => {
+  const stop = async (more) => (await carry({ do: 'stop', issue: 12, title: 'x', refs: [], ...more })).again;
+  assert.deepEqual([await stop({ refs: ['r'] }), await stop({ unrecorded: [{ role: 'worker', reserved: RESERVED }] }), await stop({})], [true, true, false]);
+});
+
+test('when it cannot be told whether more may begin, those under way still end before the tick does', async () => {
+  let ended = false;
+  let asked = 0;
+  const agents = { stop: async () => (await new Promise((resolve) => setTimeout(resolve, 20)), (ended = true), {}) };
+  await assert.rejects(ticking([{ actions: [{ do: 'stop', issue: 9, title: 'x', refs: ['r'] }, chore('a')] }], { agents, stop: () => { if ((asked += 1) > 1) throw new Error('unreadable'); return null; } }), /unreadable/);
+  assert.equal(ended, true);
+});
+
+test('two actions about one task stay one after the other', async () => {
+  const calls = [];
+  const agents = {
+    message: async () => (calls.push('message'), await new Promise((resolve) => setTimeout(resolve, 20)), calls.push('sent'), { ref: 'r' }),
+    look: async () => (calls.push('look'), { state: 'working' }),
+  };
+  await ticking([{ actions: [{ do: 'steer', issue: 12, title: 'x', thread: 't', message: 'm' }, { do: 'check', role: 'worker', issue: 12, title: 'x', ref: 'r', thread: 't' }] }], { agents });
+  assert.deepEqual(calls, ['message', 'sent', 'look']);
+});
+
+test('a limit that one action meets lets those under way end, and nothing more begins', async () => {
+  const until = Date.parse('2026-01-01T13:00:00.000Z');
+  let ended = false;
+  const agents = { stop: async () => (await new Promise((resolve) => setTimeout(resolve, 20)), (ended = true), {}) };
+  const r = await ticking([{ actions: [{ do: 'stop', issue: 9, title: 'x', refs: ['r'] }, chore('a'), chore('b')] }], { agents, fails: (c) => (c === 'chore a' ? new LimitError({ limit: 'core', until }, until - 1000) : null) });
+  assert.deepEqual([ended, r.commands, r.until], [true, ['chore a', 'stopped 9'], '2026-01-01T13:00:00.000Z']);
+});
+
+test('a place is used when its action begins, and given back when no agent started and what was reserved is free again', async () => {
+  const placesOf = async (actions, options = {}) => {
+    const [used, back] = [[], []];
+    const places = { usePlace: (key) => (used.push(key), { key }), giveBackPlace: ({ key }) => void back.push(key) };
+    await ticking([{ actions }], { places, ...options, agents: { start: async ({ title }) => { if (title.includes('12')) throw new CrewError('no'); return { ref: 'r', thread: 't' }; }, openThread: async () => { throw new CrewError('no'); }, ungroup: async () => ({}), ...options.agents } });
+    return [used, back];
+  };
+  const reserved = { fails: () => null };
+  assert.deepEqual(await placesOf([{ ...start(12), reserved: RESERVED }, { ...start(13), reserved: RESERVED }, chore('a')], reserved), [['worker:12', 'worker:13'], ['worker:12']]);
+  // Not freed on the board: the next plan sees who has it.
+  assert.deepEqual(await placesOf([{ ...start(12), reserved: RESERVED }], { fails: (c) => (c.startsWith('release') ? 'GitHub is away' : null) }), [['worker:12'], []]);
+  // Its reservation stays until it lapses.
+  assert.deepEqual((await placesOf([{ do: 'round' }]))[1], []);
+  // Those of actions that never began are left for whoever ends the tick.
+  let asked = 0;
+  assert.deepEqual(await placesOf([{ ...start(13), reserved: RESERVED }, { ...start(14), reserved: RESERVED }], { stop: () => ((asked += 1) > 1 ? 'It took long.' : null) }), [['worker:13'], []]);
 });
 
 test('a tick that is to stop begins nothing more, the cleanup included, and says why', async () => {

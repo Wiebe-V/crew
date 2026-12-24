@@ -261,6 +261,9 @@ test('cancelling a job under review stops its reviewer', () => {
   const reviewing = record({ reviewRuns: [{ role: 'reviewer', ref: 'R1', report: REPORT, at: ago(10) }] });
   const p = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: reviewing }, requests: { 1: { cancel: [{ at: ago(1), reason: 'not now' }] } } }), cfg());
   assert.deepEqual(p.actions, [{ do: 'stop', issue: 1, title: 'job 1', refs: ['R1'], pr: null, draft: false, reason: 'not now' }]);
+  // Until then it keeps its place.
+  const full = plan(snap({ issues: [job(1, 'in-review'), task(2, 'ready')], jobs: { 1: reviewing }, requests: { 1: { cancel: [{ at: ago(1), reason: 'not now' }] } }, machine: { maxAgents: 1 } }), cfg());
+  assert.deepEqual([full.actions.map((a) => a.do), full.running.agents], [['stop'], 1]);
 });
 
 // ---- the brief and the vocabulary ---------------------------------------------------------------------------------

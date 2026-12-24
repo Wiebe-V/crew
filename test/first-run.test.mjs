@@ -159,7 +159,7 @@ describe('the first run', { concurrency: 3 }, () => {
   test('crew new and crew run take a first ready task to its merge, and before that say what to do', async () => {
     const m = machine();
     assert.deepEqual(readdirSync(join(m.home, '..')), []);
-    const none = await m.run(/Next look at/);
+    const none = await m.run(/There is no crew project/);
     assert.equal(linesWith(none, 'There is no crew project on this machine yet. Make one with `crew new <name>`').length, 1, none);
 
     const project = slashed(join(m.work, 'tools'));
@@ -170,7 +170,7 @@ describe('the first run', { concurrency: 3 }, () => {
     assert.deepEqual([doctor.ok, doctor.problems], [true, []]);
     assert.match(doctor.notes.join('\n'), /No checks configured/);
 
-    const empty = await m.run(/Next look at/);
+    const empty = await m.run(/next look at/);
     assert.equal(linesWith(empty, `nothing to do. Open a chat with your agent in ${project} and say what you want.`).length, 1, empty);
     assert.equal(m.agents().length, 0);
 
@@ -189,9 +189,8 @@ describe('the first run', { concurrency: 3 }, () => {
     for (const [more, words] of [[{}, GH_SIGNED_OUT], [{ FAKE_NO_GH: '1' }, GH_NOT_FOUND]]) {
       const refused = await m.crew(['new', 'tools'], more);
       assert.deepEqual([refused.code, refused.err], [1, `crew: ${words}\n`]);
-      const out = await m.run(/Next look at/, more);
+      const out = await m.run(/can stay open: it looks at a project as soon as there is one\./, more);
       assert.equal(linesWith(out, words).length, 1, out);
-      assert.match(out, /`crew run` can stay open: it looks again in 5 minutes\./);
       const doctor = await m.crew(['doctor', '--repo', 'acme/tools'], more);
       assert.equal(doctor.code, 1);
       assert.ok(doctor.err.includes(words), doctor.err);
@@ -209,8 +208,9 @@ describe('the first run', { concurrency: 3 }, () => {
       [{ FAKE_CLAUDE_STATUS: '{"loggedIn":false}' }, /Claude Code is not signed in.*Run `claude auth login`/],
     ];
     for (const [more, words] of cases) {
-      const out = await m.run(/Next look at/, more);
+      const out = await m.run(/next look at/, more);
       assert.equal(out.split('\n').filter((l) => words.test(l)).length, 1, out);
+      if (more === m.noClaude) assert.match(out, /`crew run` can stay open: it looks again in 5 minutes\./);
       const doctor = JSON.parse((await m.crew(['doctor', '--repo', 'acme/tools'], more)).out);
       assert.deepEqual([doctor.ok, doctor.problems.length], [false, 1]);
       assert.match(doctor.problems[0], words);

@@ -16,7 +16,8 @@ const { handInsSince } = await import('../lib/handed-in.mjs');
 const { DEFAULT_CONFIG, SIGN_LABEL, jobReportComment, marker } = await import('../lib/model.mjs');
 const { plan } = await import('../lib/plan.mjs');
 const { fetchSnapshot } = await import('../lib/snapshot.mjs');
-const { ASK_EVERY_MS, questions, stayUp, untilDue } = await import('../lib/stay.mjs');
+const { ASK_EVERY_MS, questions } = await import('../lib/stay.mjs');
+const { rounds } = await import('../testing/rounds.mjs');
 const { leaveWake, takeWake } = await import('../lib/wake.mjs');
 const { peopleOf } = await import('../lib/writers.mjs');
 
@@ -72,26 +73,19 @@ function project() {
  * Gives when each look was, what it planned, and every request of the questions between them.
  */
 async function during(p, { minutes, events = [], heartbeat = 30 }) {
-  let clock = NOW;
-  const left = [...events].sort((a, b) => a[0] - b[0]);
-  const passed = () => (clock - NOW) / MINUTE;
-  const looks = [];
   const plans = [];
   const asked = [];
-  const wake = () => takeWake(p.slug);
-  const pause = async (ms) => {
-    clock += ms;
-    while (left.length && passed() >= left[0][0]) left[0][1](left.shift()[0]);
-  };
-  const over = new Error('over');
-  await stayUp({
-    round: async () => {
-      if (passed() >= minutes) throw over;
-      looks.push(passed());
+  const { looks } = await rounds({
+    from: NOW,
+    minutes,
+    events: [...events].sort((a, b) => a[0] - b[0]),
+    projects: () => [p.slug],
+    wake: () => takeWake(p.slug),
+    round: async (repo, _, passed) => {
       const snap = await p.read();
       const { seen } = snap;
-      plans.push(plan({ ...snap, now: new Date(clock).toISOString(), machine: {} }, { ...DEFAULT_CONFIG, managerRounds: false }).actions.map((a) => `${a.do} #${a.pr ?? a.issue}`));
-      return { said: { again: clock + heartbeat * MINUTE, version: 'v1', asks: { [p.slug]: { seen, from: clock } } }, failed: null };
+      plans.push(plan({ ...snap, now: at(passed), machine: {} }, { ...DEFAULT_CONFIG, managerRounds: false }).actions.map((a) => `${a.do} #${a.pr ?? a.issue}`));
+      return { every: heartbeat, asks: { [repo]: { seen, from: NOW + passed * MINUTE } } };
     },
     ask: async (repo, seen) => {
       const from = p.calls.length;
@@ -101,15 +95,8 @@ async function during(p, { minutes, events = [], heartbeat = 30 }) {
       if (r.handIns.length) leaveWake(repo);
       return { said: { seen: r.seen }, failed: null };
     },
-    log: () => {},
-    print: () => {},
-    wake,
-    now: () => clock,
-    sleep: (due, more) => untilDue(Math.min(due, NOW + minutes * MINUTE), wake, { ...more, now: () => clock, pause }),
-  }).catch((e) => {
-    if (e !== over) throw e;
   });
-  return { looks, plans, asked };
+  return { looks: looks.map(([, when]) => when), plans, asked };
 }
 
 const HAND_INS = {
