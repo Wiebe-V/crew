@@ -1578,13 +1578,12 @@ test('a task named in "Together with" starts with the task that names it, even w
   assert.deepEqual(p.actions, [{ do: 'start', issue: 12, title: 'task 12', also: [13] }]);
 });
 
-test('a named task that is not ready, or whose dependencies are open, is left out of the group with a note', () => {
-  const issues = [task(12, 'ready', { together: [13, 14, 15, 16] }), task(13, 'draft'), task(14, 'ready', { deps: [9] }), task(15, 'ready'), question(9, true), task(16, 'blocked')];
+test('a named task that is not ready is left out of the group with a note', () => {
+  const issues = [task(12, 'ready', { together: [13, 15, 16] }), task(13, 'draft'), task(15, 'ready'), task(16, 'blocked')];
   const p = plan(snap({ issues }), cfg({ maxWorkers: 1 }));
   assert.deepEqual(p.actions, [{ do: 'start', issue: 12, title: 'task 12', also: [15] }]);
   const notes = p.notes.join('\n');
   assert.match(notes, /Task #12 names #13 in "Together with", but it is draft; #12 starts without it\./);
-  assert.match(notes, /Task #12 names #14 in "Together with", but it waits for #9; #12 starts without it\./);
   assert.match(notes, /#16 .* but it is blocked/);
   const missing = plan(snap({ issues: [task(12, 'ready', { together: [99] })] }), cfg());
   assert.deepEqual(missing.actions, [{ do: 'start', issue: 12, title: 'task 12' }]);
@@ -1660,17 +1659,68 @@ test('a task closed by two open pull requests counts with the first', () => {
   assert.match(p.notes.join(' '), /Task #13 is closed by two open pull requests \(#20 and #21\)/);
 });
 
-test('a task that takes numbers never goes with another: it starts on its own, and may lead a group', () => {
+// The groups of a plan's start actions, the first task first.
+const groupsStarted = (p) => p.actions.filter((a) => a.do === 'start').map((a) => [a.issue, ...(a.also ?? [])]);
+
+test('a chain can be one group: it starts as one, in an order that respects its dependencies', () => {
+  const chain = (over = {}) => [task(12, 'ready', { together: [14, 13], ...over }), task(13, 'ready', { deps: [12] }), task(14, 'ready', { deps: [13] })];
+  const p = plan(snap({ issues: chain() }), cfg({ maxWorkers: 3 }));
+  assert.deepEqual(p.actions, [{ do: 'start', issue: 12, title: 'task 12', also: [13, 14] }]);
+  assert.deepEqual([p.queue.startable, p.queue.waitingOnDependencies, p.stock.now], [0, 0, 1]);
+  assert.deepEqual(p.groups, [{ tasks: [12, 13, 14], on: [] }]);
+  // Named by its last task, it is started as that one, and the others keep their order.
+  const last = [task(12, 'ready'), task(13, 'ready', { deps: [12] }), task(14, 'ready', { deps: [13], together: [13, 12] })];
+  assert.deepEqual(groupsStarted(plan(snap({ issues: last }), cfg({ maxWorkers: 3 }))), [[14, 12, 13]]);
+  // Each naming only the next is the same group, whichever would start first.
+  const linked = [task(12, 'ready', { together: [13] }), task(13, 'ready', { deps: [12], together: [14], priority: true }), task(14, 'ready', { deps: [13] })];
+  assert.deepEqual(groupsStarted(plan(snap({ issues: linked }), cfg({ maxWorkers: 3 }))), [[12, 13, 14]]);
+});
+
+test('a group waits as a whole for a dependency outside it, and none of its tasks starts alone', () => {
+  const issues = [task(12, 'ready', { together: [13, 14] }), task(13, 'ready', { deps: [12, 9] }), task(14, 'ready', { deps: [13], priority: true }), task(20, 'ready')];
+  const p = plan(snap({ issues: [...issues, question(9, true)] }), cfg({ maxWorkers: 5 }));
+  assert.deepEqual(groupsStarted(p), [[20]]);
+  assert.deepEqual([p.queue.waitingOnDependencies, p.stock.now], [3, 1]);
+  assert.deepEqual(p.groups, [{ tasks: [12, 13, 14], on: [9] }]);
+  assert.deepEqual(p.couldStart, [20]);
+  assert.deepEqual(groupsStarted(plan(snap({ issues, closed: [9] }), cfg({ maxWorkers: 5 }))), [[12, 13, 14], [20]]);
+  // A draft is no part of the group, so a task that needs it holds the others.
+  const draft = [task(12, 'ready', { together: [13, 14] }), task(13, 'draft'), task(14, 'ready', { deps: [13] })];
+  assert.deepEqual(groupsStarted(plan(snap({ issues: draft }), cfg())), []);
+  // Work under way that it waits for is what joins the stock once merged, as one.
+  const under = plan(snap({ issues: [task(9, 'in-review'), ...issues.slice(0, 3)], prs: [pr(10, 9)] }), cfg());
+  assert.deepEqual([under.stock.now, under.stock.afterMerges], [0, 1]);
+});
+
+test('a group whose tasks name each other in a circle is reported, and does not hang the plan', () => {
+  const byName = plan(snap({ issues: [task(12, 'ready', { together: [13] }), task(13, 'ready', { together: [14] }), task(14, 'ready', { together: [12] })] }), cfg());
+  assert.deepEqual(groupsStarted(byName), [[12, 13, 14]]);
+  assert.match(byName.notes.join('\n'), /Tasks #12, #13, #14 name each other in a circle in "Together with"\. They count as one group, led by #12/);
+  const byNeed = plan(snap({ issues: [task(12, 'ready', { together: [13, 14], deps: [14] }), task(13, 'ready', { deps: [12] }), task(14, 'ready', { deps: [13] })] }), cfg());
+  assert.deepEqual(byNeed.actions.map((a) => [a.issue, [...a.also].sort()]), [[12, [13, 14]]]);
+  assert.match(byNeed.notes.join('\n'), /Tasks #12, #13, #14, which are done together, depend on each other in a circle/);
+  const fine = plan(snap({ issues: [task(12, 'ready', { together: [13] }), task(13, 'ready', { deps: [12] })] }), cfg());
+  assert.doesNotMatch(fine.notes.join('\n'), /circle/);
+});
+
+test('a group that waits for work which waits for one of its own tasks is reported: neither could ever start', () => {
+  const issues = [task(12, 'ready', { together: [14] }), task(13, 'ready', { deps: [12] }), task(14, 'ready', { deps: [13] })];
+  const p = plan(snap({ issues }), cfg());
+  assert.deepEqual(groupsStarted(p), []);
+  assert.match(p.notes.join('\n'), /Tasks #12, #14 are done together and wait for #13, which itself waits for one of them, so none can ever start\. Put #13 in the group too/);
+});
+
+test('a group whose tasks take numbers starts as one, and waits as a whole while one cannot be handed out', () => {
   const takes = [{ name: 'migration', count: 1 }];
-  const issues = [task(12, 'ready', { together: [13, 14] }), task(13, 'ready', { takes }), task(14, 'ready'), task(15, 'ready', { takes, together: [16] }), task(16, 'ready')];
-  // The project counts migrations, so their numbers can be handed out.
+  const issues = [task(12, 'ready', { together: [13, 14] }), task(13, 'ready', { takes }), task(14, 'ready'), task(15, 'ready', { takes, together: [16] }), task(16, 'ready', { takes })];
   const p = plan({ ...snap({ issues }), counters: { migration: 7 } }, cfg({ maxWorkers: 3 }));
-  assert.deepEqual(p.actions, [
-    { do: 'start', issue: 12, title: 'task 12', also: [14] },
-    { do: 'start', issue: 13, title: 'task 13' },
-    { do: 'start', issue: 15, title: 'task 15', also: [16] },
-  ]);
-  assert.match(p.notes.join(' '), /Task #12 names #13 in "Together with", but it takes numbers \(`Takes:`\)/);
+  assert.deepEqual(groupsStarted(p), [[12, 13, 14], [15, 16]]);
+  const none = plan(snap({ issues }), cfg({ maxWorkers: 3 }));
+  assert.deepEqual(groupsStarted(none), []);
+  assert.match(none.notes.join('\n'), /Tasks #12, #13, #14, which are done together, wait: the numbers for them cannot be handed out\. .*"migration", which has no counter/);
+  // What the first task was given in an earlier try is what the whole group has.
+  const again = snap({ issues: issues.slice(0, 3), runs: { 12: [{ role: 'worker', at: ago(90), numbers: { migration: [7] } }] } });
+  assert.deepEqual(groupsStarted(plan(again, cfg())), [[12, 13, 14]]);
 });
 
 // ---- the manager's requests: stopping and redirecting work under way ----------------------------------------------
@@ -1859,10 +1909,10 @@ test('a task starts on one pull request at most, one level deep, and never as a 
   assert.match(deep.notes.join(' '), /#2 waits for #1: pull request #10 is in review, but is itself stacked on #15 \(task #5\), and crew stacks only one level deep/);
   // A job never starts on a branch.
   assert.equal(startOf(plan(snap({ issues: [task(1, 'in-review'), task(2, 'ready', { deps: [1], job: true })], prs: [depInReview()] }), stackCfg()), 2), undefined);
-  // A stacked task starts on its own, not in a group.
+  // Nor a group: it waits as a whole until the dependency has merged, also the task that needs nothing.
   const group = plan(snap({ issues: [task(1, 'in-review'), task(2, 'ready', { deps: [1] }), task(3, 'ready', { together: [2] })], prs: [depInReview()] }), stackCfg());
-  assert.deepEqual(group.actions.filter((a) => a.do === 'start').map((a) => [a.issue, a.also ?? []]), [[2, []], [3, []]]);
-  assert.match(group.notes.join(' '), /#3 names #2 in "Together with", but it starts on the branch of pull request #10/);
+  assert.deepEqual(group.actions.filter((a) => a.do === 'start'), []);
+  assert.deepEqual(group.groups, [{ tasks: [3, 2], on: [1] }]);
 });
 
 test('a stacked pull request is reviewed while its dependency is open, but never merged before it', () => {

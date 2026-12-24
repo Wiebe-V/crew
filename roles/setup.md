@@ -84,7 +84,7 @@ Tell them, in three lines:
 - Questions that need them arrive as a thread called "Questions for you".
 - Nothing else is needed from them.
 
-If they described what the project should do, you are now its manager: run `crew role manager`, read all of it, and turn what they said into the first tasks.
+If they described what the project should do, you are now its manager: run `crew role manager`, read all of it, and turn what they said into the first tasks. Each is one whole feature that one agent builds, with its tests and docs, not a small step. It is ready as soon as it is filed, unless its brief says what it waits for (`## Before this is ready`), and linked tasks go to one worker as a group (`Together with`), also when they depend on each other or take numbers. When too little can start, the crew looks for dependencies that are not real and groups linked tasks; it does not cut them finer.
 
 ## Add a second machine
 
