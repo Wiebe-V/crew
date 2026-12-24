@@ -14,7 +14,8 @@ process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, answer, logged } = await import('../testing/fake-github.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
-const { DEFAULT_CONFIG, isOpenedNote, lineOpeners, openedNote } = await import('../lib/model.mjs');
+const { withKey } = await import('../lib/import.mjs');
+const { DEFAULT_CONFIG, fixMainKey, isOpenedNote, lineOpeners, openedNote } = await import('../lib/model.mjs');
 const { lineOpening, othersRunning, plan } = await import('../lib/plan.mjs');
 const { afterMergeNow, lineState, sinceLastRun } = await import('../lib/snapshot.mjs');
 
@@ -28,9 +29,9 @@ const pr = (number, issue) => ({ number, issue, title: `pr ${number}`, sha: `sha
 const board = (repo, { issues = [], prs = [], runs = {}, afterMerge = null, machine } = {}) => ({ repo, now: NOW, issues, prs, deps: Object.fromEntries(issues.map((i) => [i.number, { state: 'OPEN' }])), runs, releases: {}, requests: {}, asks: {}, playbook: null, afterMerge, machine });
 const kinds = (p) => p.actions.map((a) => `${a.do}:${a.issue ?? ''}`);
 
-// A fix has merged on top of the broken commit, and its steps are due.
+// A fix has merged on top of the broken commit, which closed its task, and its steps are due.
 const broken = { state: 'broken', sha: OLD, note: 'the build fails' };
-const fixed = (over = {}) => ({ sha: HEAD, state: 'queued', at: ago(5), ref: null, earlier: null, line: broken, ...over });
+const fixed = (over = {}) => ({ sha: HEAD, state: 'queued', at: ago(5), ref: null, earlier: null, line: broken, repairs: [{ number: 9, sha: OLD, closedAt: ago(6) }], ...over });
 
 // ---- the next free place on the machine -----------------------------------------------------------------------------
 
@@ -190,6 +191,8 @@ const SLUG = 'acme/tools';
 const AT = new Date(Date.now() - 5 * 60_000).toISOString();
 const ran = (name, over = {}) => ({ id: 1, name, workflow_id: name, event: 'push', run_number: 1, head_sha: HEAD, head_branch: 'main', status: 'completed', conclusion: 'success', ...over });
 const status = (state, description) => ({ context: { state, description } });
+/** The task `crew fix-main` filed for a commit, which closed when its pull request merged. */
+const repair = (sha, over = {}) => ({ number: 9, title: 'Fix main', state: 'CLOSED', labels: ['task', 'priority'], body: withKey('## Goal\n\nFix it.\n', fixMainKey(sha)), comments: [], createdAt: AT, updatedAt: AT, closedAt: AT, ...over });
 const github = (branchRuns, over = {}) => ({
   sha: HEAD,
   branchRuns,
@@ -200,6 +203,7 @@ const github = (branchRuns, over = {}) => ({
   issues: [
     { number: 1, title: 'Playbook', labels: ['playbook'], body: '## After a merge\n\n1. Test it.\n2. Deploy it.\n\n## Opens the line\n\n- CI\n\nOwed: the deploy\n', comments: [], createdAt: AT, updatedAt: AT },
     { number: 12, title: 'Add the field', labels: ['task', 'ready'], body: '## Goal\n\nSomething small.\n', comments: [], createdAt: AT, updatedAt: AT },
+    repair(OLD),
   ],
   prs: [],
   ...over,
@@ -232,6 +236,33 @@ describe('the commands', { concurrency: 4 }, () => {
     const { out, set } = await crew(github([ran('CI')]), ['after-merge', 'open', '--sha', OLD]);
     assert.deepEqual([out.opened, out.commit, out.checks, out.owed], [true, HEAD, ['CI'], 'the deploy']);
     assert.deepEqual(set, [[HEAD, { state: 'success', context: 'crew/after-merge', description: 'line opened by checks; steps still owed: the deploy (green: CI)' }]]);
+  });
+
+  test('crew next files the repair of a broken commit under a newer one once: not when a closed task was for it, or landed on top of it', async () => {
+    const minutes = (n) => new Date(Date.now() - n * 60_000).toISOString();
+    const OLDER = 'c'.repeat(40);
+    const next = async (...repairs) => {
+      const b = github([]);
+      b.issues = [...b.issues.filter((i) => i.number !== 9), ...repairs];
+      Object.assign(b.history[0], { committedDate: minutes(20) });
+      Object.assign(b.history[1], { committedDate: minutes(60) });
+      const { out, home } = await crew(b, ['next']);
+      const asked = logged(join(home, 'gh.log')).filter((c) => c.args.some((a) => /state=all&labels=task/.test(a))).length;
+      return [out.actions.filter((a) => a.do === 'fix-main').map((a) => a.sha), asked];
+    };
+    const closed = (sha, n, over) => repair(sha, { closedAt: minutes(n), updatedAt: minutes(n), ...over });
+    const results = await Promise.all([
+      next(),
+      next(closed(OLD, 10)),
+      // For the commit that broke first: merged on top of this one, or part of it already.
+      next(closed(OLDER, 19)),
+      next(closed(OLDER, 59)),
+      // Anyone can put a key in an issue: only one by someone who may write here counts.
+      next(closed(OLD, 10, { author: { __typename: 'User', login: 'stranger' } })),
+      // An open one is known from the board, so nothing more is asked.
+      next(repair(OLD, { state: 'OPEN', closedAt: null, labels: ['task', 'ready', 'priority'] })),
+    ]);
+    assert.deepEqual(results, [[[OLD], 1], [[], 1], [[], 1], [[OLD], 1], [[OLD], 1], [[], 0]]);
   });
 
   test('crew after-merge open refuses checks that are not green, and sets nothing', async () => {
