@@ -2081,6 +2081,33 @@ test('a stacked branch that already holds its base is reviewed without a rework,
   assert.deepEqual(at({ holdsStack: false }, [asked('oldest'), asked('older', 10)]), ['escalate:2']);
 });
 
+test('a rework to merge the base in that ended or ran out of time is done when the branch holds the base, and no other is planned', () => {
+  // Handed out while GitHub did not say what the head holds: its worker found nothing to merge, and ended without a hand-in.
+  const asked = (minutes) => ({ role: 'rework', reason: 'stack-merged', sha: 'sha11', at: ago(minutes), ref: `w${minutes}`, thread: 'th2' });
+  const at = (over, reworks, { over: ended = true, ...more } = {}) => {
+    const s = snap({ issues: [task(2, 'in-progress', { deps: [1] })], prs: [pr(11, 2, { branch: 't/2-top', ...over })], runs: stackedRuns(reworks), stackPrs: { 10: 'MERGED' }, closed: [1], ...(ended ? endedAs(reworks.at(-1)) : {}), ...more });
+    return kinds(plan(s, stackCfg()));
+  };
+  const late = { over: false };
+  for (const tries of [[asked(30)], [asked(50), asked(30)]]) {
+    const timedOut = tries.map((r) => ({ ...r, at: ago(500 - tries.indexOf(r)) }));
+    const [held, not, unknown] = [{ holdsStack: true }, { holdsStack: false }, { holdsStack: null }];
+    const again = tries.length > 1 ? ['escalate:2'] : ['rework:2'];
+    for (const [runs, how] of [[tries, {}], [timedOut, late]]) {
+      assert.deepEqual(at(held, runs, how), ['review:2']);
+      // Approved before the rework was handed out, on this same commit.
+      assert.deepEqual(at({ ...held, review: { state: 'SUCCESS', at: ago(600) } }, runs, how), ['merge:2']);
+      // The base is not in it, or nobody knows: as any rework that pushed nothing.
+      assert.deepEqual(at(not, runs, how), again);
+      assert.deepEqual(at(unknown, runs, how), again);
+      // A rework for something else is not done by that.
+      assert.deepEqual(at(held, runs.map((r) => ({ ...r, reason: 'review' })), how), again);
+    }
+    // Its worker is still on it.
+    assert.deepEqual(at(held, tries, late), []);
+  }
+});
+
 test('while GitHub does not say what a stacked branch holds, the reworks handed out answer for it, and nothing merges early', () => {
   const issues = [task(2, 'in-review', { deps: [1] })];
   const asked = (sha) => [{ role: 'rework', reason: 'stack-merged', sha, at: ago(30), ref: 'w2', thread: 'th2' }];

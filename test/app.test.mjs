@@ -53,6 +53,8 @@ test('a version being tried reads the App\'s settings from another folder, with 
   assert.equal(copied.machine.maxAgents, undefined);
   assert.deepEqual(readApp(copied.machine.app, 'defaults.json', join(home, 'elsewhere')), readApp(settings, 'defaults.json', home));
   assert.deepEqual(trialDefaults({ machine: { maxAgents: 3 } }, null), { machine: { minFreeGb: 0 } });
+  // The trial looks for the cleanup at the end of a tick, also on a sandbox this machine does not clean up after.
+  assert.deepEqual(trialDefaults({ machine: { noCleanup: ['acme/sandbox'], cleanupOnStart: true } }, null), { machine: { cleanupOnStart: true, minFreeGb: 0 } });
 });
 
 // ---- signing in ----------------------------------------------------------------------------------------------------
