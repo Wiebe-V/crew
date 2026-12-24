@@ -14,7 +14,7 @@ process.env.CREW_HOME = join(dir, 'home');
 const { answer, gitWrite } = await import('../testing/fake-github.mjs');
 const { actsForEngine, endSharing, holdEngine, holderOf, keepHeld, lockReport, lockText, mustHold, readLock, runsElsewhere, startedUnder } = await import('../lib/engine-lock.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
-const { LOCK_MINUTES, LOCK_SPARE_MINUTES, LOCK_STOP_MINUTES, heldElsewhere, lockMinutes, lockMove, placeOf, planNotHeld, sharesEngine, takenOver } = await import('../lib/plan.mjs');
+const { LOCK_LOOK_MINUTES, LOCK_MINUTES, LOCK_SPARE_MINUTES, LOCK_STOP_MINUTES, heldElsewhere, lockMinutes, lockMove, placeOf, planNotHeld, sharesEngine, takenOver } = await import('../lib/plan.mjs');
 const { CrewError } = await import('../lib/sh.mjs');
 const { engineId, writeState } = await import('../lib/state.mjs');
 const { keepHolding } = await import('../lib/stay.mjs');
@@ -40,7 +40,7 @@ function github() {
       }
       await m.before(args);
       const made = gitWrite(b, args, input);
-      if (made?.refused) return { code: 1, out: '{}', err: made.refused };
+      if (made?.refused) return { code: 1, out: JSON.stringify({ errors: [{ message: made.refused }] }), err: made.refused };
       if (made) return { code: 0, out: JSON.stringify(made), err: '' };
       const r = answer(b, args, input);
       return { code: r.status, out: r.stdout, err: r.stderr };
@@ -136,7 +136,7 @@ describe('two machines and one lock', () => {
         await all;
       };
     };
-    const moves = gate((args) => ['PATCH', 'POST'].includes(args[2]) && /\/git\/refs(\/|$)/.test(args[3]));
+    const moves = gate((args) => args.includes('graphql'));
     a.before = b.before = moves;
     const got = await Promise.all(each);
     a.before = b.before = async () => {};
@@ -164,6 +164,46 @@ describe('two machines and one lock', () => {
       }
     }
     assert.equal(wins.aaaa + wins.bbbb, 60);
+  });
+
+  test('one that read the lock long ago does not get it, although nobody moves it at that moment', async () => {
+    // Over REST GitHub was seen to let such a one through: its refusal there is only for two calls that meet.
+    const g = github();
+    const [a, b] = [g.machine(), g.machine()];
+    await hold(g, a, USUAL);
+    g.pass(LOCK_MINUTES + LOCK_SPARE_MINUTES);
+    let slow = true;
+    let first;
+    a.before = async (args) => {
+      if (!slow || !args.includes('graphql')) return;
+      slow = false;
+      first = await hold(g, b, STAND_IN);
+      g.pass(1);
+    };
+    // Its own time is over too, and it would renew.
+    const late = await hold(g, a, USUAL);
+    assert.deepEqual([first.do, first.holds, late.do, late.holds], ['take', true, 'ask', false]);
+    const { lock } = await readLock(g.slug, { run: a.run });
+    assert.deepEqual([lock.id, lock.since, Boolean(lock.wanted)], [STAND_IN.id, first.lock.since, true]);
+  });
+
+  test('GitHub that has trouble of its own changes nothing, and one that did it all the same is believed by what it shows', async () => {
+    const g = github();
+    const a = g.machine();
+    const { run } = a;
+    const trouble = (does) => async (args, opts) => {
+      if (!args.includes('graphql')) return run(args, opts);
+      if (does) await run(args, opts);
+      return { code: 1, out: '{"errors":[{"message":"Something went wrong"}]}', err: 'gh: Something went wrong' };
+    };
+    a.run = trouble(false);
+    assert.deepEqual([(await hold(g, a, USUAL)).holds, g.b.git.refs], [false, {}]);
+    a.run = trouble(true);
+    assert.deepEqual([(await hold(g, a, USUAL)).do, (await hold(g, a, USUAL)).holds], ['keep', true]);
+    // Without any answer nobody knows, so it does not go on.
+    g.pass(6);
+    a.run = async (args, opts) => (args.includes('graphql') ? { code: 1, out: '', err: 'error connecting' } : run(args, opts));
+    await assert.rejects(hold(g, a, USUAL), /MoveLock.*error connecting/s);
   });
 
   test('a holder that cannot reach GitHub stops before the other takes over, whatever their clocks say and with one put back by the spare', async () => {
@@ -249,7 +289,7 @@ describe('two machines and one lock', () => {
     assert.deepEqual([(await hold(h, d, STAND_IN)).do, (await hold(h, d, STAND_IN)).do], ['take', 'keep']);
   });
 
-  test('what it costs: two requests a renewal, and a look that finds nothing new is free', async () => {
+  test('what it costs: a request and a point of GraphQL a renewal, and a look that finds nothing new is free', async () => {
     const g = github();
     const [a, b] = [g.machine(), g.machine()];
     await hold(g, a, USUAL);
@@ -271,7 +311,7 @@ describe('two machines and one lock', () => {
       await hold(g, b, STAND_IN);
     }
     // Both keep their answers in one folder here, so what one read is free for the other: the most either can cost is told below.
-    assert.equal(a.calls.filter((c) => c.args.includes('-X')).length, 24);
+    assert.deepEqual([a.calls.filter((c) => c.args.includes('-X')).length, a.calls.filter((c) => c.args.includes('graphql')).length], [12, 12]);
     assert.ok(paid(a) + paid(b) <= 24 + 12 * 4, `${paid(a)} and ${paid(b)}`);
   });
 
@@ -286,7 +326,7 @@ describe('two machines and one lock', () => {
     await hold(g, a, me);
     await hold(g, a, USUAL);
     await hold(g, a, me);
-    const sent = a.calls.filter((c) => c.args.includes('-X')).map((c) => [...c.args, c.input].join(' ')).join('\n');
+    const sent = a.calls.filter((c) => c.args.includes('--input')).map((c) => [...c.args, c.input].join(' ')).join('\n');
     assert.ok(sent.split('\n').length > 8);
     const { username, homedir } = userInfo();
     for (const secret of [hostname(), username, homedir, homedir.replace(/\\/g, '/'), process.env.CREW_HOME, tmpdir()]) assert.equal(sent.toLowerCase().includes(secret.toLowerCase()), false, secret);
@@ -383,7 +423,7 @@ test('the README, crew help, the roles and AGENTS.md describe it, with the numbe
   const readme = read('README.md');
   assert.match(readme, new RegExp(`It holds for ${LOCK_MINUTES} minutes and is renewed every five`));
   assert.match(readme, new RegExp(`stops ${LOCK_STOP_MINUTES} minutes before its time is over`));
-  assert.match(readme, new RegExp(`at most ${LOCK_MINUTES + LOCK_SPARE_MINUTES} minutes after the last renewal`));
+  assert.match(readme, new RegExp(`at most ${LOCK_MINUTES + LOCK_SPARE_MINUTES + LOCK_LOOK_MINUTES} minutes after the last renewal`));
   for (const line of ['crew engine --place usual', 'crew engine --place stand-in', '`crew autostart on --at-boot`', '--after-merge yes']) assert.ok(readme.includes(line), line);
   const help = read('bin/crew.mjs');
   for (const line of ['  engine --place usual|stand-in|only|none [--after-merge yes|no]', '  autostart on --at-boot [--memory-gb N] [--cpus N]', '  run-hold  ']) assert.ok(help.includes(line), line);

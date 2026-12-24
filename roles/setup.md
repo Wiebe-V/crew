@@ -183,7 +183,7 @@ For an owner whose usual machine is not always on: a second one, which is, takes
 
 1. `crew doctor` in the project's folder on the stand-in: no problems. `crew engine` says on both that the usual machine holds the engine, since when and until when.
 2. On the stand-in, `systemctl --user status crew-run` says that it is up, and `~/.crew/run.log` has its start and no failure.
-3. End `crew run` on the usual machine, with the owner's leave and while little is under way (with an engine thread: disable its heartbeat, and wait for three of them). At most 17 minutes later the log on the stand-in says `this machine, the stand-in, holds the engine from now on`, and `crew board` says the same. Start `crew run` on the usual machine again: within a few minutes that holds it.
+3. End `crew run` on the usual machine, with the owner's leave and while little is under way (with an engine thread: disable its heartbeat, and wait for three of them). At most 18 minutes later the log on the stand-in says `this machine, the stand-in, holds the engine from now on`, and `crew board` says the same. Start `crew run` on the usual machine again: within a few minutes that holds it.
 
 **Later:**
 

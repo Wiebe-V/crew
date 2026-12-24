@@ -69,7 +69,7 @@ function rest(b, path) {
   const sha = b.sha ?? 'd'.repeat(40);
   const rows = [...b.issues.map((i) => asIssue(i)), ...(b.prs ?? []).map((i) => asIssue(i, true))].sort((x, y) => y.number - x.number);
   if (url.pathname === '/user') return ok({ id: 1, login: 'acme' });
-  if (p === '') return ok({ default_branch: b.base ?? 'main', visibility: b.visibility ?? 'private', owner: { login: owner, type: b.ownerType ?? 'User' } });
+  if (p === '') return ok({ node_id: 'R_1', default_branch: b.base ?? 'main', visibility: b.visibility ?? 'private', owner: { login: owner, type: b.ownerType ?? 'User' } });
   if (p === 'issues') {
     const labels = get('labels')?.split(',') ?? [];
     const list = rows.filter((r) => ['all', r.state].includes(get('state', 'open')) && labels.every((l) => r.labels.some((x) => x.name === l)) && !(Date.parse(r.updated_at) < Date.parse(get('since', ''))));
@@ -291,35 +291,28 @@ export function answer(b, args, input = '', who = 'login') {
 }
 
 /**
- * What GitHub does with git's own objects, as it did when tried: it dates a commit itself, refuses to make a ref that is
- * there, and to move one, without force, to a commit that is not built on where it is. Returns what it answers, or
- * `{ refused }` with what `gh` then says; undefined for any other call. `branches` on the board are only read.
+ * What GitHub does with git's own objects, as it did when tried: it dates a commit itself, and moves a ref by GraphQL
+ * (`updateRefs`) only from where the caller says it is, zeros for one that does not exist, and words a refusal like any
+ * trouble of its own. (Over REST it moves a ref outside `refs/heads` from anywhere, also without `force`, so crew does not.)
+ * Returns what it answers, or `{ refused }` with what `gh` then says; undefined for any other call.
  */
 export function gitWrite(b, args, input) {
-  const method = args[args.indexOf('-X') + 1];
-  const path = args.includes('-X') ? /^repos\/[^/]+\/[^/]+\/git\/(.+)$/.exec(args.find((x) => x.startsWith('repos/')) ?? '')?.[1] : null;
-  if (!path || path.startsWith('refs/heads/')) return undefined;
-  const git = (b.git ??= { refs: {}, commits: {} });
-  const sent = input ? JSON.parse(input) : {};
-  if (path === 'trees') return { sha: hash(input).slice(0, 40) };
-  if (path === 'commits') {
-    const date = `${new Date(b.now ?? Date.now()).toISOString().slice(0, 19)}Z`;
-    const who = { ...sent.author, date };
-    const sha = hash(`${input} ${date} ${Object.keys(git.commits).length}`).slice(0, 40);
-    return (git.commits[sha] = { sha, author: who, committer: who, message: sent.message, tree: { sha: sent.tree }, parents: sent.parents.map((p) => ({ sha: p })) });
+  const sent = input && args.includes('--input') ? JSON.parse(input) : {};
+  const git = () => (b.git ??= { refs: {}, commits: {} });
+  if (args.includes('graphql') && /updateRefs\(/.test(sent.query ?? '')) {
+    const { ref, from, to } = sent.variables;
+    if ((git().refs[ref] ?? '0'.repeat(40)) !== from || !git().commits[to]) return { refused: 'gh: Something went wrong while executing your query. Please include `1:2:3` when reporting this issue.' };
+    git().refs[ref] = to;
+    return { data: { updateRefs: { clientMutationId: null } } };
   }
-  const refused = (message) => ({ refused: `gh: ${message} (HTTP 422)` });
-  if (path === 'refs' && method === 'POST') {
-    if (git.refs[sent.ref]) return refused('Reference already exists');
-    git.refs[sent.ref] = sent.sha;
-    return { ref: sent.ref, object: { sha: sent.sha } };
-  }
-  const ref = path;
-  if (method !== 'PATCH' || !git.refs[ref]) return refused('Reference does not exist');
-  const holds = (sha) => sha === git.refs[ref] || (git.commits[sha]?.parents ?? []).some((p) => holds(p.sha));
-  if (!sent.force && !holds(sent.sha)) return refused('Reference cannot be updated');
-  git.refs[ref] = sent.sha;
-  return { ref, object: { sha: sent.sha } };
+  const what = args[args.indexOf('-X') + 1] === 'POST' ? /^repos\/[^/]+\/[^/]+\/git\/(trees|commits)$/.exec(args.find((x) => x.startsWith('repos/')) ?? '')?.[1] : null;
+  if (!what) return undefined;
+  if (what === 'trees') return { sha: hash(input).slice(0, 40) };
+  const { commits } = git();
+  const date = `${new Date(b.now ?? Date.now()).toISOString().slice(0, 19)}Z`;
+  const who = { ...sent.author, date };
+  const sha = hash(`${input} ${date} ${Object.keys(commits).length}`).slice(0, 40);
+  return (commits[sha] = { sha, author: who, committer: who, message: sent.message, tree: { sha: sent.tree }, parents: sent.parents.map((p) => ({ sha: p })) });
 }
 
 /**
@@ -444,7 +437,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? await alone(file, () => {
         const b = JSON.parse(whenFree(() => readFileSync(file, 'utf8')));
         made = apply(b, args, input);
-        if (written({ args, input })) {
+        if (written({ args, input }) || (made?.data && !made.refused)) {
           writeFileSync(`${file}.new`, JSON.stringify(b));
           // An agent's stand-in reads the board without the lock.
           whenFree(() => renameSync(`${file}.new`, file));
@@ -456,7 +449,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const hit = (board.refusals ?? []).find((r) => (!r.as || r.as === who) && args.join(' ').includes(r.match) && !(r.except && args.join(' ').includes(r.except)));
   // gh does not do this; if it, or anything it calls, ever repeats its token, crew must not pass it on (FAKE_LEAK).
   const leak = process.env.FAKE_LEAK && args[0] === 'pr' ? { stderr: `bad credentials: ${token} ${token}` } : null;
-  const bad = leak ?? hit ?? (made?.refused ? { stdout: '{}', stderr: made.refused } : null);
+  const bad = leak ?? hit ?? (made?.refused ? { stdout: JSON.stringify({ errors: [{ message: made.refused }] }), stderr: made.refused } : null);
   const r = bad ? { status: 1, stdout: bad.stdout ?? '', stderr: bad.stderr } : made ? { status: 0, stdout: typeof made === 'string' ? made : JSON.stringify(made), stderr: '' } : answer(board, args, input, who);
   process.stdout.write(r.stdout);
   process.stderr.write(r.stderr);
