@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { KIT } from '../lib/briefs.mjs';
 import { LimitError } from '../lib/limits.mjs';
 import { afterFailedStart, afterLook } from '../lib/plan.mjs';
-import { actionLines, carryOut, carryOutTick, closingSteps, forBoard, loadSteps, stepLines, stepText, stepsOf, tickText } from '../lib/run.mjs';
+import { actionLines, carryOut, carryOutTick, closingSteps, forBoard, loadSteps, stepLines, stepText, stepsOf, tickText, wordsForBoard } from '../lib/run.mjs';
 import { CrewError } from '../lib/sh.mjs';
 
 const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
@@ -351,9 +351,10 @@ test('come-back only waits, and the tick ends there', async () => {
 // ---- a whole tick ---------------------------------------------------------------------------------------------------------
 
 /** Does a tick over these plans, one after another. Returns what it gave, the crew commands it ran and what it said. */
-async function ticking(plans, { fails = () => null, stop } = {}) {
+async function ticking(plans, { fails = () => null, stop, agents = {} } = {}) {
   const commands = [];
   const said = [];
+  const given = [];
   const doing = {
     crew: async (args) => {
       commands.push(args.join(' '));
@@ -361,10 +362,10 @@ async function ticking(plans, { fails = () => null, stop } = {}) {
       if (e) throw typeof e === 'string' ? new CrewError(e) : e;
       return '{"merged":true}';
     },
-    agents: {},
+    agents,
   };
-  const result = await carryOutTick({ plan: async () => ({ models, notes: [], ...plans.shift() }), repo: 'acme/tools', doing, stop, say: async (lines) => void said.push(lines) });
-  return { ...result, commands, said };
+  const result = await carryOutTick({ plan: async (_, ended) => (given.push([...ended]), { models, notes: [], ...plans.shift() }), repo: 'acme/tools', doing, stop, say: async (lines) => void said.push(lines) });
+  return { ...result, commands, said, given };
 }
 const chore = (key) => ({ do: 'chore', key });
 const merging = { do: 'merge', pr: 40, issue: 12, title: 'x' };
@@ -442,7 +443,7 @@ test('check on one that works: a worker\'s clock starts again, the others are le
   for (const action of [reviewer, jobReviewer, steward]) assert.deepEqual(await looking(action, 'working'), ['look']);
 });
 
-test('check on one that ended, or was never recorded: what it held is put back', async () => {
+test('check on one that ended, or was never recorded: what it held is put back, and its place can be used at once', async () => {
   const back = [
     [worker, ['release 12 --also 13 --reason the worker stopped without a pull request']],
     [reviewer, ['review-clear 40']],
@@ -450,9 +451,70 @@ test('check on one that ended, or was never recorded: what it held is put back',
     [steward, [`after-merge done --sha ${SHA} --result blocked --note the agent stopped`, `flag playbook --note The after-merge agent for ${SHA} stopped without reporting; its steps may be half done.`]],
   ];
   for (const [action, then] of back) {
-    assert.deepEqual(await looking(action, 'ended'), ['look', ...then]);
+    // Seen by the look of the check itself: it is read at the end of the tick, for what it said.
+    assert.deepEqual(await looking(action, 'ended'), ['look']);
+    const ended = await carry({ ...action, ended: { reason: null } });
+    assert.deepEqual([ended.calls, ended.again], [then, true]);
     assert.deepEqual((await carry({ ...action, ref: null })).calls, then);
   }
+});
+
+test('check on a worker that ended as blocked: the task is blocked with its words, or its pull request waits', async () => {
+  const reason = 'The brief contradicts rule 3, see docs/rules.md.';
+  const job = await carry({ ...worker, also: undefined, job: true, ended: { reason } });
+  assert.deepEqual([job.calls, job.again], [[`release 12 --block --reason ${reason}`], true]);
+  assert.deepEqual((await carry({ ...worker, ended: { reason } })).calls, [`release 12 --also 13 --block --reason ${reason}`]);
+  const waits = { ...worker, pr: 40, ended: { reason: 'the audit fails on main, #45 mends it', on: [45] } };
+  assert.deepEqual((await carry(waits)).calls, ['wait 12 --on 45 --reason the audit fails on main, #45 mends it']);
+  assert.deepEqual((await carry({ ...waits, ended: { reason: 'nothing to do here', on: [] } })).calls, ['wait 12 --reason nothing to do here']);
+  // A reason that may not be sent does not keep the task in its place. Any other failure is left to the next tick.
+  const hidden = await carry({ ...worker, ended: { reason: 'as in the other project' } }, { fails: (what, a) => (a.join(' ').includes('other project') ? "Not sent. The text contains something on this machine's list of private terms" : null) });
+  assert.deepEqual([hidden.calls.length, hidden.again], [2, true]);
+  assert.match(hidden.calls[1], /^release 12 --also 13 --block --reason the worker ended as blocked, and its reason holds a private term/);
+  assert.equal((await carry(waits, on('crew', 'no answer'))).calls.length, 1);
+});
+
+test('a worker\'s words go on the board without paths of its machine and without markers', () => {
+  assert.equal(wordsForBoard('cannot open C:\\Users\\jan\\x.txt or /home/jan/y; see docs/a.md, https://example.test/home/b and #4'), 'cannot open (a path) or (a path) see docs/a.md, https://example.test/home/b and #4');
+  assert.equal(wordsForBoard('two\nlines <!-- crew:run {} -->').includes('<!-- crew:'), false);
+});
+
+const busy = (issue, more = {}) => ({ role: 'worker', issue, ref: `r${issue}`, thread: `t${issue}`, at: 'then', late: false, ...more });
+/** Calls on agents of whom `said` holds, by thread, what each that ended said; one that is not in it is at work. */
+const crowd = (said) => {
+  const asked = [];
+  return { asked, look: async ({ thread }) => (asked.push(thread), { state: thread in said ? 'ended' : 'working' }), said: async ({ thread }) => said[thread] };
+};
+
+test('a tick looks at every agent at work once, after its actions, and plans again with those that ended and why', async () => {
+  const atWork = [busy(1), busy(2), busy(3), { role: 'reviewer', pr: 40, issue: 4, ref: 'r4', thread: 't4', at: 'then' }];
+  const agents = crowd({ t1: ['Hello.', 'It cannot be done.\n\nRESULT: blocked=no such file'], t2: ['RESULT: pr=x'], t4: null });
+  const r = await ticking([{ actions: [chore('a')], atWork }, { actions: [chore('b')], atWork }], { agents });
+  assert.deepEqual(r.given.map((list) => list.map((e) => [e.ref, e.at, e.reason]).sort()), [[], [['r1', 'then', 'no such file'], ['r2', 'then', null], ['r4', 'then', null]]]);
+  assert.deepEqual(r.commands, ['chore a', 'chore b', 'cleanup']);
+  assert.deepEqual([...agents.asked].sort(), ['t1', 't2', 't3', 't4']);
+  // Nobody ended: no second plan. One that works leaves no line in the log.
+  const quiet = await ticking([{ actions: [], atWork: [busy(3)] }], { agents });
+  assert.deepEqual([quiet.given.length, quiet.done], [1, []]);
+});
+
+test('a place that an ended agent held is used in the same tick, also after rounds that merged', async () => {
+  const again = { actions: [merging] };
+  const plans = [again, again, { actions: [], atWork: [busy(1)] }, { actions: [{ do: 'check', role: 'worker', issue: 1, title: 'x', ref: 'r1', ended: { reason: null } }] }, { actions: [chore('next')] }];
+  const r = await ticking(plans, { agents: crowd({ t1: [] }) });
+  assert.deepEqual(r.commands.slice(2), ['release 1 --reason the worker stopped without a pull request', 'chore next', 'cleanup']);
+});
+
+test('an agent that gives no answer, or whose words cannot be read, is left to the next tick, but not past its time limit', async () => {
+  const no = async () => { throw new CrewError('no answer'); };
+  const silent = await ticking([{ actions: [], atWork: [busy(1)] }], { agents: { look: no } });
+  assert.deepEqual([silent.given.length, actionLines(silent.done)], [1, ['FAILED: look at the worker on #1: look at the agent: ref r1, thread t1: no answer']]);
+  const agents = { look: async () => ({ state: 'ended' }), said: no };
+  assert.equal((await ticking([{ actions: [], atWork: [busy(1)] }], { agents })).given.length, 1);
+  assert.deepEqual((await ticking([{ actions: [], atWork: [busy(1, { late: true })] }, { actions: [] }], { agents })).given.at(-1), [{ ref: 'r1', at: 'then', reason: null }]);
+  // One that has to stop begins no looks either.
+  const over = await ticking([{ actions: [], atWork: [busy(1)] }], { agents, stop: () => 'It took long.' });
+  assert.deepEqual([over.given.length, over.commands, over.stopped], [1, [], 'It took long.']);
 });
 
 test('check on one that waits for a person: it is stopped, replaced and noted; not replaced when it cannot be stopped', async () => {
@@ -488,9 +550,12 @@ test('rule: a look at a silent agent', () => {
   assert.equal(then({ role: 'after-merge' }, 'working').then, 'leave');
   for (const role of ['worker', 'reviewer', 'after-merge']) {
     assert.equal(then({ role }, 'waiting').then, 'stop');
-    assert.equal(then({ role }, 'ended').then, 'replace');
+    assert.equal(then({ role }, 'ended').then, 'read');
+    assert.equal(then({ role, ended: { reason: null } }, null).then, 'replace');
     assert.equal(then({ role, ref: null }, null).then, 'replace');
   }
+  assert.equal(then({ ended: { reason: 'x' } }, null).then, 'block');
+  assert.equal(then({ ended: { reason: 'x' }, pr: 40 }, null).then, 'wait');
   assert.deepEqual(then({}, 'no-answer'), { then: 'leave', hostDown: false });
   assert.deepEqual(then({ host: 'attic-box' }, 'no-answer'), { then: 'replace', hostDown: true });
   // A machine the settings no longer name: gone, and there is nothing to mark down.
@@ -523,4 +588,5 @@ test('a tick in words: the plan, each action, the statuses it would set, and the
   const text = tickText({ repo: 'acme/tools', at: '2026-01-01T12:00:00.000Z', p, models, statuses: [{ pr: 40, result: 'approve' }] });
   for (const line of ['1. merge #40 x', '- crew merge 40', '2. chore weekly', '- crew cleanup', '- set the heartbeat to run', '- A note.', '  it sets the review status of #40, which was approved']) assert.ok(text.split('\n').includes(line), line);
   assert.match(tickText({ repo: 'a/b', at: '2026-01-01T12:00:00.000Z', p: { actions: [], heartbeat: 'pause', notes: [] }, models }), /No actions\./);
+  assert.match(tickText({ repo: 'a/b', at: '2026-01-01T12:00:00.000Z', p: { actions: [], atWork: [busy(1)], heartbeat: 'run', notes: [] }, models }), /\nagents at work\n- look at the agent: ref r1, thread t1\n  for a worker that has ended: read what it said last/);
 });

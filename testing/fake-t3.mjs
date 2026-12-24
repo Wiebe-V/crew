@@ -1,7 +1,8 @@
 // T3 Code's `t3` as the tests of the real command see it: it starts what it is told to, and logs each call. Not a test
 // itself. `fakeT3(folder)` makes the program, for T3CODE_CLI_PATH; FAKE_T3_LOG says where to log, and FAKE_T3_REFUSES is
 // what every call answers instead. FAKE_T3_SAYS is what a helper answers, by the tool it is to call, and FAKE_T3_AWAY why no
-// agent starts on another machine; the only one that is linked is LINKED. FAKE_T3_HANGS names a call that is taken and not answered for some seconds, as `workflow start`.
+// agent starts on another machine; the only one that is linked is LINKED. FAKE_T3_ENDED holds the threads
+// of agents that ended, each with what it said (`{ <thread>: ["...", ...] }`); every other agent is at work. FAKE_T3_HANGS names a call that is taken and not answered for some seconds, as `workflow start`.
 import { appendFileSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -40,6 +41,8 @@ function answer(args) {
   }
   if (what === 'environment' && verb === 'list') return [{ environmentId: LINKED, status: 'reachable', lastError: null }];
   if (what === 'thread' && verb === 'start') return { threadId: 'opened' };
+  const ended = JSON.parse(process.env.FAKE_T3_ENDED ?? '{}')[args[2]];
+  if (what === 'thread' && verb === 'show' && ended) return { thread: { status: 'completed', pendingRequestCount: 0 }, messages: ended.map((text) => ({ role: 'assistant', text })) };
   if (what === 'thread' && verb === 'show') return { thread: { status: 'running', pendingRequestCount: 0 }, messages: [] };
   return [];
 }

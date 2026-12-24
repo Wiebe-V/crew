@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG, attemptsOf, fixMainKey } from '../lib/model.mjs';
 import { withKey } from '../lib/import.mjs';
-import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, currentReviewRun, limitsInForce, mayGetReview, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes, forProgram, hostsForProgram } from '../lib/plan.mjs';
+import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, currentReviewRun, limitsInForce, mayGetReview, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes, forProgram, hostsForProgram, LOOK_WITHIN_MINUTES, nextLookMinutes } from '../lib/plan.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
@@ -1988,4 +1988,84 @@ test('what a task is stacked on comes from its newest reservation', async () => 
   assert.match(stackHold(stackedRuns()[2], 'sha11', state('CLOSED'), 'main', 2), /closed without merging: .*never merges\. Cancel it \(`crew cancel 2`\)/);
   assert.match(stackHold(stackedRuns()[2], 'sha11', state(null), 'main'), /cannot be found as merged/);
   assert.equal(stackHold([{ role: 'worker', at: ago(5) }], 'sha11', state('OPEN'), 'main'), null);
+});
+
+// ---- an agent that ended, as the program saw it ----------------------------------------------------------------------------
+
+const runOf = (role, ref, minutes, more = {}) => ({ role, ref, thread: `T${ref}`, at: ago(minutes), ...more });
+const endedAs = (run, reason = null) => ({ machine: { ended: [{ ref: run.ref, at: run.at, reason }] } });
+
+test('the program is given every agent at work to look at, and the engine\'s plan is the same without it', () => {
+  const s = snap({
+    issues: [task(1, 'in-progress'), task(2, 'in-review'), task(3, 'in-progress'), task(4, 'in-progress'), task(5, 'in-review', { job: true }), task(6, 'in-progress'), task(7, 'in-progress')],
+    prs: [pr(12, 2, { review: { state: 'PENDING', at: ago(10) }, reviewRuns: [runOf('reviewer', 'R2', 10, { sha: 'sha12' })] })],
+    runs: { 1: [runOf('worker', 'W1', 30)], 3: [runOf('worker', 'W3', 500)], 4: [{ role: 'worker', at: ago(3) }], 6: [runOf('worker', 'W6', 1)], 7: [runOf('worker', 'W7', 30, { host: 'unknown' })] },
+    afterMerge: am('running', { ref: 'A', thread: 'TA', at: ago(20) }),
+  });
+  s.jobs = { 5: { reports: [{ at: ago(20), result: 'done' }], reviewRuns: [runOf('reviewer', 'R5', 10, { report: ago(20) })], verdicts: [], reviewCleared: [] } };
+  const p = plan(s, cfg());
+  // Not one that is only reserved, one that was recorded a moment ago, or one on a machine the settings do not name.
+  assert.deepEqual(p.atWork.map((a) => [a.role, a.issue ?? a.sha, a.ref, a.late]).sort(), [['after-merge', HEAD, 'A', false], ['reviewer', 2, 'R2', false], ['reviewer', 5, 'R5', false], ['worker', 1, 'W1', false], ['worker', 3, 'W3', true]]);
+  assert.deepEqual(p.actions.filter((a) => a.do === 'check').map((a) => a.issue), [3]);
+});
+
+test('a worker that ended is dealt with at once: with a reason to be blocked, without one to be replaced', () => {
+  const run = runOf('worker', 'W1', 5);
+  const after = (reason, over = {}) => plan(snap({ issues: [task(1, 'in-progress', over)], runs: { 1: [run] }, ...endedAs(run, reason) }), cfg()).actions;
+  for (const over of [{}, { job: true }]) {
+    for (const reason of ['the brief is wrong', null]) assert.deepEqual(after(reason, over).map((a) => [a.do, a.issue, a.pr, a.ended]), [['check', 1, undefined, { reason }]]);
+  }
+  // On a board where it handed in, asked, or gave its place back itself, there is nothing left to do for it.
+  for (const state of ['blocked', 'draft', 'in-review']) {
+    const p = plan(snap({ issues: [task(1, state)], prs: state === 'in-review' ? [pr(11, 1)] : [], runs: { 1: [run] }, ...endedAs(run, 'x') }), cfg());
+    assert.equal(p.actions.some((a) => a.do === 'check'), false, state);
+  }
+  // The same agent at work again, on a rework, is another run of it.
+  const back = { ...runOf('rework', 'W1', 3), sha: 'sha11' };
+  assert.deepEqual(plan(snap({ issues: [task(1, 'in-progress')], prs: [pr(11, 1)], runs: { 1: [run, back] }, ...endedAs(run, 'x') }), cfg()).actions, []);
+});
+
+test('a rework that ended as blocked waits for what its reason names that is open and does not wait for it', () => {
+  const run = { ...runOf('rework', 'W1', 5), sha: 'sha11', reason: 'checks' };
+  const issues = [task(1, 'in-progress'), task(45, 'ready'), task(46, 'ready', { deps: [1] }), question(47)];
+  const on = (reason, more = {}) => {
+    const actions = plan(snap({ issues, prs: [pr(11, 1, more), pr(12, 45)], runs: { 1: [run] }, closed: [9], ...endedAs(run, reason) }), cfg()).actions;
+    const [check, ...others] = actions.filter((a) => a.issue === 1);
+    assert.deepEqual([check.do, check.role, others], ['check', 'worker', []]);
+    return check.ended.on;
+  };
+  assert.deepEqual(on('the audit fails on main too; #45 (pull request #12) mends it, and #47 decides'), [45, 12, 47]);
+  // Closed, unknown, its own, waiting for it, and of another repository.
+  assert.deepEqual(on('not #9, #99, #1, #11, #46 or acme/zoo#45'), []);
+  assert.deepEqual(on('#45', { isDraft: true }), [45]);
+});
+
+test('a rework that ended without a word gets a new worker at once, by the rules for one past its time limit', () => {
+  const run = { ...runOf('rework', 'W1', 5), sha: 'sha11', reason: 'checks' };
+  const after = (runs) => plan(snap({ issues: [task(1, 'in-progress')], prs: [pr(11, 1)], runs: { 1: runs }, ...endedAs(run) }), cfg()).actions;
+  assert.deepEqual(after([run]).map((a) => [a.do, a.fresh, a.reason]), [['rework', true, 'checks']]);
+  assert.deepEqual(after([{ ...run, ref: 'W0', at: ago(50) }, run]).map((a) => a.do), ['escalate']);
+});
+
+test('a reviewer or an after-merge agent that ended without a result is replaced at once', () => {
+  const review = runOf('reviewer', 'R', 5, { sha: 'sha11' });
+  const reviewing = snap({ issues: [task(1, 'in-review')], prs: [pr(11, 1, { review: { state: 'PENDING', at: ago(5) }, reviewRuns: [review] })], ...endedAs(review) });
+  assert.deepEqual(plan(reviewing, cfg()).actions.map((a) => [a.do, a.role, a.pr, a.ended]), [['check', 'reviewer', 11, { reason: null }]]);
+  const steps = runOf('after-merge', 'A', 5);
+  const p = plan(snap({ afterMerge: am('running', { ref: 'A', thread: 'TA', at: steps.at }), ...endedAs(steps) }), cfg());
+  assert.deepEqual(p.actions.map((a) => [a.do, a.role, a.ended]), [['check', 'after-merge', { reason: null }]]);
+});
+
+test('work that waits for a place or for memory brings the program back within a quarter of an hour, and nothing else does', () => {
+  const waits = (over, machine, issues = [task(1, 'ready'), task(2, 'ready')]) => plan(snap({ issues, machine }), cfg(over)).waitsForPlace;
+  assert.equal(waits({}), false);
+  assert.equal(waits({ maxWorkers: 1 }), true);
+  assert.equal(waits({ maxAgents: 1 }), true);
+  assert.equal(waits({}, { maxAgents: 1 }), true);
+  assert.equal(waits({}, { minFreeGb: 6, load: { at: NOW, memoryAvailableGb: 1, memoryTotalGb: 32 } }), true);
+  // A time that is known, a dependency and a pause are no such wait.
+  assert.equal(waits({ maxStartsPerDay: 1 }), false);
+  assert.equal(waits({}, undefined, [task(1, 'ready', { deps: [2] }), task(2, 'draft')]), false);
+  assert.equal(waits({ maxWorkers: 1 }, { paused: { at: NOW } }), false);
+  assert.deepEqual([nextLookMinutes(30, true), nextLookMinutes(5, true), nextLookMinutes(30, false)], [LOOK_WITHIN_MINUTES, 5, 30]);
 });

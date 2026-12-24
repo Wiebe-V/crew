@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import { test } from 'node:test';
-import { DIRTY, decide, isCrewWorktree, isT3Worktree, leftoversFolder, parseWorktrees, readBranchWork, removeTree, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
-import { git } from '../lib/sh.mjs';
+import { DIRTY, decide, fetchBesideOthers, isCrewWorktree, isT3Worktree, leftoversFolder, parseWorktrees, readBranchWork, removeTree, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
+import { CrewError, git } from '../lib/sh.mjs';
 
 // ---- deciding --------------------------------------------------------------------------------------------------
 
@@ -421,4 +421,31 @@ test('saveLeftovers fails, and saves nothing that could pass for a patch, outsid
   t.after(() => (before === undefined ? delete process.env.GIT_CEILING_DIRECTORIES : (process.env.GIT_CEILING_DIRECTORIES = before)));
   assert.throws(() => saveLeftovers(root, where), /Could not save its changes/);
   assert.equal(existsSync(where.dir), false, 'the folder it made is gone again');
+});
+
+// ---- the fetch -------------------------------------------------------------------------------------------------
+
+test('a fetch refused because of a ref\'s lock is tried again, a few times; any other refusal is reported at once', () => {
+  const trying = (errors) => {
+    const slept = [];
+    let tries = 0;
+    const run = () => fetchBesideOthers(() => {
+      const e = errors[tries++];
+      if (e) throw e;
+      return 'fetched';
+    }, { sleep: (ms) => slept.push(ms) });
+    return { run, slept, tries: () => tries };
+  };
+  const locked = new CrewError("git fetch -q origin\nerror: cannot lock ref 'refs/remotes/origin/main': is at 1111111 but expected 2222222");
+  const once = trying([locked]);
+  assert.equal(once.run(), 'fetched');
+  assert.deepEqual([once.tries(), once.slept.length], [2, 1]);
+  const always = trying([locked, locked, locked, locked]);
+  assert.throws(always.run, (e) => e === locked);
+  assert.equal(always.tries(), 3);
+  for (const other of [new CrewError('git fetch -q origin\nfatal: could not read from remote repository'), new TypeError('cannot lock ref')]) {
+    const t = trying([other]);
+    assert.throws(t.run, (e) => e === other);
+    assert.deepEqual([t.tries(), t.slept], [1, []]);
+  }
 });

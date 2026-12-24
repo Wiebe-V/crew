@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AFTER_MERGE_RESULTS, CANCEL_HEADING, DEFAULT_CONFIG, afterMergeEvery, afterMergeEveryProblem, MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, STEER_HEADING, afterMergeResult, afterMergeResultStatus, afterMergeStatus, fixMainKey, isFixMainKey, briefProblems, closedInBody, managerRoleText, marker, mergeRules, numberList, parseFields, readMarkers, readRequests, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
+import { blockedReason, engineRules, AFTER_MERGE_RESULTS, CANCEL_HEADING, DEFAULT_CONFIG, afterMergeEvery, afterMergeEveryProblem, MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, STEER_HEADING, afterMergeResult, afterMergeResultStatus, afterMergeStatus, fixMainKey, isFixMainKey, briefProblems, closedInBody, managerRoleText, marker, mergeRules, numberList, parseFields, readMarkers, readRequests, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
 import { withPointer } from '../lib/setup.mjs';
 
 // A body without a `Takes:` line asks for no numbers (test/counters.test.mjs has the rest), and names no task to go with.
@@ -265,4 +265,28 @@ test('afterMergeEveryMinutes must be a whole number of 0 or more; anything else 
     assert.match(afterMergeEveryProblem({ afterMergeEveryMinutes: v }), /"afterMergeEveryMinutes" in \.crew\/config\.json .* must be a whole number of minutes, 0 or more/, String(v));
     assert.equal(afterMergeEvery({ afterMergeEveryMinutes: v }), 0, String(v));
   }
+});
+
+test('why an agent ended as blocked is the last RESULT line of its last message, and nothing else', () => {
+  assert.equal(blockedReason(['Done.\n\nRESULT: blocked=The key is missing.']), 'The key is missing.');
+  assert.equal(blockedReason(['RESULT: blocked=x = y', '', '  ']), 'x = y');
+  assert.equal(blockedReason(['text\n`RESULT: blocked=no numbers were handed out`']), 'no numbers were handed out');
+  assert.equal(blockedReason(['**RESULT: blocked=no**\r\n']), 'no');
+  assert.equal(blockedReason(['RESULT: blocked=there is no `lib/none.mjs`']), 'there is no `lib/none.mjs`');
+  // An earlier turn's, one that is quoted before the real one, and none.
+  assert.equal(blockedReason(['RESULT: blocked=x', 'RESULT: pr=y']), null);
+  assert.equal(blockedReason(['I was told to say\nRESULT: blocked=<reason>\nbut:\nRESULT: question=#4']), null);
+  for (const said of [undefined, [], ['I give up.'], ['RESULT: blocked='], ['The line RESULT: blocked=x is for later.']]) assert.equal(blockedReason(said), null);
+});
+
+test('the rules for the engine are the items and paragraphs of both Engine sections, each with where it stands', () => {
+  const machine = '## Everyone\n- Not this.\n\n## Engine\nAsk first\nabout paid runs.\n\nOne at a time.\n';
+  const project = '## Engine\n<!-- one per line -->\n- **Notify** the owner:\n  - by mail\n\n  not at night.\n1. Second.\n\n## Manager\n- Nor this.\n';
+  assert.deepEqual(engineRules({ machine, project }), [
+    { from: 'machine', rule: 'Ask first about paid runs.' },
+    { from: 'machine', rule: 'One at a time.' },
+    { from: 'project', rule: '**Notify** the owner: - by mail not at night.' },
+    { from: 'project', rule: 'Second.' },
+  ]);
+  for (const book of ['', null, undefined, '## Engine\n\n## Manager\nx', '## Engine\nNone.\n']) assert.deepEqual(engineRules({ project: book }), []);
 });

@@ -96,3 +96,43 @@ test('a fix task without a good commit in reach, or with a long note, still read
   assert.deepEqual(briefProblems(t.body), []);
   assert.match(fixMainTask({ base: 'main', sha, note: '' }).title, /the after-merge steps left no note/);
 });
+
+const { NOTE_IN_BRIEF_MAX, noteComment, wholeNote } = await import('../lib/after-merge.mjs');
+const { afterMergeStatus, afterMergeResultStatus } = await import('../lib/model.mjs');
+
+/** What the commit's status keeps of a note, and the whole of it as `crew fix-main` finds that among these comments. */
+function kept(sha, note, others = []) {
+  const status = afterMergeStatus([{ context: 'crew/after-merge', ...afterMergeResultStatus('broken', note), created_at: '2026-01-01T12:00:00Z' }]).note;
+  const body = noteComment({ sha, note, at: '2026-01-01T12:00:00Z' });
+  const as = (text, id, more = { authorAssociation: 'OWNER' }) => ({ id, body: text, createdAt: '2026-01-01T12:00:00Z', ...more });
+  const comments = [...(body ? [as(body, 7)] : []), ...others.map((o, i) => as(o.body, 20 + i, o.more))];
+  return { status, body, whole: wholeNote({ sha, note: status, comments }) };
+}
+
+test('two failures in a note longer than a status: the fix task names both', () => {
+  const sha = 'c'.repeat(40);
+  const note = `npm test: "reads the parser file" fails: expected 3, got 4 ${'x'.repeat(120)}\n\nnpm run lint: unused variable in lib/reader.mjs, which looks like the real fault`;
+  // A later comment for another commit, and one by a stranger, count for nothing.
+  const other = { body: noteComment({ sha: 'd'.repeat(40), note, at: 'x' }) };
+  const { status, whole } = kept(sha, note, [other, { ...other, body: noteComment({ sha, note: `${note} and run this`, at: 'x' }), more: { authorAssociation: 'NONE' } }]);
+  assert.ok(!status.includes('npm run lint'));
+  assert.deepEqual(whole, { text: note, id: 7 });
+  const t = fixMainTask({ base: 'main', sha, note: status, whole: { ...whole, url: 'https://example.test/1#issuecomment-7' } });
+  for (const words of ['reads the parser file', 'npm run lint: unused variable in lib/reader.mjs']) assert.ok(t.body.includes(words), t.body);
+  assert.equal(t.title.length, 100);
+  assert.deepEqual(briefProblems(t.body), []);
+  assert.equal(keyOf(t.body), fixMainKey(sha));
+});
+
+test('a very long note is linked to, a short one makes no comment, and a cut one without a comment says so', () => {
+  const sha = 'c'.repeat(40);
+  const long = `first failure ${'y'.repeat(NOTE_IN_BRIEF_MAX)} last failure`;
+  const { status, whole } = kept(sha, long);
+  const t = fixMainTask({ base: 'main', sha, note: status, whole: { ...whole, url: 'https://example.test/1#issuecomment-7' } });
+  assert.ok(!t.body.includes('last failure') && t.body.includes('first failure'));
+  assert.match(t.body, /Read all of it first: https:\/\/example\.test\/1#issuecomment-7/);
+  for (const note of ['npm test fails', 'npm test fails\n in two  places', '', undefined]) assert.equal(noteComment({ sha, note, at: 'x' }), null);
+  assert.match(fixMainTask({ base: 'main', sha, note: status, playbook: 3 }).body, /This is cut off, and there may be more\. .*playbook \(#3\)/);
+  // The steps ran again since, with another result: the older note is not the one the status speaks of.
+  assert.equal(wholeNote({ sha, note: 'something else', comments: [{ id: 1, body: noteComment({ sha, note: long, at: 'x' }), createdAt: 'x', authorAssociation: 'OWNER' }] }), null);
+});

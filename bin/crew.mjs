@@ -12,10 +12,10 @@ import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, engineRules, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
-import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote } from '../lib/plan.mjs';
+import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
 import { NEWEST_COMMENTS, afterMergeHistory, afterMergeNow, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, dropLeftover, editLabels, fetchAround, fetchSnapshot, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
@@ -24,14 +24,14 @@ import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { CRITERIA_ADVICE, criteriaProblems } from '../lib/criteria.mjs';
 import { outdatedHere, someFiles } from '../lib/outdated.mjs';
 import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
-import { fixMainTask, queueAfterMerge } from '../lib/after-merge.mjs';
+import { fixMainTask, noteComment, queueAfterMerge, wholeNote } from '../lib/after-merge.mjs';
 import { updateOnce } from '../lib/update-branch.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
 import { actionLines, actionText, carryOutTick, targetOf, tickText } from '../lib/run.mjs';
 import { agentsHere, missingHere, runnerHere, wayHere, wayProblems, wayReport } from '../lib/way.mjs';
 import { logPath, openLog } from '../lib/run-log.mjs';
 import { EVERY, takeLock, takeTick, whoIsUp } from '../lib/run-lock.mjs';
-import { T3_AGAIN_MS, TICK_BEGIN_MS, endWithParent, goRound, lookAt, runCrew, stayUp, tellParent } from '../lib/stay.mjs';
+import { T3_AGAIN_MS, TICK_BEGIN_MS, endWithParent, goRound, lookAgainAt, lookAt, runCrew, stayUp, tellParent } from '../lib/stay.mjs';
 import { leaveWake, takeWake } from '../lib/wake.mjs';
 import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
@@ -44,7 +44,7 @@ import { boardView, machineLines, overviewText, projectRow, unreadableRow } from
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { escalationKey, escalationQuestion } from '../lib/escalate.mjs';
 import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
-import { DIRTY, decide, leftoversFolder, parseWorktrees, samePath, taskOfBranch } from '../lib/cleanup.mjs';
+import { DIRTY, decide, fetchBesideOthers, leftoversFolder, parseWorktrees, samePath, taskOfBranch } from '../lib/cleanup.mjs';
 import { readWorktreeFacts } from '../lib/cleanup-reads.mjs';
 import { folderNote, forgetGone, inCrewFolder, noteFolder, notePullRequest, noteRun } from '../lib/folders.mjs';
 import { isRead, numbersOf, runText } from '../lib/run-ends.mjs';
@@ -56,7 +56,7 @@ import { autostartOff, autostartOn, autostartState, runArgs } from '../lib/autos
 import { lastSign, leaveSign, signsNow, watch } from '../lib/watch.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent', 'on-board']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent', 'on-board', 'rules-dealt-with']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -571,7 +571,7 @@ async function dryTick(ctx) {
     if (runnerHere(readProjectState(ctx.slug)) === 'program') snap.machine.hosts = hostsForProgram(snap.machine.hosts, wayHere().way);
     const p = plan(snap, cfg);
     print(tickText({ repo: ctx.slug, at: snap.now, p: { ...p, actions: withHostMessages(p.actions, ctx, snap, snap.machine.hosts) }, models: cfg.models, statuses }));
-    return { again: Date.now() + cfg.heartbeatMinutes * 60_000, actions: p.actions.map(actionText) };
+    return { again: Date.now() + nextLookMinutes(cfg.heartbeatMinutes, p.waitsForPlace) * 60_000, actions: p.actions.map(actionText) };
   } catch (e) {
     if (!(e instanceof LimitError)) throw e;
     const p = planRefused({ repo: ctx.slug, limit: e.limit, until: e.until, why: e.message });
@@ -587,7 +587,7 @@ const agentsFor = (slug, project, { models, baseBranch }) => agentsHere({ repo: 
  * One tick of the engine as a program: the plan of `crew next`, each action done by its steps (lib/run.mjs) with real
  * agents (lib/way.mjs). Every crew command runs on its own, as an engine would run it, so each signs in as whoever it is
  * for. Prints what was done. Started by `crew run` it ends when that does, and tells it all along what was done and when to
- * look again: at the next heartbeat, when a limit of GitHub's has reset, or at once when it left actions for lack of time.
+ * look again (`lookAgainAt` in lib/stay.mjs).
  */
 async function runTick(flags) {
   endWithParent();
@@ -616,10 +616,10 @@ async function runTick(flags) {
       const why = r.err.trim().replace(/^crew: /, '');
       throw limitSaid(why) ?? new CrewError(why || `crew ${args[0]} ended with code ${r.code}`);
     };
-    const { done, notes, until, stopped } = await carryOutTick({
-      plan: (loads) => {
+    const { done, notes, ...ended } = await carryOutTick({
+      plan: (loads, ends) => {
         if (loads !== undefined) saveLoads(readLoads(loads, machineHosts(), now()));
-        return tick(ctx, {}, { program: true });
+        return tick(ctx, {}, { program: true, ended: ends });
       },
       repo: slug,
       doing: { crew, agents },
@@ -630,9 +630,8 @@ async function runTick(flags) {
       say: (actions) => tellParent({ again: null, actions }),
     });
     pruneAnswers(slug);
-    print({ repo: slug, done, ...(until ? { comeBack: until } : {}), notes });
-    const again = until ? Date.parse(until) : stopped ? Date.now() : Date.now() + cfg.heartbeatMinutes * 60_000;
-    await tellParent({ again, actions: actionLines(done) });
+    print({ repo: slug, done, ...(ended.until ? { comeBack: ended.until } : {}), notes });
+    await tellParent({ again: lookAgainAt(ended, cfg.heartbeatMinutes), actions: actionLines(done) });
   } catch (e) {
     if (!(e instanceof LimitError)) throw e;
     // Refused before it could plan. That is no failure: there is nothing to do before the limit resets.
@@ -694,9 +693,10 @@ function repairStates(ctx, repair) {
 
 /**
  * What `crew next` prints when GitHub answers. `always`: what it prints either way. `program`: for `crew run`, which starts
- * no manager round on another machine (`hostsForProgram`); its actions also say what a tick that was cut off left.
+ * no manager round on another machine (`hostsForProgram`); its actions also say what a tick that was cut off left. `ended`: the
+ * agents it saw had ended ("an agent that ended" in lib/plan.mjs).
  */
-async function tick(ctx, always, { program = false } = {}) {
+async function tick(ctx, always, { program = false, ended = [] } = {}) {
   // The machine's GitHub Project, brought in line first. It is for people: whatever goes wrong there is one note,
   // and the plan below is the same with or without it.
   const boardNote = syncBeforePlan({
@@ -711,7 +711,7 @@ async function tick(ctx, always, { program = false } = {}) {
   // commands that follow.
   const cfgP = loadConfigFresh(ctx);
   const [cfg, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { fresh: true })]);
-  if (program) snap.machine.hosts = hostsForProgram(snap.machine.hosts, wayHere().way);
+  if (program) Object.assign(snap.machine, { hosts: hostsForProgram(snap.machine.hosts, wayHere().way), ended });
   // Verdicts reviewers handed in become statuses first, on a project where only crew's own App sets those.
   const statusNotes = setHandedInStatuses(ctx, snap);
   const { sign, repair, couldStart: _forWatch, ...planned } = plan(snap, cfg);
@@ -732,13 +732,14 @@ async function tick(ctx, always, { program = false } = {}) {
     }
   }
   // What was only for that record. The machines to read come first: they are read before any action is done.
-  const { placing: _placing, wake: _wake, loadWanted, ...shown } = p;
+  const { placing: _placing, wake: _wake, atWork, waitsForPlace, loadWanted, ...shown } = p;
   const { counts: _counts, ...running } = p.running;
   const book = sections(snap.playbook?.body ?? '');
   return {
     repo: ctx.slug,
     ...(loadWanted ? { loadWanted } : {}),
     ...shown,
+    ...(program ? { atWork, waitsForPlace } : {}),
     running,
     actions: withHostMessages(program ? forProgram(p.actions, snap, cfg.models) : p.actions, ctx, snap, snap.machine.hosts),
     signOfLife,
@@ -783,6 +784,24 @@ function watchWorkflow(ctx) {
   const defaults = slug ? { machine: { app: { slug, projects: { [ctx.slug]: {} } } } } : {};
   const fill = { __CREW_REPO__: crew, __CREW_COMMIT__: commit, __CREW_VERSION__: version ?? 'not a version', __DEFAULTS__: JSON.stringify(defaults) };
   return readFileSync(join(KIT, 'templates', 'watch.yml'), 'utf8').replace(/__[A-Z_]+__/g, (k) => fill[k]).trimEnd();
+}
+
+// ---- rules a program cannot follow (`engineRules` in lib/model.mjs) ------------------------------------------------------
+
+const ruleText = (r) => `${r.from === 'machine' ? "this machine's playbook" : "the project's playbook"}: ${r.rule}`;
+/** The rules in a message, a line for each, or on one line for a text within JSON. */
+const rulesText = (rules) => rules.map((r) => `- ${ruleText(r)}`).join('\n');
+const rulesLine = (rules) => rules.map((r, i) => `(${i + 1}) ${ruleText(r)}`).join(' ');
+const DEAL_WITH = 'A program does only what is in its code. For each rule, see whether crew does it by itself by now or a setting does (README, "Configuration"), and otherwise file it as work on crew; then take it out of the section (`crew playbook --set-file`, with --machine for this machine\'s).';
+
+/** The rules for the engine that hold for the project now. */
+const engineRulesNow = (ctx) => engineRules({ machine: readMachinePlaybook(), project: readPlaybook(ctx)?.body });
+
+/** `{ note }` about the rules for the engine that a changed playbook has and the one before had not, or nothing. */
+function newRulesNote(before, after, where) {
+  const had = new Set(engineRules(before).map((r) => r.rule));
+  const added = engineRules(after).filter((r) => !had.has(r.rule));
+  return added.length ? { note: `The program runs ${where} on this machine, and cannot follow a rule in the "Engine" section, which only an engine thread reads. New there: ${rulesLine(added)} ${DEAL_WITH}` } : {};
 }
 
 const commands = {
@@ -1201,8 +1220,11 @@ const commands = {
     if (flags.machine) {
       const path = machinePlaybookPath().replace(/\\/g, '/');
       if (typeof flags['set-file'] === 'string') {
+        const before = readMachinePlaybook();
         writeMachinePlaybook(readText(flags, 'set-file'));
-        return print({ machinePlaybook: path, updated: true, sections: Object.keys(sections(readMachinePlaybook())) });
+        const byProgram = readRecords().filter((r) => !r.broken && runnerHere(r) === 'program').map((r) => r.repo);
+        const note = byProgram.length ? newRulesNote({ machine: before }, { machine: readMachinePlaybook() }, byProgram.join(', ')) : {};
+        return print({ machinePlaybook: path, updated: true, sections: Object.keys(sections(readMachinePlaybook())), ...note });
       }
       const text = readMachinePlaybook();
       if (!text) throw new CrewError(`This machine has no playbook yet (${path}). Write one with \`crew playbook --machine --set-file <file>\`, using the same "## " sections as a project's playbook.`);
@@ -1211,8 +1233,11 @@ const commands = {
     const { ctx } = load(flags);
     const book = ensurePlaybook(ctx);
     if (typeof flags['set-file'] === 'string') {
-      gh(['issue', 'edit', String(book.number), ...ctx.R, '--body-file', '-'], { input: readText(flags, 'set-file') });
-      return print({ playbook: book.number, updated: true });
+      const text = readText(flags, 'set-file');
+      const byProgram = runnerHere(readProjectState(ctx.slug)) === 'program';
+      const before = byProgram ? viewIssue(ctx, book.number).body : '';
+      gh(['issue', 'edit', String(book.number), ...ctx.R, '--body-file', '-'], { input: text });
+      return print({ playbook: book.number, updated: true, ...(byProgram ? newRulesNote({ project: before }, { project: text }, 'this project') : {}) });
     }
     print(viewIssue(ctx, book.number).body);
   },
@@ -2027,6 +2052,9 @@ const commands = {
       if (!result) throw new CrewError('Pass --result ok, --result broken (what was merged is at fault: it does not build, a check fails) or --result blocked (the steps could not run for a reason outside the code).');
       const sha = afterMergeCommit(ctx, cfg, flags, true);
       const { state, description } = afterMergeResultStatus(result, typeof flags.note === 'string' ? flags.note : '');
+      // The whole note first: once the status is there, the task to fix the branch can be filed from it.
+      const whole = result === AFTER_MERGE_BROKEN ? noteComment({ sha, note: flags.note, at: now() }) : null;
+      if (whole) comment(ctx, ensurePlaybook(ctx).number, whole);
       setAfterMerge(ctx, sha, state, description);
       if (readProjectState(ctx.slug).afterMerge?.sha === sha) writeState(ctx.slug, { afterMerge: null });
       handedIn(ctx.slug);
@@ -2138,7 +2166,8 @@ const commands = {
   /**
    * Local facts about the engine on this machine: `crew engine --thread <id> --schedule <id> --project <id>`, and who runs
    * the project here, `--run-by thread|program`. That one also says what must happen to the schedule in T3 Code. Without
-   * T3 Code there can be no engine thread, so `thread` is refused.
+   * T3 Code there can be no engine thread, so `thread` is refused. `program` is refused while a playbook has rules for the
+   * engine, unless --rules-dealt-with says that each was seen to.
    */
   engine({ flags }) {
     const runBy = flags['run-by'];
@@ -2146,12 +2175,17 @@ const commands = {
     const { t3 } = wayHere();
     if (runBy === 'thread' && !t3) throw new CrewError('Not set: an engine thread is a thread in T3 Code, which is not on this machine. Here the program runs the project: `crew run`.');
     const { ctx } = load(flags);
+    const rules = runBy === 'program' ? engineRulesNow(ctx) : [];
+    if (rules.length && !flags['rules-dealt-with']) {
+      throw new CrewError(`Not set: a program cannot follow a rule written in words, and ${rules.length === 1 ? 'one stands' : `${rules.length} stand`} in the "Engine" sections of the playbooks:\n${rulesText(rules)}\n${DEAL_WITH} When each is dealt with and one has to stay all the same, for a project with an engine thread say, run this again with --rules-dealt-with.`);
+    }
     const patch = runBy ? { runBy } : {};
     for (const key of ['thread', 'schedule', 'project']) if (typeof flags[key] === 'string') patch[key] = flags[key];
     if (Object.keys(patch).length) writeState(ctx.slug, patch);
     const state = engineState(ctx);
     print({
       ...state,
+      ...(rules.length ? { rulesNotFollowed: rules } : {}),
       ...(runBy ? { next: scheduleStep(ctx.slug, runBy, state) } : {}),
       // What an engine thread is made with.
       ...(t3 ? { tickPrompt: TICK_PROMPT, threadTitle: engineThreadTitle(ctx.slug), bootPrompt: BOOT_PROMPT } : {}),
@@ -2312,7 +2346,9 @@ const commands = {
     const already = (await openTasks(ctx)).find((i) => keyOf(i.body) === key);
     if (already) return print({ filed: false, commit: sha, issue: already.number, why: `Task #${already.number} fixes ${sha.slice(0, 7)} and is still open.` });
     const since = sinceGood(afterMergeHistory(ctx, cfg.baseBranch), sha);
-    const t = fixMainTask({ base: cfg.baseBranch, sha, note: status.note, since });
+    const book = readPlaybook(ctx);
+    const whole = book ? wholeNote({ sha, note: status.note, comments: issueComments(ctx, book.number) }) : null;
+    const t = fixMainTask({ base: cfg.baseBranch, sha, note: status.note, whole: whole && { ...whole, url: `${book.url}#issuecomment-${whole.id}` }, playbook: book?.number, since });
     const url = gh(['issue', 'create', ...ctx.R, '--title', t.title, '--label', t.labels.join(','), '--body-file', '-'], { input: t.body }).trim();
     const issue = Number(url.split('/').pop());
     // Listing issues lags a new one by a few seconds; a `crew next` in that gap would plan fix-main again.
@@ -2470,7 +2506,7 @@ const commands = {
       if (!Number.isFinite(minAgeMinutes) || minAgeMinutes < 0) throw new CrewError(`--min-age-minutes takes a number of minutes, got "${flags['min-age-minutes']}".`);
     }
     const base = cfg.baseBranch;
-    git(['fetch', '-q', 'origin'], { cwd: ctx.root });
+    fetchBesideOthers(() => git(['fetch', '-q', 'origin'], { cwd: ctx.root }));
 
     // Side by side: one after another, thirty worktrees held the engine's tick up for ten seconds.
     const look = (args, cwd = ctx.root) => shAsync('git', args, { cwd, allowFail: true });
@@ -2786,6 +2822,8 @@ const commands = {
     if (!isProtected(ctx)) problems.push('Merges are not gated. Run `crew protect`.');
     problems.push(...(await wayProblems(readProjectState(ctx.slug))));
     if (state.runBy === 'thread' && !state.thread && state.t3 !== false) problems.push('No engine registered on this machine. See roles/setup.md, "Start the engine".');
+    const rules = state.runBy === 'program' ? engineRulesNow(ctx) : [];
+    if (rules.length) problems.push(`The program runs this project, and cannot follow a rule in the "Engine" section of a playbook, which only an engine thread reads: ${rulesLine(rules)} ${DEAL_WITH}`);
     problems.push(...loadChores(ctx).problems);
     problems.push(...boardProblems());
     // crew's own GitHub App: what its installation may do, and what is missing or too wide (lib/app.mjs).
@@ -2898,9 +2936,12 @@ Engine
   stopped <issue> [--also 13,14]              the agents of a cancelled task are stopped: put it back, close its pull request
   steered <issue>                             the new directions were sent (the manager: drop them)
   engine [--thread T --schedule S --project P]
-  engine --run-by thread|program              who runs this project on this machine: the engine thread (unless set) or the
+  engine --run-by thread|program [--rules-dealt-with]
+                                              who runs this project on this machine: the engine thread (unless set) or the
                                               program, never both; says what to do with the engine's schedule in T3 Code.
-                                              Without T3 Code it is the program, and thread is refused
+                                              Without T3 Code it is the program, and thread is refused. program is
+                                              refused while the "Engine" section of a playbook has rules, which a program
+                                              cannot follow; --rules-dealt-with: each was seen to
   host [down <name> --reason "..." | up <name>]
                                               the machines agents run on: load, agents, why the last ones went there;
                                               leave one out until its load can be read again, or not
@@ -2920,6 +2961,7 @@ Manager round
 
 After-merge agent
   after-merge done --sha S --result ok|broken|blocked [--note "..."]
+                                         a longer note with broken is kept whole, for the task that fixes the branch
                                          ok with a note: only a housekeeping step failed; broken: what was merged is
                                          at fault; blocked: the steps could not run
 
