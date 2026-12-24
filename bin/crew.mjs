@@ -15,7 +15,7 @@ import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, groupedWith, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, readRuns, recordAgain, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, groupTakes, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
-import { RESTACK, RUNNERS, afterMergeHolder, claimedWith, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote, PLACES, lockMinutes, placeOf, planNoPlace, planNotHeld, sharesEngine, takenOver } from '../lib/plan.mjs';
+import { NOBODY_RUNS, RESTACK, RUNNERS, afterMergeHolder, claimedWith, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote, PLACES, lockMinutes, placeOf, planNoPlace, planNotHeld, sharesEngine, takenOver } from '../lib/plan.mjs';
 import { actsForEngine, endSharing, holdEngine, holderOf, keepHeld, leaveEngine, lockReport, lockText, meIn, moveLine, mustHold, readLock, runsElsewhere, startedUnder } from '../lib/engine-lock.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
@@ -177,11 +177,11 @@ function engineState({ slug }) {
   const record = readProjectState(slug);
   const { thread, schedule, project } = record;
   const place = placeOf(record);
-  return { runBy: runnerHere(record), thread, schedule, project, ...(place === 'only' ? {} : { place }), ...(wayHere().t3 ? {} : { t3: false }) };
+  return { runBy: runnerHere(slug, record), thread, schedule, project, ...(place === 'only' ? {} : { place }), ...(wayHere().t3 ? {} : { t3: false }) };
 }
 
 /** The projects (or the one called `only`) this machine runs with the program and shares with another (lib/engine-lock.mjs). */
-const sharedHere = (only = null) => readRecords().filter((r) => !r.broken && sharesEngine(r) && runnerHere(r) === 'program' && (!only || r.repo.toLowerCase() === only.toLowerCase()));
+const sharedHere = (only = null) => readRecords().filter((r) => !r.broken && sharesEngine(r) && runnerHere(r.repo, r) === 'program' && (!only || r.repo.toLowerCase() === only.toLowerCase()));
 
 /** Who holds the engine, as `readLock` gives it, or null when GitHub did not say: what is only shown goes on without. */
 async function lockSeen({ slug }) {
@@ -640,7 +640,7 @@ async function dryTick(ctx) {
     }
     const statuses = statusesHandedIn(ctx, snap);
     setHandedInStatuses(ctx, snap, { dry: true });
-    if (runnerHere(readProjectState(ctx.slug)) === 'program') snap.machine.hosts = hostsForProgram(snap.machine.hosts, wayHere().way);
+    if (runnerHere(ctx.slug) !== 'thread') snap.machine.hosts = hostsForProgram(snap.machine.hosts, wayHere().way);
     const p = plan(snap, cfg);
     print(tickText({ repo: ctx.slug, at: snap.now, p: { ...p, actions: withHostMessages(p.actions, ctx, snap, snap.machine.hosts) }, models: cfg.models, statuses }));
     return { again: Date.now() + nextLookMinutes(cfg.heartbeatMinutes, p.waitsForPlace) * 60_000, actions: p.actions.map(actionText) };
@@ -665,7 +665,7 @@ async function runTick(flags) {
   endWithParent();
   const from = Date.now();
   const { slug } = repoContext(flags);
-  const aside = () => standAside({ runBy: runnerHere(readProjectState(slug)), as: 'program', t3: wayHere().t3 });
+  const aside = () => standAside({ runBy: runnerHere(slug), as: 'program', t3: wayHere().t3 });
   if (aside()) throw new CrewError(`\`crew run --once\` did nothing for ${slug}. ${aside().notes.join(' ')} \`crew run --dry-run --once\` prints what it would do.`);
   const release = await takeTick(slug);
   try {
@@ -734,6 +734,7 @@ async function runTick(flags) {
 /** What is left to do once a machine was set to share a project's engine. `up` is what the copy of `crew run` here says of itself, or null. */
 function placeStep(place, runBy, up) {
   const other = place === 'usual' ? 'On the other machine: `crew engine --place stand-in` in its folder of the project, before `crew run` starts there.' : 'Before `crew run` starts here, the machine that runs the project now must be set too: `crew engine --place usual` there. Until that has held the engine once, this one starts nothing.';
+  if (runBy === 'nobody') return `${other} ${NOBODY_RUNS}`;
   if (runBy !== 'program') return `${other} The engine thread holds the engine for three of its heartbeats, so the stand-in takes over only after that.`;
   if (up && !up.holds) return `${other} The \`crew run\` that is up here (process ${up.pid ?? 'unknown'}) is from before crew knew of a second machine, or only prints: end it and start it again, or nobody renews this machine's hold.`;
   return `${other}${up ? '' : ' `crew run` is not up here: start it.'}`;
@@ -741,7 +742,7 @@ function placeStep(place, runBy, up) {
 
 /** Has the program look at a project now, where it runs that. */
 const wakeProgram = (slug) => {
-  if (runnerHere(readProjectState(slug)) === 'program') leaveWake(slug);
+  if (runnerHere(slug) === 'program') leaveWake(slug);
 };
 
 /**
@@ -920,8 +921,11 @@ function newRulesNote(before, after, where) {
   return added.length ? { note: `The program runs ${where} on this machine, and cannot follow a rule in the "Engine" section, which only an engine thread reads. New there: ${rulesLine(added)} ${DEAL_WITH}` } : {};
 }
 
-/** Whether the program runs a project on this machine, whose record this is. */
-const programRuns = (record) => runnerHere(record) === 'program' && placeOf(record) !== 'none';
+/** Whether the program runs a project on this machine, by what that holds of it now. */
+function programRuns(slug) {
+  const record = readProjectState(slug);
+  return runnerHere(slug, record) === 'program' && placeOf(record) !== 'none';
+}
 
 const NO_PROJECT = 'There is no crew project on this machine yet. Make one with `crew new <name>`, or run `crew init` in the folder of a repository you have.';
 const NONE_MINE = 'No project here is set to the program, so there is nothing to do: `crew engine --run-by program` sets one.';
@@ -998,7 +1002,7 @@ const commands = {
     }
     print(`crew run is up as process ${process.pid}, ${dry ? 'as a dry run' : `with real agents, started with ${agentsOf}`}. Its log: ${logPath()}\n`);
     const projects = () => (only ? [only] : projectNames());
-    const mine = (repo) => dry || programRuns(readProjectState(repo));
+    const mine = (repo) => dry || programRuns(repo);
     if (!projects().length) {
       // Whoever sets crew up starts here, and making a project would fail on it.
       const missing = await missingHere({ dry });
@@ -1061,9 +1065,10 @@ const commands = {
     const { repo } = flags;
     const projects = typeof repo === 'string' ? [records.find((r) => r.repo.toLowerCase() === repo.toLowerCase()) ?? { repo }] : records;
     if (!projects.length) print(NO_PROJECT);
-    const mine = (p) => dry || programRuns(readProjectState(p.repo));
+    const mine = (p) => dry || programRuns(p.repo);
     const none = !projects.some((p) => p.broken || mine(p));
-    if (projects.length && none && typeof repo !== 'string') print(NONE_MINE);
+    // `crew run` has said so itself, and asks for each project apart.
+    if (projects.length && none && (typeof repo !== 'string' || !process.send)) print(NONE_MINE);
     // Once for all of them, and before any is looked at: each would fail on it.
     const missing = none ? null : await missingHere({ dry });
     if (missing) {
@@ -1093,7 +1098,7 @@ const commands = {
     const say = (answer) => (process.send ? tellParent(answer) : print({ repo: slug, ...answer }));
     try {
       const { seen, handIns } = walk(handInsSince(asker(slug), slug, given, peopleOf(slug)));
-      const mine = runnerHere(readProjectState(slug)) === 'program';
+      const mine = runnerHere(slug) === 'program';
       if (handIns.length && mine) {
         openLog()(slug, `handed in: ${handIns.map((h) => `${h.what} on #${h.number}`).join(', ')}`);
         leaveWake(slug);
@@ -1153,7 +1158,7 @@ const commands = {
     // An engine thread without a schedule is sent another message, one that has it make its heartbeat.
     const message = thread && !schedule ? { bootPrompt: BOOT_PROMPT } : { tickPrompt: TICK_PROMPT };
     if (runBy === 'thread') return print({ repo: slug, runBy, thread, schedule, ...(t3 === false ? {} : message), next: wakeStep(slug, { runBy, thread, schedule, t3 }) });
-    leaveWake(slug);
+    if (runBy === 'program') leaveWake(slug);
     print({ repo: slug, runBy, next: wakeStep(slug, { runBy, t3 }, await whoIsUp()) });
   },
 
@@ -1430,7 +1435,7 @@ const commands = {
       if (typeof flags['set-file'] === 'string') {
         const before = readMachinePlaybook();
         writeMachinePlaybook(readText(flags, 'set-file'));
-        const byProgram = readRecords().filter((r) => !r.broken && runnerHere(r) === 'program').map((r) => r.repo);
+        const byProgram = readRecords().filter((r) => !r.broken && runnerHere(r.repo, r) === 'program').map((r) => r.repo);
         const note = byProgram.length ? newRulesNote({ machine: before }, { machine: readMachinePlaybook() }, byProgram.join(', ')) : {};
         return print({ machinePlaybook: path, updated: true, sections: Object.keys(sections(readMachinePlaybook())), ...note });
       }
@@ -1442,7 +1447,7 @@ const commands = {
     const book = ensurePlaybook(ctx);
     if (typeof flags['set-file'] === 'string') {
       const text = readText(flags, 'set-file');
-      const byProgram = runnerHere(readProjectState(ctx.slug)) === 'program';
+      const byProgram = runnerHere(ctx.slug) === 'program';
       const before = byProgram ? viewIssue(ctx, book.number).body : '';
       gh(['issue', 'edit', String(book.number), ...ctx.R, '--body-file', '-'], { input: text });
       return print({ playbook: book.number, updated: true, ...(byProgram ? newRulesNote({ project: before }, { project: text }, 'this project') : {}) });
@@ -2943,7 +2948,7 @@ const commands = {
         .filter((r) => r.limits || r.paused)
         .map((r) => ({ repo: r.repo, limits: r.limits ?? null, paused: r.paused ?? null })),
       // Who runs each project this machine has a record for: its engine thread or the program (`crew engine --run-by`).
-      runBy: Object.fromEntries(listStates().map((r) => [r.repo, runnerHere(r)])),
+      runBy: Object.fromEntries(listStates().map((r) => [r.repo, runnerHere(r.repo, r)])),
       // What `crew run` starts agents with, and why (`machine.agentsWith`).
       agentsWith: wayReport(),
       agents: agentsOnMachine(),

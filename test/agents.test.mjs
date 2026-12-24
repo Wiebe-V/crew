@@ -1,11 +1,13 @@
 // The calls on agents (lib/agents.mjs) against a stand-in for `t3`: what is run, what is read from the answer, and that a
 // refusal or no answer is a CrewError. The answers are those T3 Code gave when the calls were tried for real.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { LOOK_AGAIN_MS, installWorkflow, keepWorkflow, stateOf, t3Agents } from '../lib/agents.mjs';
 import { KIT } from '../lib/briefs.mjs';
 import { blockedReason } from '../lib/model.mjs';
@@ -877,6 +879,20 @@ test('the workflow file is put there when missing or older, and nothing else in 
   mkdirSync(join(dir, 'blocked'));
   writeFileSync(join(dir, 'blocked', 'workflows'), 'a file');
   assert.throws(() => installWorkflow(join(dir, 'blocked')), CrewError);
+});
+
+test('ticks of several projects that put the workflow file there at the same moment all succeed', async () => {
+  const code = `const { installWorkflow } = await import(${JSON.stringify(pathToFileURL(join(KIT, 'lib', 'agents.mjs')).href)});
+    const [from, home] = process.argv.slice(1);
+    for (let i = 0; i < 20; i += 1) {
+      while (Date.now() < Number(from) + i * 50);
+      installWorkflow(home + i);
+    }`;
+  const home = join(dir, 'at once ');
+  const from = String(Date.now() + 1500);
+  const errors = await Promise.all(Array.from({ length: 4 }, () => new Promise((resolve) => execFile(process.execPath, ['--input-type=module', '-e', code, from, home], { windowsHide: true }, (e, _, err) => resolve(e ? err : null)))));
+  assert.deepEqual(errors, [null, null, null, null]);
+  for (let i = 0; i < 20; i += 1) assert.deepEqual(readdirSync(`${home}${i}/workflows`), ['crew-agent.ts']);
 });
 
 test('the workflow a tried version of crew put there is taken back: the one before it, or none', () => {

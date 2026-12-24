@@ -320,6 +320,7 @@ A project that fails is logged and tried again in its next round; when no agents
 
 **Without T3 Code** it does the same with Claude Code alone (`machine.agentsWith`, see [Configuration](#configuration)). Install Claude Code and sign in with `claude auth login`; when that is missing, `crew run` says so before it reserves anything. What differs:
 
+- **It leaves the [sandbox project](#versions-of-crew) alone**, where every other project with nothing set is run: it would take up the tasks of a trial that is under way. Only `crew engine --run-by program` in the sandbox's folder has it run that too.
 - **Questions wait on the board.** An agent there has nobody to answer it, so none is started to put a question to you. `crew run` logs a new one once, and `crew board` lists it as not shown yet. Open a chat with your agent in the project: the manager asks you there, and marks the questions as shown (`crew asked <question> --here`). Only then do the hours of `decideAfterHours` begin.
 - **A manager round and a decision** (`decideAfterHours`) run as agents of their own. What a round has to ask waits on the board in the same way.
 - **Its agents have full access**, as below, and each works in a folder of its own under `~/.crew/worktrees`. They go on when `crew run` is stopped, and it finds them again.
@@ -351,7 +352,7 @@ Each start takes 15 to 30 seconds longer for this, and a short run of the helper
 
 ### Who runs a project
 
-The engine is a thread in T3 Code, or a program that does the same without a model, `crew run`. Without T3 Code there can be no such thread: the program then runs every project, and `--run-by thread` is refused. For each project on a machine it is set which of the two runs it, so that a project can be switched over, and back, without two engines acting on one board:
+The engine is a thread in T3 Code, or a program that does the same without a model, `crew run`. Without T3 Code there can be no such thread: the program then runs every project except the [sandbox](#versions-of-crew), which nobody runs unless it is set to the program, and `--run-by thread` is refused. For each project on a machine it is set which of the two runs it, so that a project can be switched over, and back, without two engines acting on one board:
 
 ```sh
 crew engine                      # shows who runs it: runBy
