@@ -18,6 +18,7 @@ const { hostTag } = await import('../lib/hosts.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { ROUNDS_LABEL, marker, readMarkers } = await import('../lib/model.mjs');
 const { T3_AGAIN_MS, runCrew } = await import('../lib/stay.mjs');
+const { takeTick } = await import('../lib/run-lock.mjs');
 const { isWrite } = await import('../lib/writes.mjs');
 
 const MINUTE = 60_000;
@@ -67,7 +68,10 @@ function machine(b, records, { hosts, settings } = {}) {
     run,
     start: (more, ...args) => spawn(process.execPath, [BIN, ...args], { cwd, env: { ...env, ...more }, windowsHide: true }),
     /** One tick as `crew run` starts it: what it told, and why it failed. */
-    look: (more = {}) => runCrew(BIN, ['run', '--once', '--repo', 'acme/tools'], { cwd, env: { ...env, ...more } }),
+    look: (more = {}, repo = 'acme/tools') => runCrew(BIN, ['run', '--once', '--repo', repo], { cwd, env: { ...env, ...more } }),
+    home,
+    /** The count of running agents a project last wrote. */
+    count: (repo) => JSON.parse(readFileSync(join(home, 'projects', `${repo.replace('/', '__')}.json`), 'utf8')).running,
     calls: () => logged(log),
     writes: () => logged(log).filter((c) => isWrite(c.args, c.input)),
     t3: () => logged(t3Log).map((c) => c.args),
@@ -103,7 +107,7 @@ describe('crew run with real agents', { concurrency: 4 }, () => {
     let out = '';
     for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
     const ended = new Promise((resolve) => child.on('close', resolve));
-    const rounds = (n) => until(() => (out.match(/Next look at/g) ?? []).length >= n || child.exitCode !== null, () => out);
+    const rounds = (n) => until(() => (out.match(/acme\/tools: next look at/g) ?? []).length >= n || child.exitCode !== null, () => out);
     try {
       await rounds(1);
       const log = m.log();
@@ -187,6 +191,79 @@ describe('crew run with real agents', { concurrency: 4 }, () => {
     const [record, ...more] = commentsOn(m, 12).slice(1);
     assert.match(record, /"ref":"a{32}"/);
     assert.deepEqual(more, []);
+  });
+});
+
+describe('two projects on one machine', { concurrency: 3 }, () => {
+  const records = { 'acme/tools': { runBy: 'program' }, 'acme/zoo': { runBy: 'program' } };
+  const boards = { config, issues: [issue(12, 'Add the field', ['task', 'ready'])], prs: [], elsewhere: { 'acme/zoo': { config, issues: [issue(12, 'Feed the lion', ['task', 'ready'])], prs: [] } } };
+  const PLACES = { settings: { maxAgents: 1, agentsInSidebar: false } };
+
+  test('that start agents at the same moment, with one free place, start one', async () => {
+    for (let i = 0; i < 3; i += 1) {
+      const m = machine(boards, records, PLACES);
+      const both = await Promise.all(['acme/tools', 'acme/zoo'].map((repo) => m.look({}, repo)));
+      assert.deepEqual(both.map((r) => r.failed), [null, null]);
+      assert.equal(starts(m).length, 1, JSON.stringify(both.map((r) => r.said.actions)));
+      assert.equal(m.count('acme/tools').agents + m.count('acme/zoo').agents, 1);
+    }
+  });
+
+  test('a start that fails gives its place back, and the other project takes it', async () => {
+    const m = machine(boards, records, PLACES);
+    const first = await m.look({ FAKE_T3_REFUSES_START: 'no such model' });
+    assert.match(first.said.actions.join('\n'), /FAILED: start #12 Add the field: start an agent/);
+    assert.equal(m.count('acme/tools').agents, 0);
+    assert.deepEqual((await m.look({}, 'acme/zoo')).said.actions, ['done: start #12 Feed the lion']);
+  });
+
+  test('a tick that was killed gives back the places it had not begun to fill, and one under way keeps them', async () => {
+    const at = new Date().toISOString();
+    const running = { agents: 1, at, heartbeatMinutes: 30, workers: 1, reviewers: 0, recent: [{ at, role: 'worker', on: null }], taken: { 'worker:12': { role: 'worker', on: null } } };
+    const m = machine(boards, { ...records, 'acme/tools': { runBy: 'program', running } }, PLACES);
+    // The lock a tick holds goes with its process.
+    const end = await takeTick('acme/tools', { home: m.home });
+    assert.deepEqual((await m.look({}, 'acme/zoo')).said.actions, []);
+    end();
+    assert.deepEqual((await m.look({}, 'acme/zoo')).said.actions, ['done: start #12 Feed the lion']);
+  });
+
+  test('a tick killed while its first agent starts gives back the place of the second, and the first keeps its own', async () => {
+    const two = { ...boards, issues: [issue(12, 'Add the field', ['task', 'ready']), issue(13, 'Add the footer', ['task', 'ready'])] };
+    const m = machine(two, records, { settings: { maxAgents: 2, agentsInSidebar: false } });
+    // It hangs at the first request for the first task's reservation, so it began nothing with the second.
+    const free = join(dir, 'first start goes on');
+    const child = m.start({ FAKE_GH_HANGS: 'issues/12/comments', FAKE_HANGS_UNTIL: free }, 'run', '--once', '--repo', 'acme/tools');
+    const ended = new Promise((resolve) => child.on('close', resolve));
+    const begun = () => existsSync(join(m.home, 'projects', 'acme__tools.json')) && Object.keys(m.count('acme/tools')?.taken ?? {}).join() === 'worker:13';
+    await until(() => begun() || child.exitCode !== null, () => 'the first start');
+    child.kill('SIGKILL');
+    await ended;
+    writeFileSync(free, '');
+    assert.equal(m.count('acme/tools').agents, 2);
+    assert.deepEqual((await m.look({}, 'acme/zoo')).said.actions, ['done: start #12 Feed the lion']);
+  });
+
+  test('one whose tick hangs does not keep the other from being looked at, nor from starting its work when that is woken', async () => {
+    const calm = { ...boards, elsewhere: { 'acme/zoo': { ...boards.elsewhere['acme/zoo'], issues: [] } } };
+    const m = machine(calm, records, { settings: { agentsInSidebar: false } });
+    const free = join(dir, 'the tick goes on');
+    const child = m.start({ FAKE_T3_HANGS: 'workflow start', FAKE_T3_HANGS_AT: 'Add the field', FAKE_HANGS_UNTIL: free }, 'run');
+    let out = '';
+    for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
+    const ended = new Promise((resolve) => child.on('close', resolve));
+    try {
+      await until(() => (starts(m).length && /acme\/zoo: next look at/.test(out)) || child.exitCode !== null, () => out);
+      m.board(boards);
+      assert.equal((await m.run('wake', '--repo', 'acme/zoo')).code, 0);
+      await until(() => /acme\/zoo: done: start #12 Feed the lion/.test(m.log()) || child.exitCode !== null, () => out);
+      assert.doesNotMatch(m.log(), /acme\/tools: /);
+      assert.doesNotMatch(out, /acme\/tools: next look at/);
+    } finally {
+      child.kill('SIGKILL');
+      await ended;
+      writeFileSync(free, '');
+    }
   });
 });
 

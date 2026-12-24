@@ -12,10 +12,10 @@ process.env.CREW_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
 const { DEFAULT_CONFIG } = await import('../lib/model.mjs');
-const { EQUAL_GB, HOST_DOWN_MINUTES, HOST_REST_MINUTES, LOAD_FRESH_MINUTES, LOW_DISK_GB, SETTLE_MINUTES, hostIsDown, mostRoom, othersRunning, plan, reserveOf, roomOf, soonTaken } = await import('../lib/plan.mjs');
+const { EQUAL_GB, HOST_DOWN_MINUTES, HOST_REST_MINUTES, LOAD_FRESH_MINUTES, LOW_DISK_GB, SETTLE_MINUTES, hostIsDown, mostRoom, othersRunning, placeKey, plan, reserveOf, roomOf, soonTaken, withoutPlaces } = await import('../lib/plan.mjs');
 const { NEED_GB, readCarry, readLoads } = await import('../lib/load.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
-const { machineLoad, measureHere, readState, recordPlaced, recordRunning, saveLoads } = await import('../lib/state.mjs');
+const { giveBackPlace, giveBackTaken, machineLoad, measureHere, readState, recordPlaced, recordRunning, saveLoads, usePlace } = await import('../lib/state.mjs');
 const { machineLines, overviewText } = await import('../lib/overview.mjs');
 
 const NOW = '2026-01-01T12:00:00.000Z';
@@ -98,6 +98,52 @@ test('each action says why it went where it went', () => {
   const p = plan(snap({ issues: [task(1), task(2, 'ready', { mainMachine: true })], hosts: [host({ load: free(20) })], here: free(10) }), cfg());
   assert.deepEqual(p.placing['worker:1'], { on: 'env-box', what: 'task #1', why: 'most room: 16.0 GB to spare, this machine 6.0 GB' });
   assert.deepEqual(p.placing['worker:2'], { on: null, what: 'task #2', why: 'it can run nowhere else' });
+});
+
+// ---- places taken before their agents start -------------------------------------------------------------------------------
+
+/** What a plan writes down for the other projects, as `tick` in bin/crew.mjs does. */
+const countOf = (p) => ({ agents: p.running.agents + p.running.starting, at: NOW, hosts: Object.fromEntries((p.running.hosts ?? []).filter((h) => h.agents + h.starting).map((h) => [h.environmentId, h.agents + h.starting])), ...p.running.counts });
+
+test('a plan says which places its agents take, by the key of each action, and without them the count is as if it had not planned them', () => {
+  const over = { issues: [task(1), task(2, 'in-review'), task(3, 'draft'), task(4, 'in-review'), task(5, 'in-progress')], runs: { 5: [worker(5)] }, prs: [pr(20, 2), sentBack(40, 4)], hosts: [] };
+  const p = plan(snap(over), cfg({ managerRounds: true }));
+  assert.deepEqual(p.taking, { 'worker:4': { role: 'worker', on: null }, 'reviewer:20': { role: 'reviewer', on: null }, 'worker:1': { role: 'worker', on: null }, round: { role: 'round', on: null } });
+  assert.deepEqual(p.actions.map(placeKey).sort(), Object.keys(p.taking).sort());
+  assert.deepEqual([countOf(p).agents, countOf(p).recent.length], [5, 4]);
+  const left = withoutPlaces(countOf(p), Object.values(p.taking));
+  assert.deepEqual(left, { agents: 1, at: NOW, workers: 1, reviewers: 0, recent: [] });
+  // One that is held or paused takes none.
+  assert.deepEqual(plan(snap({ ...over, machine: { paused: { at: ago(5) } } }), cfg()).taking, {});
+  assert.deepEqual([placeKey({ do: 'review', job: true, issue: 7 }), placeKey({ do: 'merge', pr: 7 })], ['reviewer:job-7', null]);
+});
+
+test('a place on another machine is given back there, and work that had a place on one keeps that', () => {
+  const p = plan(snap({ issues: ready(1), hosts: [host({ load: free(20) })], here: free(8) }), cfg());
+  assert.deepEqual([p.taking, countOf(p).hosts], [{ 'worker:1': { role: 'worker', on: 'env-box' } }, { 'env-box': 1 }]);
+  assert.equal('hosts' in withoutPlaces(countOf(p), Object.values(p.taking)), false);
+  // Its worker is on a machine that is down, so the rework starts here, in place of that one.
+  const lost = plan(snap({ issues: [task(4, 'in-progress')], runs: { 4: [worker(4, TAG)] }, prs: [sentBack(40, 4)], hosts: [host({ down: ago(1) })], here: free(20) }), cfg());
+  assert.deepEqual(lost.taking, { 'worker:4': { role: 'worker', on: null, from: 'env-box' } });
+  const count = countOf(lost);
+  assert.equal(count.agents, 1);
+  const { agents, hosts } = withoutPlaces(count, Object.values(lost.taking));
+  assert.deepEqual([agents, hosts], [0, { 'env-box': 1 }]);
+});
+
+test('of the places a tick took, one it began to fill stays when the rest are given back, and goes when its start failed', () => {
+  const slug = 'acme/places';
+  const taken = { 'worker:1': { role: 'worker', on: null }, 'worker:2': { role: 'worker', on: null }, 'worker:3': { role: 'worker', on: null } };
+  recordRunning(slug, 4, NOW, 30, {}, { workers: 4, reviewers: 0, recent: Object.keys(taken).map(() => ({ at: NOW, role: 'worker', on: null })), taken });
+  assert.equal(usePlace(slug, 'worker:9'), null);
+  const [one] = [usePlace(slug, 'worker:1'), usePlace(slug, 'worker:2')];
+  assert.equal(readState(slug).running.agents, 4);
+  giveBackPlace(slug, one);
+  assert.deepEqual([readState(slug).running.agents, Object.keys(readState(slug).running.taken)], [3, ['worker:3']]);
+  giveBackTaken(slug);
+  assert.deepEqual(readState(slug).running, { agents: 2, at: NOW, heartbeatMinutes: 30, workers: 2, reviewers: 0, recent: [{ at: NOW, role: 'worker', on: null }] });
+  giveBackTaken(slug);
+  assert.equal(readState(slug).running.agents, 2);
 });
 
 // ---- a full machine -----------------------------------------------------------------------------------------------------

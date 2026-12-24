@@ -18,6 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { whenFree } from './when-free.mjs';
+import { hang } from './hang.mjs';
 
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 const OWNER = { __typename: 'User', login: 'acme' };
@@ -397,6 +398,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const token = process.env.GH_TOKEN;
   const who = !token ? 'login' : token.startsWith('github_pat_') ? 'worker' : 'app';
   if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ args, input, as: who })}\n`);
+  // A write that is taken and not answered for a while.
+  if (process.env.FAKE_GH_HANGS && input && args.join(' ').includes(process.env.FAKE_GH_HANGS)) await hang();
   const file = process.env.FAKE_BOARD;
   const live = Boolean(process.env.FAKE_LIVE);
   let made = null;

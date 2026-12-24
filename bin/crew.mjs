@@ -30,7 +30,7 @@ import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs'
 import { actionLines, actionText, carryOutTick, targetOf, tickText } from '../lib/run.mjs';
 import { agentsHere, missingHere, runnerHere, wayHere, wayProblems, wayReport } from '../lib/way.mjs';
 import { logPath, openLog } from '../lib/run-log.mjs';
-import { EVERY, takeLock, takeTick, whoIsUp } from '../lib/run-lock.mjs';
+import { EVERY, takeLock, takeTick, tickIsUp, whoIsUp, withCounts } from '../lib/run-lock.mjs';
 import { ASK_LIMIT_MS, T3_AGAIN_MS, TICK_BEGIN_MS, endWithParent, goRound, lookAgainAt, lookAt, runCrew, stayUp, tellParent } from '../lib/stay.mjs';
 import { leaveWake, takeWake } from '../lib/wake.mjs';
 import { handInsSince } from '../lib/handed-in.mjs';
@@ -38,7 +38,7 @@ import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
 import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief, nextStep } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, cleanupIsOff, forgetSnapshot, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
+import { HOME, cleanupIsOff, forgetSnapshot, giveBackPlace, giveBackTaken, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, projectNames, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, usePlace, withoutTaken, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
 import { readWorkerKey, runWithKey, useWorkerKey, withWorkerKey } from '../lib/worker-key.mjs';
 import { LOGIN, WORKERS, examineKey, loginNotes, workerFindings } from '../lib/key-rights.mjs';
 import { boardView, machineLines, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
@@ -651,10 +651,12 @@ async function runTick(flags) {
       throw limitSaid(why) ?? new CrewError(why || `crew ${args[0]} ended with code ${r.code}`);
     };
     const { done, notes, ...ended } = await carryOutTick({
-      plan: (loads, ends) => {
-        if (loads !== undefined) saveLoads(readLoads(loads, machineHosts(), now()));
+      plan: async (loads, ends) => {
+        if (loads !== undefined) await withCounts(() => saveLoads(readLoads(loads, machineHosts(), now())));
         return tick(ctx, {}, { program: true, ended: ends });
       },
+      usePlace: (key) => usePlace(slug, key),
+      giveBackPlace: (place) => giveBackPlace(slug, place),
       repo: slug,
       doing: { crew, agents },
       stop: () => {
@@ -672,6 +674,8 @@ async function runTick(flags) {
     print({ repo: slug, done: [], comeBack: new Date(e.until).toISOString(), notes: [e.message] });
     await tellParent({ again: e.until, actions: [`left alone: everything: ${e.message}`] });
   } finally {
+    // What it took and began nothing with. One that ends without coming here is seen to have ended (`machineNow`).
+    giveBackTaken(slug);
     release();
   }
 }
@@ -726,6 +730,16 @@ function repairStates(ctx, repair) {
 }
 
 /**
+ * What this machine carries (`machineLoad`), as it is now. A tick that was broken off gives back the places it had not begun
+ * to fill: they do not count once no tick of that project is under way.
+ */
+async function machineNow() {
+  const load = machineLoad();
+  const others = await Promise.all(load.others.map(async (o) => (Object.keys(o.running?.taken ?? {}).length && !(await tickIsUp(o.repo)) ? { ...o, running: withoutTaken(o.running) } : o)));
+  return { ...load, others };
+}
+
+/**
  * What `crew next` prints when GitHub answers. `always`: what it prints either way. `program`: for `crew run`, which starts
  * no manager round on another machine (`hostsForProgram`); its actions also say what a tick that was cut off left. `ended`: the
  * agents it saw had ended ("an agent that ended" in lib/plan.mjs).
@@ -745,18 +759,24 @@ async function tick(ctx, always, { program = false, ended = [] } = {}) {
   // commands that follow.
   const cfgP = loadConfigFresh(ctx);
   const [cfg, snap] = await Promise.all([cfgP, loadSnapshot(ctx, cfgP, { fresh: true })]);
-  if (program) Object.assign(snap.machine, { hosts: hostsForProgram(snap.machine.hosts, wayHere().way), ended });
   // Verdicts reviewers handed in become statuses first, on a project where only crew's own App sets those.
   const statusNotes = setHandedInStatuses(ctx, snap);
-  const { sign, repair, couldStart: _forWatch, ...planned } = plan(snap, cfg);
+  // The other projects are looked at at the same time, each by a process of its own. So the plan is made with their counts
+  // as they are now, and what it takes is written down before another is made.
+  const { sign, repair, couldStart: _forWatch, ...planned } = await withCounts(async () => {
+    Object.assign(snap.machine, await machineNow());
+    if (program) Object.assign(snap.machine, { hosts: hostsForProgram(snap.machine.hosts, wayHere().way), ended });
+    const made = plan(snap, cfg);
+    // This count, with the agents this tick hands out, is how the other projects' engines see ours.
+    // Its heartbeat says how soon they may take the count for a dead engine's (`othersRunning` in lib/plan.mjs).
+    const onHosts = (made.running.hosts ?? []).filter((h) => h.environmentId && h.agents + h.starting > 0);
+    recordRunning(ctx.slug, made.running.agents + made.running.starting, snap.now, cfg.heartbeatMinutes, Object.fromEntries(onHosts.map((h) => [h.environmentId, h.agents + h.starting])), { ...made.running.counts, ...(program ? { taken: made.taking } : {}) }, made.placing);
+    return made;
+  });
   const { repaired, notes: repairNotes } = repairStates(ctx, repair);
   const { signOfLife, note: signNote } = sign ? signOn(ctx, snap.signs, sign) : {};
   const empty = program ? emptyBoardNote(snap.issues, readProjectState(ctx.slug).folder ?? ctx.root) : null;
   const p = [boardNote, ...statusNotes, ...repairNotes, signNote, empty].reduce(withNote, planned);
-  // The other projects' engines plan alone; this count, with the agents this tick hands out, is how they see ours.
-  // Its heartbeat says how soon they may take the count for a dead engine's (`othersRunning` in lib/plan.mjs).
-  const onHosts = (p.running.hosts ?? []).filter((h) => h.environmentId && h.agents + h.starting > 0);
-  recordRunning(ctx.slug, p.running.agents + p.running.starting, snap.now, cfg.heartbeatMinutes, Object.fromEntries(onHosts.map((h) => [h.environmentId, h.agents + h.starting])), p.running.counts, p.placing);
   // A place here is left to these. The program looks when it is woken; an engine thread finds it at its next heartbeat.
   for (const repo of p.wake) {
     try {
@@ -766,7 +786,7 @@ async function tick(ctx, always, { program = false, ended = [] } = {}) {
     }
   }
   // What was only for that record. The machines to read come first: they are read before any action is done.
-  const { placing: _placing, wake: _wake, atWork, waitsForPlace, agentsAway, loadWanted, ...shown } = p;
+  const { placing: _placing, taking: _taking, wake: _wake, atWork, waitsForPlace, agentsAway, loadWanted, ...shown } = p;
   const { counts: _counts, ...running } = p.running;
   const book = sections(snap.playbook?.body ?? '');
   return {
@@ -839,6 +859,9 @@ function newRulesNote(before, after, where) {
   return added.length ? { note: `The program runs ${where} on this machine, and cannot follow a rule in the "Engine" section, which only an engine thread reads. New there: ${rulesLine(added)} ${DEAL_WITH}` } : {};
 }
 
+const NO_PROJECT = 'There is no crew project on this machine yet. Make one with `crew new <name>`, or run `crew init` in the folder of a repository you have.';
+const NONE_MINE = 'No project here is set to the program, so there is nothing to do: `crew engine --run-by program` sets one.';
+
 const commands = {
   // ---- reading the board -------------------------------------------------------------------------------------
 
@@ -856,7 +879,7 @@ const commands = {
     // With `as-worker` it has the workers' key already, and never the App's token beside it.
     if (!asWorker) await signIn('next', { pos: [], flags }, slug);
     const ctx = context(flags);
-    if (flags.load !== undefined) saveLoads(readLoads(flags.load === '-' ? readFileSync(0, 'utf8') : flags.load, machineHosts(), now()));
+    if (flags.load !== undefined) await withCounts(() => saveLoads(readLoads(flags.load === '-' ? readFileSync(0, 'utf8') : flags.load, machineHosts(), now())));
     try {
       print(await tick(ctx, always));
     } catch (e) {
@@ -868,12 +891,12 @@ const commands = {
   },
 
   /**
-   * The engine as a program. It stays up and goes round every project of this machine that is set to the program
-   * (`crew engine --run-by`), or the one of --repo (lib/stay.mjs), with a tick for each (`runTick`). `crew run --once` does
+   * The engine as a program. It stays up and looks at every project of this machine that is set to the program
+   * (`crew engine --run-by`), or the one of --repo, side by side (lib/stay.mjs), with a tick for each (`runTick`). `crew run --once` does
    * one tick and ends.
    *
    * `crew run --dry-run` prints each step it would take (lib/run.mjs), beside the engine that takes
-   * them, so the two can be compared before anything depends on it: it goes round every project and prints its plan whoever
+   * them, so the two can be compared before anything depends on it: it looks at every project and prints its plan whoever
    * runs that; in this machine's folder it writes its log and takes away the wakes it saw (`crew wake`), and nothing else.
    * With --once as well it is one look at one project, which writes nothing at all and needs no lock. A look reads as the `gh`
    * login, also where crew has its own App: signing in as that is a request to GitHub for a token that may write.
@@ -904,40 +927,46 @@ const commands = {
       });
     }
     print(`crew run is up as process ${process.pid}, ${dry ? 'as a dry run' : `with real agents, started with ${agentsOf}`}. Its log: ${logPath()}\n`);
-    const round = (woken) => {
-      const repo = woken ?? only;
-      return runCrew(`${STABLE_KIT}/bin/crew.mjs`, ['run-round', ...(dry ? ['--dry-run'] : []), ...(repo ? ['--repo', repo] : [])]);
-    };
+    const projects = () => (only ? [only] : projectNames());
+    const mine = (repo) => dry || runnerHere(readProjectState(repo)) === 'program';
+    if (!projects().length) {
+      // Whoever sets crew up starts here, and making a project would fail on it.
+      const missing = await missingHere({ dry });
+      if (missing) log('crew', missing);
+      print(missing ? `${missing} \`crew run\` can stay open: it looks at a project as soon as there is one.` : NO_PROJECT);
+    } else if (!readRecords().some((r) => !r.broken && projects().some((p) => p.toLowerCase() === r.repo.toLowerCase()) && mine(r.repo))) print(NONE_MINE);
+    const round = (repo) => runCrew(`${STABLE_KIT}/bin/crew.mjs`, ['run-round', ...(dry ? ['--dry-run'] : []), '--repo', repo]);
     const ask = (repo, seen) => runCrew(`${STABLE_KIT}/bin/crew.mjs`, ['run-ask', '--repo', repo, '--seen', JSON.stringify(seen)], { limitMs: ASK_LIMIT_MS });
-    await stayUp({ round, log, print, wake: () => takeWake(only), ask });
+    await stayUp({ projects, round, log, print, wake: () => takeWake(only), ask });
   },
 
   /**
-   * One round of `crew run`, which starts it: a look at every project, or without --dry-run a tick for each that is set to
-   * the program. An engine thread runs the others, so they are passed over. A command of its own, not a flag of `run`: a version
+   * One round of `crew run`, which starts it: a look at the project of --repo, or without --dry-run a tick when that is set to
+   * the program. An engine thread runs the others, so they are passed over. Without --repo it is the same for every project, for
+   * a `crew run` started before each had a round of its own. A command of its own, not a flag of `run`: a version
    * that does not know it, after `crew upgrade --back` say, refuses it, where it would take `run` for something else.
    */
   async 'run-round'({ flags }) {
     const dry = Boolean(flags['dry-run']);
     endWithParent();
     const version = versionReport(KIT).version ?? "the checkout's own code";
-    // Once for all projects, and before any is looked at: each of them would fail on it.
-    const missing = await missingHere({ dry });
-    if (missing) {
-      print(`${missing} \`crew run\` can stay open: it looks again in ${T3_AGAIN_MS / 60_000} minutes.`);
-      openLog()('crew', `nothing was looked at: ${missing}`);
-      return void (await tellParent({ again: Date.now() + T3_AGAIN_MS, version }));
-    }
     const records = readRecords().sort((a, b) => a.repo.localeCompare(b.repo));
     const { repo } = flags;
     const projects = typeof repo === 'string' ? [records.find((r) => r.repo.toLowerCase() === repo.toLowerCase()) ?? { repo }] : records;
-    if (!projects.length) print('There is no crew project on this machine yet. Make one with `crew new <name>`, or run `crew init` in the folder of a repository you have.');
-    // Read when its turn comes: it may be given to the other while those before it are looked at.
+    if (!projects.length) print(NO_PROJECT);
     const mine = (p) => dry || runnerHere(readProjectState(p.repo)) === 'program';
-    if (projects.length && !projects.some((p) => !p.broken && mine(p))) print('No project here is set to the program, so there is nothing to do: `crew engine --run-by program` sets one.');
+    const none = !projects.some((p) => p.broken || mine(p));
+    if (projects.length && none && typeof repo !== 'string') print(NONE_MINE);
+    // Once for all of them, and before any is looked at: each would fail on it.
+    const missing = none ? null : await missingHere({ dry });
+    if (missing) {
+      print(`${missing} \`crew run\` can stay open: it looks again in ${T3_AGAIN_MS / 60_000} minutes.`);
+      openLog()(typeof repo === 'string' ? repo : 'crew', `nothing was looked at: ${missing}`);
+      return void (await tellParent({ again: Date.now() + T3_AGAIN_MS, version }));
+    }
     const asks = {};
     const again = await goRound({ projects, look: lookAt(KIT, dry ? ['--dry-run'] : []), mine, asking: (name, q) => void (asks[name] = q), log: openLog() });
-    await tellParent({ again, version, asks });
+    await tellParent({ again, version, asks, ...(none ? { passedOver: true } : {}) });
   },
 
   /**
@@ -2234,11 +2263,11 @@ const commands = {
    *                             later tick can read its load
    *   crew host up <name>       it answers again
    */
-  host({ pos, flags }) {
+  async host({ pos, flags }) {
     const [sub, ...rest] = pos;
     if (sub !== undefined && sub !== 'down' && sub !== 'up') throw new CrewError('Usage: crew host | crew host down <name> [--reason "..."] | crew host up <name>');
     const reason = typeof flags.reason === 'string' ? flags.reason.replace(/\s+/g, ' ').trim() : null;
-    if (sub) markHost(hostNamed(machineHosts(), rest.join(' ')), sub === 'down' ? now() : null, reason);
+    if (sub) await withCounts(() => markHost(hostNamed(machineHosts(), rest.join(' ')), sub === 'down' ? now() : null, reason));
     const { main, hosts = [] } = agentsOnMachine();
     print({ main, hosts });
   },
@@ -2940,13 +2969,14 @@ Read the board
                                          with T3 Code, or with Claude Code alone where that is not there, or as
                                          "machine": { "agentsWith": "t3-code" | "claude-code" } in defaults.json says, and
                                          stand in T3 Code's sidebar unless "agentsInSidebar" there is false. It looks
-                                         now, at every heartbeat, when an agent hands in and when "wake" says so, with a
-                                         log in run.log. One copy at a time. Workers and reviewers also start on this
-                                         machine's hosts (see "host"); manager rounds only here
+                                         at all of them side by side: now, at every heartbeat, when an agent hands in
+                                         and when "wake" says so, with a log in run.log. One copy at a time. Workers and
+                                         reviewers also start on this machine's hosts (see "host"); manager rounds only
+                                         here
   run --once                             one tick of that, for one project
   run --dry-run [--once]                 only prints: each step it would take, whoever runs the project. It starts no agent
                                          and changes nothing (--once: one look at one project)
-  run-round [--dry-run]                  one round of either, which "run" starts
+  run-round [--dry-run]                  one round of either for a project, which "run" starts
   run-ask [--seen <json>]                asks GitHub what agents on other machines handed in, which "run" does every two
                                          minutes between two looks while such agents are at work
   wake                                   after a change on the board: wakes whoever runs the project on this machine, the
