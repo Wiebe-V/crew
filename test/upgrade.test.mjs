@@ -309,7 +309,12 @@ const T3 = { T3CODE_CLI_PATH: fakeT3(dir), T3CODE_HOME: join(dir, 't3'), FAKE_T3
 const crewIn = (kit, home, ...args) => crewWith(T3, kit, home, ...args);
 const crewWith = (env, kit, home, ...args) =>
   new Promise((resolve) => {
-    execFile(process.execPath, ['--import', pathToFileURL(hook).href, join(kit, 'bin', 'crew.mjs'), ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env, CREW_HOME: home }, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, err: err.trim(), json: () => JSON.parse(out) }));
+    execFile(process.execPath, ['--import', pathToFileURL(hook).href, join(kit, 'bin', 'crew.mjs'), ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env, CREW_HOME: home }, windowsHide: true }, (e, out, err) => {
+      const code = e ? e.code : 0;
+      // What it printed is only read of one that worked: of another, what matters is why it did not.
+      const json = () => (assert.equal(code, 0, err), JSON.parse(out));
+      resolve({ code, err: err.trim(), json });
+    });
   });
 
 // A version that answers the trial's questions as a good one would, from a board kept in its own crew folder.
@@ -360,7 +365,10 @@ const commit = (message) => {
 git(origin, 'init', '-q', '-b', 'main');
 commit('this code');
 const checkout = join(dir, 'a checkout');
-git(dir, 'clone', '-q', origin, checkout);
+// By an address, as from GitHub. From a path git makes hard links, and then the clones of upgrades that run side by side
+// share their files: deleting one clone makes the files of the others writable, and git gives up on a clone whose files
+// change meanwhile ("hardlink different from source").
+git(dir, 'clone', '-q', pathToFileURL(origin).href, checkout);
 writeFileSync(join(origin, 'bin', 'crew.mjs'), answers);
 commit('a version');
 git(origin, 'tag', 'v1.0.0');
@@ -405,24 +413,22 @@ test('crew upgrade moves to a version that passed on the sandbox, and stays wher
     crewIn(checkout, program.home, 'upgrade', '--try'),
     crewIn(checkout, machine('asked', { sandbox: 'acme/sandbox' }).home, 'upgrade', '--try', '--agent'),
   ]);
-  assert.equal(withAgent.code, 0, withAgent.err);
+  for (const r of [tried, moved, withAgent]) assert.equal(r.code, 0, r.err);
   const { steps, skipped } = withAgent.json().tried;
   assert.ok(steps.some((s) => s.step === 'stop it'));
   assert.equal(skipped, undefined);
   assert.match(tried.json().tried.skipped[0], /^start and stop an agent: skipped/);
   // With --agent it is tried anywhere, and here nobody ever used the sandbox's checkout.
-  assert.equal(asked.code, 1);
+  assert.equal(asked.code, 1, asked.err);
   assert.match(asked.err, /failed its trial .* at "start an agent"[^]*folder of the sandbox project/);
-  assert.equal(unnamed.code, 1);
+  assert.equal(unnamed.code, 1, unnamed.err);
   assert.match(unnamed.err, /names no sandbox project/);
   assert.equal(none.inUse(), null);
 
-  assert.equal(tried.code, 0, tried.err);
   assert.equal(tried.json().moved, false);
   assert.equal(tried.json().tried.version, 'v1.0.0');
   assert.equal(careful.inUse(), null, '--try leaves the machine where it is');
 
-  assert.equal(moved.code, 0, moved.err);
   assert.equal(moved.json().to, 'v1.0.0', 'unless its settings say to move');
   const before = automatic.inUse();
   assert.equal(before.current, 'v1.0.0');
@@ -434,7 +440,7 @@ test('crew upgrade moves to a version that passed on the sandbox, and stays wher
   git(origin, 'tag', 'v1.0.1');
   // By this code itself: the version in use here is only a stand-in, without an `upgrade` of its own.
   const refused = await crewIn(KIT, automatic.home, 'upgrade');
-  assert.equal(refused.code, 1);
+  assert.equal(refused.code, 1, refused.err);
   assert.match(refused.err, /Version v1\.0\.1 failed its trial on the sandbox project/);
   assert.match(refused.err, /This machine still runs v1\.0\.0/);
   assert.match(refused.err, /SyntaxError/);
