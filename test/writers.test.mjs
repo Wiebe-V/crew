@@ -281,7 +281,7 @@ describe('a stranger\'s issue, end to end', { concurrency: 4 }, () => {
     // One key is on two issues, a stranger's and the project's own: the own one counts.
     const { m, r } = await run('import-a.json', [own0, keyed(61, 'plan-1', { author: 'eve' }), keyed(62, 'plan-2', { editor: 'eve' }), issue(63, 'Second', ['task'], { author: 'ada', body: withKey(BRIEF, 'plan-2') }), keyed(64, 'unrelated', { author: 'zed' })]);
     const out = JSON.parse(okay(r));
-    assert.deepEqual(out.created, [{ key: 'plan-1' }]);
+    assert.deepEqual(out.created, [{ key: 'plan-1', state: 'ready' }]);
     assert.equal(out.alreadyOnBoard, 1);
     assert.deepEqual(out.notOurs, [{ key: 'plan-1', issue: 61 }, { key: 'plan-2', issue: 62 }]);
     assert.deepEqual(out.updated.map((u) => u.issue), [63]);
