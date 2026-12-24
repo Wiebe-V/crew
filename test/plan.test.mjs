@@ -1710,6 +1710,29 @@ test('a group that waits for work which waits for one of its own tasks is report
   assert.match(p.notes.join('\n'), /Tasks #12, #14 are done together and wait for #13, which itself waits for one of them, so none can ever start\. Put #13 in the group too/);
 });
 
+test('a group whose tries are used up is given up as one, and none of its tasks starts alone', () => {
+  const chain = [task(12, 'ready', { together: [13, 14] }), task(13, 'ready', { deps: [12] }), task(14, 'ready', { deps: [13] })];
+  const loose = [task(12, 'ready', { together: [13, 14] }), task(13, 'ready'), task(14, 'ready')];
+  const board = (issues, releases, over = {}) => ({ ...snap({ issues, ...over }), releases });
+  for (const issues of [chain, loose]) {
+    const p = plan(board(issues, { 12: 3, 13: 3, 14: 3 }), cfg({ maxAttempts: 3, minStock: 0 }));
+    assert.deepEqual(p.actions, [{ do: 'escalate', issue: 12, title: 'task 12', also: [13, 14], reason: '3 workers started tasks #12, #13, #14 together and none finished them.' }]);
+    // Its tries counted anew, it starts as the group it was.
+    assert.deepEqual(groupsStarted(plan(board(issues, {}), cfg())), [[12, 13, 14]]);
+    // Only some have used up theirs, whichever: the others go with them. The one named first is blocked last, so an
+    // escalation that was cut off is planned again.
+    for (const n of [12, 13, 14]) {
+      const some = plan(board(issues, { 12: 1, 13: 1, 14: 1, [n]: 3 }), cfg({ maxAttempts: 3, minStock: 0 }));
+      const rest = [12, 13, 14].filter((m) => m !== n);
+      assert.deepEqual(some.actions, [{ do: 'escalate', issue: n, title: `task ${n}`, also: rest, reason: `3 workers started task #${n} and none finished it. #${rest.join(', #')} are done together with it.` }]);
+    }
+  }
+  // Also while the line is stopped, when only one of them may start.
+  const urgent = [task(12, 'ready', { together: [13] }), task(13, 'ready', { priority: true })];
+  const p = plan(board(urgent, { 12: 3, 13: 1 }, { afterMerge: broken() }), cfg({ maxAttempts: 3 }));
+  assert.deepEqual([groupsStarted(p), p.actions.filter((a) => a.do === 'escalate').map((a) => [a.issue, a.also])], [[], [[12, [13]]]]);
+});
+
 test('a group whose tasks take numbers starts as one, and waits as a whole while one cannot be handed out', () => {
   const takes = [{ name: 'migration', count: 1 }];
   const issues = [task(12, 'ready', { together: [13, 14] }), task(13, 'ready', { takes }), task(14, 'ready'), task(15, 'ready', { takes, together: [16] }), task(16, 'ready', { takes })];

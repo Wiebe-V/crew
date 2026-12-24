@@ -33,7 +33,7 @@ One hint is worth acting on directly. If a worker's result ends with `RESULT: bl
 
 Before the first `delegate_task` in a session, call `orchestrator_capabilities` once.
 
-An action that carries `also` is for several tasks that one worker does in one pull request: `issue` is the first, `also` lists the others. Pass `--also <those numbers, comma-separated>` (for example `--also 13,14`) to every `crew claim`, `crew brief worker`, `crew release`, `crew block` and `crew stopped` you run for that action, so the whole group moves together and none of its tasks is left behind as if it were still being worked on.
+An action that carries `also` is for several tasks that one worker does in one pull request: `issue` is the first, `also` lists the others. Pass `--also <those numbers, comma-separated>` (for example `--also 13,14`) to every `crew claim`, `crew brief worker`, `crew release`, `crew block`, `crew escalate` and `crew stopped` you run for that action, so the whole group moves together and none of its tasks is left behind as if it were still being worked on.
 
 An action that carries `job: true` is for a **job**: a task that ends in a report on its issue instead of a pull request. It has `issue` and no `pr`. Where the steps below name a pull request, a job's step says what to run instead.
 

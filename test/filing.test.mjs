@@ -13,7 +13,7 @@ after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.CREW_HOME = join(dir, 'home');
 const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
-const { readMarkers } = await import('../lib/model.mjs');
+const { marker, readMarkers } = await import('../lib/model.mjs');
 
 const AT = new Date(Date.now() - 5 * 60_000).toISOString();
 const brief = ({ more = '', criterion = 'The page loads.', fields = '' } = {}) => `## Goal\n\nSomething.\n${more}\n## Acceptance criteria\n\n- [ ] ${criterion}\n\n---\nDepends on: none\n${fields}`;
@@ -104,6 +104,23 @@ describe('filing work and handing it out', { concurrency: 4 }, () => {
     assert.deepEqual(created.map((c) => [c.key, c.state, m.issue(c.issue).labels]), [['plain', 'ready', ['task', 'ready']], ['waits', 'draft', ['task']], ['approval', 'draft', ['task']]]);
     assert.match(created[1].why.join(' '), /says what it waits for/);
     assert.match(created[2].why.join(' '), /approval or a signature by a person/);
+  });
+
+  test('a group given up as often as allowed is escalated as one, and starts as one once it is made ready again', async () => {
+    const gone = Array.from({ length: 3 }, () => ({ body: `Released: x ${marker('release', { at: AT, blocked: false })}`, createdAt: AT, authorAssociation: 'OWNER' }));
+    const task = (number, deps, fields = '') => ({ number, title: `task ${number}`, labels: ['task', 'ready'], comments: gone, body: brief({ fields }).replace('Depends on: none', `Depends on: ${deps}`) });
+    const m = machine([task(12, 'none', 'Together with: #13, #14\n'), task(13, '#12'), task(14, '#13')]);
+    const next = async (kind) => {
+      const r = await m.run('next');
+      assert.equal(r.code, 0, r.err);
+      return JSON.parse(r.out).actions.filter((a) => a.do === kind).map((a) => [a.issue, a.also]);
+    };
+    assert.deepEqual(await next('start'), []);
+    assert.deepEqual(await next('escalate'), [[12, [13, 14]]]);
+    assert.equal((await m.run('escalate', '12', '--also', '13,14', '--reason', 'x')).code, 0);
+    assert.deepEqual([12, 13, 14].map((n) => m.issue(n).labels), Array(3).fill(['task', 'blocked']));
+    assert.equal((await m.run('ready', '12', '13', '14')).code, 0);
+    assert.deepEqual(await next('start'), [[12, [13, 14]]]);
   });
 
   test('the claim of a group hands out one number of each kind, and records them on the first task', async () => {
