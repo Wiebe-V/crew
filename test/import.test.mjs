@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bodyFor, fileEntries, keyOf, planImport, planUpdates, withKey } from '../lib/import.mjs';
+import { bodyFor, entryStates, fileEntries, keyOf, planImport, planUpdates, withKey } from '../lib/import.mjs';
 import { parseFields } from '../lib/model.mjs';
 
 const entry = (key, dependsOn = [], over = {}) => ({ key, title: `task ${key}`, body: '## Goal\nx\n\n## Acceptance criteria\n- [ ] y\n', dependsOn, ...over });
@@ -176,4 +176,39 @@ test('an entry is not filed again when the board cannot be checked, and a refusa
 
   const refused = () => { throw new Error('HTTP 422: Validation Failed'); };
   assert.throws(() => fileEntries(list, { file: refused, find: () => null }), /Validation Failed/);
+});
+
+// ---- ready or a draft ----------------------------------------------------------------------------------------------
+
+test('an entry is ready unless its brief says what it waits for, the file says otherwise, or no worker could do it', () => {
+  const body = (more = '', criterion = 'It works.') => `## Goal\nx\n${more}\n## Acceptance criteria\n- [ ] ${criterion}\n`;
+  const waits = '\n## Before this is ready\nThe layout is still to be chosen.\n';
+  const approval = 'The owner has approved the text.';
+  const entries = [
+    entry('plain'),
+    entry('waits', [], { body: body(waits) }),
+    entry('empty', [], { body: body('\n## Before this is ready\n<!-- For a draft only. -->\n') }),
+    entry('off', [], { ready: false }),
+    entry('stub', [], { body: 'Stub.' }),
+    entry('approval', [], { body: body('', approval) }),
+    entry('said', [], { body: body(waits), ready: true }),
+    entry('said-approval', [], { body: body('', approval), ready: true }),
+    entry('result', ['#45'], { body: body('', 'The table holds the results of #45.') }),
+    entry('ask', [], { question: true }),
+  ];
+  const ready = (opts) => [...entryStates(entries, new Map(), opts)].filter(([, s]) => s.ready).map(([key]) => key);
+  assert.deepEqual(ready(), ['plain', 'empty', 'said', 'result']);
+  assert.deepEqual(ready({ draft: true }), []);
+  assert.deepEqual(ready({ force: true }), ['plain', 'empty', 'stub', 'approval', 'said', 'said-approval', 'result']);
+  const states = entryStates(entries);
+  assert.equal(states.has('ask'), false);
+  assert.match(states.get('approval').why.join(' '), /approval or a signature by a person: "The owner has approved the text\."/);
+  assert.match(states.get('stub').why.join(' '), /No "## Goal" section/);
+  assert.match(states.get('waits').why.join(' '), /says what it waits for/);
+});
+
+test('an update leaves a draft on the board alone when the file does not say it is ready', () => {
+  const e = entry('s');
+  const issues = new Map([['s', { number: 5, title: e.title, body: bodyFor(e, new Map()), state: 'OPEN', labels: ['task'] }]]);
+  assert.deepEqual(planUpdates([e], issues, new Map([['s', 5]])).unchanged, ['s']);
 });

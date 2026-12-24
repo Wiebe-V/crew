@@ -12,8 +12,8 @@ import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, engineRules, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
-import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
+import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, groupTakes, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
 import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
@@ -21,7 +21,7 @@ import { MAIN, readLoads } from '../lib/load.mjs';
 import { NEWEST_COMMENTS, afterMergeHistory, afterMergeNow, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, dropLeftover, editLabels, fetchAround, fetchSnapshot, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
 import { authorsOf, markedIssue, markedLists, peopleOf } from '../lib/writers.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
-import { CRITERIA_ADVICE, criteriaProblems } from '../lib/criteria.mjs';
+import { BEYOND_WORKER, CRITERIA_ADVICE, criteriaProblems, filedAs } from '../lib/criteria.mjs';
 import { outdatedHere, someFiles } from '../lib/outdated.mjs';
 import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, noteComment, queueAfterMerge, wholeNote } from '../lib/after-merge.mjs';
@@ -43,7 +43,7 @@ import { LOGIN, WORKERS, examineKey, loginNotes, workerFindings } from '../lib/k
 import { boardView, machineLines, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { escalationKey, escalationQuestion } from '../lib/escalate.mjs';
-import { fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
+import { entryStates, fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { DIRTY, decide, fetchBesideOthers, leftoversFolder, parseWorktrees, samePath, taskOfBranch } from '../lib/cleanup.mjs';
 import { readWorktreeFacts } from '../lib/cleanup-reads.mjs';
 import { folderNote, forgetGone, inCrewFolder, noteFolder, notePullRequest, noteRun } from '../lib/folders.mjs';
@@ -387,6 +387,20 @@ function numberProblemsOf(ctx, issue) {
   const book = readCountersIssue(ctx);
   return takesProblems(fields, book ? parseCounters(book.body) : {}, givenNumbers(readMarkers(issue.comments, 'run')));
 }
+
+/** The task this one is being done together with, by whose worker (`crew claim <lead> --also`), or null. */
+function leadNow(issue) {
+  if (!labelNames(issue).some((l) => TAKEN_LABELS.includes(l))) return null;
+  const at = (kind) => Date.parse(readMarkers(issue.comments, kind).at(-1)?.at ?? 0);
+  return at('grouped') > Math.max(at('run'), at('release')) ? readMarkers(issue.comments, 'grouped').at(-1).lead : null;
+}
+
+/** What to do with a draft just filed as #`n`, by why it is one (`filedAs`). */
+const draftNext = (n, body, why) =>
+  [
+    draftWaitsFor(body) ? `Once that is there, run \`crew ready ${n}\`.` : `Mend its brief, or say under "## Before this is ready" what it waits for, and run \`crew ready ${n}\` when a worker can start on it.`,
+    ...(why.some((w) => w.startsWith(BEYOND_WORKER)) ? [CRITERIA_ADVICE] : []),
+  ].join(' ');
 
 /**
  * Refuses an action someone else holds (see "Reserve first" in lib/plan.mjs), saying who. The engine reads a refusal
@@ -1075,10 +1089,13 @@ const commands = {
     // The numbers the crew handed this task, and what the worker and reviewer must do with them (lib/counters.mjs).
     if (labels.includes('task') && !stranger) {
       const { takes } = parseFields(issue.body, ctx.slug);
-      const numbers = givenNumbers(readMarkers(issue.comments, 'run'));
+      // Those of a task done together with another are recorded on that one.
+      const lead = takes.length ? leadNow(issue) : null;
+      const numbers = givenNumbers(readMarkers(lead ? viewIssue(ctx, lead).comments : issue.comments, 'run'));
       if (takes.length || numbersText(numbers)) {
         const book = readCountersIssue(ctx);
-        out.push('--- Numbers ---', numbersRule({ takes, numbers, kinds: Object.keys(book ? parseCounters(book.body) : {}) }, 'worker').trim(), '');
+        const whose = lead ? [`#${n} is done together with #${lead}, and one pull request takes one set of numbers: what follows is for all its tasks.`] : [];
+        out.push('--- Numbers ---', ...whose, numbersRule({ takes, numbers, kinds: Object.keys(book ? parseCounters(book.body) : {}) }, 'worker').trim(), '');
       }
     }
     if (labels.includes('needs-owner') || labels.includes('decision')) {
@@ -1256,22 +1273,26 @@ const commands = {
     if (flags.job !== undefined && !job) throw new CrewError('--job takes no value: `crew task --job --title T --body-file F`.');
     const limits = job ? jobBriefProblems(body) : [];
     if (limits.length) throw new CrewError(`This job's brief is refused:\n- ${limits.join('\n- ')}`);
-    // A draft may be a stub; it is checked when it becomes ready.
+    // Ready unless the brief says what it waits for. Asked for in as many words, a brief that is not ready is refused;
+    // otherwise it is filed as a draft, with the reason, so that nothing the manager wrote is lost.
+    if (flags.ready && flags.draft) throw new CrewError('--ready and --draft do not go together.');
     const problems = flags.ready ? briefProblems(body) : [];
-    if (problems.length && !flags.force) throw new CrewError(`This brief is not ready for a worker:\n- ${problems.join('\n- ')}\nFix it, file it without --ready as a draft, or pass --force.`);
-    if (flags.ready && !flags.force) refuseCriteria('This brief is not ready for a worker. Fix it, or file it without --ready as a draft', body, { repo: ctx.slug, job });
+    if (problems.length && !flags.force) throw new CrewError(`This brief is not ready for a worker:\n- ${problems.join('\n- ')}\nFix it, file it with --draft, or pass --force.`);
+    if (flags.ready && !flags.force) refuseCriteria('This brief is not ready for a worker. Fix it, or file it with --draft', body, { repo: ctx.slug, job });
+    const filed = flags.ready ? { ready: true, why: [] } : filedAs(body, { draft: Boolean(flags.draft), force: Boolean(flags.force), repo: ctx.slug, job });
     // A project set up before jobs existed has no `job` label yet.
     if (job) {
       const [name, color, description] = LABELS.find(([l]) => l === 'job');
       gh(['label', 'create', name, ...ctx.R, '--color', color, '--description', description, '--force']);
     }
-    const labels = ['task', ...(job ? ['job'] : []), ...(flags.ready ? ['ready'] : []), ...(flags.priority ? ['priority'] : [])];
+    const labels = ['task', ...(job ? ['job'] : []), ...(filed.ready ? ['ready'] : []), ...(flags.priority ? ['priority'] : [])];
     const url = gh(['issue', 'create', ...ctx.R, '--title', flags.title, '--label', labels.join(','), '--body-file', '-'], { input: body }).trim();
-    print({ issue: Number(url.split('/').pop()), url, state: flags.ready ? 'ready' : 'draft', ...(job ? { job: true } : {}) });
+    const issue = Number(url.split('/').pop());
+    print({ issue, url, state: filed.ready ? 'ready' : 'draft', ...(job ? { job: true } : {}), ...(filed.ready ? {} : { why: filed.why, next: draftNext(issue, body, filed.why) }) });
   },
 
   /**
-   * Files many tasks at once: `crew import <file.json> [--update] [--dry-run]`. Entries refer to each other by a key
+   * Files many tasks at once: `crew import <file.json> [--update] [--draft] [--dry-run]`. Entries refer to each other by a key
    * instead of issue numbers; see templates/import.json. Running it again creates only what is not on the board yet.
    * With --update it also brings tasks that have not started in line with the file, so a plan kept in the
    * repository can keep feeding the board. An issue by someone without write access is not on the board, whatever key it
@@ -1279,7 +1300,7 @@ const commands = {
    */
   async import({ pos, flags }) {
     const { ctx } = load(flags);
-    if (!pos[0]) throw new CrewError('Usage: crew import <file.json> [--update] [--dry-run]');
+    if (!pos[0]) throw new CrewError('Usage: crew import <file.json> [--update] [--draft] [--dry-run]');
     const data = JSON.parse(readFileSync(pos[0], 'utf8'));
     const entries = Array.isArray(data) ? data : data.tasks;
     if (!Array.isArray(entries)) throw new CrewError('The file must hold a list of entries, or an object with a "tasks" list.');
@@ -1298,18 +1319,23 @@ const commands = {
     const issues = new Map(withKeys.filter((i) => !named.has(i.key) || own.has(i.number)).map(({ key, ...i }) => [key, i]));
     const existing = new Map([...issues].map(([key, i]) => [key, i.number]));
     const p = planImport(entries, existing);
-    // Only what becomes startable must be a complete brief: a draft is allowed to be a stub. Checked before anything
-    // is filed, so a bad one cannot leave half a plan on the board.
-    const bad = entries.filter((e) => e.ready && !e.question).map((e) => ({ key: e.key, problems: briefProblems(e.body) })).filter((x) => x.problems.length);
+    // What the file says is ready must be a complete brief. Checked before anything is filed, so a bad one cannot leave
+    // half a plan on the board. One the file says nothing about is filed as a draft when it is not ready (`entryStates`).
+    const bad = entries.filter((e) => e.ready === true && !e.question && !flags.draft).map((e) => ({ key: e.key, problems: briefProblems(e.body) })).filter((x) => x.problems.length);
     if (bad.length && !flags.force) {
       throw new CrewError(`${bad.length} brief(s) are marked ready but are not ready for a worker:\n${bad.slice(0, 10).map((b) => `- ${b.key}: ${b.problems.join(' ')}`).join('\n')}\nFix them, or pass --force.`);
     }
+    const states = entryStates(entries, existing, { draft: Boolean(flags.draft), force: Boolean(flags.force), repo: ctx.slug });
+    const stateIn = ({ key }) => {
+      const s = states.get(key);
+      return !s ? {} : s.ready ? { state: 'ready' } : { state: 'draft', why: s.why };
+    };
     // GitHub allows about 80 writes a minute; stay well under it so a long import is not cut off halfway.
     const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
     const dry = Boolean(flags['dry-run']);
     const numbers = new Map(existing);
     const file = (e, body) => {
-      const labels = e.question ? ['needs-owner'] : ['task', ...(e.ready ? ['ready'] : []), ...(e.priority ? ['priority'] : [])];
+      const labels = e.question ? ['needs-owner'] : ['task', ...(states.get(e.key).ready ? ['ready'] : []), ...(e.priority ? ['priority'] : [])];
       const url = gh(['issue', 'create', ...ctx.R, '--title', e.title, '--label', labels.join(','), '--body-file', '-'], { input: body }).trim();
       pause();
       return Number(url.split('/').pop());
@@ -1323,13 +1349,15 @@ const commands = {
     };
     const { created, failed } = dry ? { created: p.create.map((e) => ({ key: e.key })), failed: [] } : fileEntries(p.create, { file, find, numbers });
     if (dry) for (const e of p.create) numbers.set(e.key, 0);
-    const result = { created, alreadyOnBoard: p.skip.length, ...(notOurs.length ? { notOurs } : {}) };
+    const result = { created: created.map((c) => ({ ...c, ...stateIn(c) })), alreadyOnBoard: p.skip.length, ...(notOurs.length ? { notOurs } : {}) };
     if (failed.length) {
       result.failed = failed;
       process.exitCode = 1;
     }
     if (flags.update) {
-      const u = planUpdates(entries.filter((e) => existing.has(e.key)), issues, numbers);
+      const u = planUpdates(entries.filter((e) => existing.has(e.key)).map((e) => (e.ready === true && !states.get(e.key)?.ready ? { ...e, ready: false } : e)), issues, numbers);
+      const held = entries.filter((e) => e.ready === true && states.get(e.key)?.why.length && issues.get(e.key)?.state === 'OPEN' && !issues.get(e.key).labels.some((l) => STATE_LABELS.includes(l)));
+      if (held.length) result.leftDraft = held.map((e) => ({ key: e.key, issue: issues.get(e.key).number, why: states.get(e.key).why }));
       for (const change of dry ? [] : u.update) {
         const args = ['issue', 'edit', String(change.number), ...ctx.R, '--title', change.title, '--body-file', '-'];
         if (change.makeReady) args.push('--add-label', 'ready');
@@ -1597,12 +1625,9 @@ const commands = {
       if (f.state !== 'OPEN' || !fl.includes('task')) throw new CrewError(`#${m} is not an open task, so it cannot go with #${n}.`);
       refuseStranger(f);
       refuseInProgress(m, fl, { attach, rework: Boolean(flags.rework), lead: n });
-      // Numbers are handed out to the task a worker is started on, and recorded on it. A follower keeps no run
-      // markers of its own, so one that takes numbers would be started without them.
-      const ff = parseFields(f.body, ctx.slug);
-      if (!attach && !flags.rework && (ff.takes.length || ff.badTakes.length)) throw new CrewError(`#${m} takes numbers (\`Takes:\`), so it cannot go with #${n}: numbers are handed out only to the task a worker is started on. Claim it on its own.`);
     }
-    // Numbers the task asks for (`Takes:`), handed out when it is reserved for a new worker. Only the engine claims,
+    // Numbers the task and those done with it ask for (`Takes:`), one of each kind for their one pull request, handed
+    // out when it is reserved for a new worker and recorded on this one, the lead. Only the engine claims,
     // one task at a time, so nothing races this. A task that was released and is started again keeps what it was
     // given and gets only what it still lacks. The counters move on before anything records the numbers: if a step
     // fails between the two, a number is skipped, never handed out twice.
@@ -1615,7 +1640,7 @@ const commands = {
     let numbers = {};
     let took = {};
     if (fresh) {
-      const fields = parseFields(issue.body, ctx.slug);
+      const fields = groupTakes([issue, ...followers.map((f) => f.issue)].map((i) => parseFields(i.body, ctx.slug)));
       numbers = givenNumbers(readMarkers(issue.comments, 'run'));
       if (fields.takes.length || fields.badTakes.length) {
         const book = readCountersIssue(ctx);
@@ -1663,7 +1688,7 @@ const commands = {
       label: !labels.includes('in-progress'),
       attach,
       followers: !attach && !flags.rework
-        ? followers.map(({ m, issue: f }) => ({ m, label: !labelNames(f).includes('in-progress'), text: `Reserved for a worker, together with #${n}: one worker does both in one pull request. Its progress is recorded on #${n}.` }))
+        ? followers.map(({ m, issue: f }) => ({ m, label: !labelNames(f).includes('in-progress'), text: `Reserved for a worker, together with #${n}: one worker does both in one pull request. Its progress is recorded on #${n}, and so are the numbers they were given. ${marker('grouped', { lead: n, at: data.at })}` }))
         : [],
     });
     // A task reserved for a new worker counts against the daily cap. Reworks and the second call (with --ref) do not.
@@ -2875,9 +2900,13 @@ Read the board
   playbook --machine [--set-file <file>] the rules for every project on this machine (never sent to GitHub)
 
 Manager
-  task --title T --body-file F [--ready] [--priority] [--depends 1,2] [--job]
+  task --title T --body-file F [--draft] [--priority] [--depends 1,2] [--job]
+                                         files it ready for a worker, unless its "## Before this is ready" says what it
+                                         waits for, or a worker cannot do it as it is: then as a draft, and it says why
+                                         --ready: refuse it then, and file nothing
                                          --job: work that ends in a reviewed report, not a pull request
-  import <file.json> [--update] [--dry-run]   many tasks at once, referring to each other by key
+  import <file.json> [--update] [--draft] [--dry-run]
+                                         many tasks at once, referring to each other by key; ready or a draft as "task"
   ready <issue...> [--force]             a draft becomes startable; refused while a criterion needs more than a worker
   ask --title T --body-file F [--blocks <task>] [--after <issue,...>] [--here] [--undo "<how>"]
                                          --here: you put it to the owner yourself; no second thread asks it

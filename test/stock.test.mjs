@@ -194,18 +194,34 @@ test('crew board shows the stock in one line', () => {
   assert.match(show([task(1, 'ready'), task(2, 'ready')]).text, /^Stock: 2 task\(s\) could start/m);
 });
 
-test("the round's brief says what the stock is and what holds it down, and asks for the two things", () => {
+test("the round's brief says what the stock is and what holds it down, and does not ask to split when it is low", () => {
   const board = snap({ issues: [...chain(3, 15), task(20, 'ready', { area: ['api'] }), task(21, 'ready', { area: ['api'] })] });
   const text = roundBrief({ slug: 'someone/app' }, board, plan(board, cfg()).stock);
   for (const needle of [
     /2 task\(s\) could start side by side now, 2 once the work under way has merged \(wanted: at least 6\)\. That is low/,
     /- #3: 12 ready task\(s\) wait behind it; the longest line is #3 → #4 → .*#12 → … \(13 in all\)/,
     /- api \(1 at a time\): #21/,
-    /Cut the work so it can run side by side/,
     /Check for each dependency whether it is real/,
+    /Put linked tasks in one group.*`Together with: #13, #14`/,
+    /Do not cut a task to raise the stock/,
     /files no new work that nobody asked for/,
   ]) assert.match(text, needle);
+  assert.doesNotMatch(text, /Cut the work|split along|smaller tasks/);
+  // Every time it speaks of splitting, it is about a task a worker found too big.
+  for (const [sentence] of text.matchAll(/[^.\n]*\bsplit\b[^.\n]*/gi)) assert.match(sentence, /too big|Before you close one you split/);
   assert.deepEqual([...text.matchAll(/^(\d)\. /gm)].map((m) => Number(m[1])), range(1, 8));
+});
+
+test('crew board shows a group as one, and names a draft that does not say what it waits for', () => {
+  const issues = [task(1, 'ready', { together: [2] }), task(2, 'ready', { deps: [1] }), task(3, 'ready', { together: [4] }), task(4, 'ready', { deps: [9] }), question(9), task(5, 'draft', { body: '## Goal\n\nx\n' }), task(6, 'draft', { body: '## Goal\n\nx\n\n## Before this is ready\n\nThe layout is still to be chosen.\n' })];
+  const s = snap({ issues });
+  const c = { ...cfg(), source: { from: 'branch', branch: 'main', sha: 'abc1234', at: NOW } };
+  const { board, text } = boardView({ ctx: { slug: 'someone/app', public: false }, cfg: c, snap: s, p: plan(s, c), done: [], answered: [], flagged: [], engine: { thread: null }, isProtected: true });
+  assert.deepEqual(board.ready.map((t) => [t.number, t.waitsFor, t.together]), [[1, [], [2]], [2, [], [1]], [3, [9], [4]], [4, [9], [3]]]);
+  assert.match(text, /#2 task 2 · starts on the next tick · together with #1$/m);
+  assert.match(text, /#3 task 3 · waits for #9 · together with #4$/m);
+  assert.match(text, /#5 task 5 · does not say what it waits for$/m);
+  assert.match(text, /#6 task 6$/m);
 });
 
 test('the README says what is new when the settings are left out', () => {
