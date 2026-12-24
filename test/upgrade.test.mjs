@@ -49,6 +49,7 @@ function fakeVersion(broken = {}) {
     if (cmd === 'next') return ok({ actions: on.approved ? [{ do: 'merge', pr: on.pr }] : on.pr ? [{ do: 'review', pr: on.pr }] : [{ do: 'start', issue: on.task }] });
     if (cmd === 'role') return ok('run crew next');
     if (cmd === 'run' || cmd === 'run-round') return ok('- crew cleanup');
+    if (cmd === 'run-ask') return ok({ seen: {}, handIns: [] });
     if (cmd === 'wake') return ok({ runBy: 'thread', tickPrompt: 'Crew tick.' });
     if (cmd === 'watch') return ok({ standsStill: false });
     if (cmd === 'after-merge') return ok({ opened: false });
@@ -88,7 +89,7 @@ test('a version that works passes its trial: a plan, a brief of each kind, a sta
   assert.equal(r.ok, true);
   const briefs = new Set(r.calls.filter((c) => c.args[0] === 'brief').map((c) => [c.args[1], c.args[2] === '--job' ? 'job' : ''].join(' ').trim()));
   assert.deepEqual([...briefs].sort(), ['after-merge', 'decide', 'inbox', 'reviewer', 'reviewer job', 'rework', 'rework job', 'round', 'worker']);
-  for (const c of ['next', 'claim', 'submit', 'review-start', 'verdict', 'wait', 'release', 'run', 'run-round', 'wake', 'watch', 'after-merge', 'asked']) assert.ok(r.calls.some((x) => x.args[0] === c), c);
+  for (const c of ['next', 'claim', 'submit', 'review-start', 'verdict', 'wait', 'release', 'run', 'run-round', 'run-ask', 'wake', 'watch', 'after-merge', 'asked']) assert.ok(r.calls.some((x) => x.args[0] === c), c);
   assert.equal(r.calls.some((c) => c.args[0] === 'merge'), false, 'a trial merges nothing');
   // Tidied before, for what an earlier trial left, and after, with everything this one made.
   assert.deepEqual(r.closed[0], []);

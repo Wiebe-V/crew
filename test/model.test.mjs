@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { blockedReason, engineRules, AFTER_MERGE_RESULTS, CANCEL_HEADING, DEFAULT_CONFIG, afterMergeEvery, afterMergeEveryProblem, MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, STEER_HEADING, afterMergeResult, afterMergeResultStatus, afterMergeStatus, fixMainKey, isFixMainKey, briefProblems, closedInBody, managerRoleText, marker, mergeRules, numberList, parseFields, readMarkers, readRequests, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
+import { blockedReason, engineRules, AFTER_MERGE_RESULTS, CANCEL_HEADING, DEFAULT_CONFIG, afterMergeEvery, afterMergeEveryProblem, MACHINE_RULES_HEADING, PROJECT_RULES_HEADING, STEER_HEADING, afterMergeResult, afterMergeResultStatus, afterMergeStatus, fixMainKey, isFixMainKey, briefProblems, closedInBody, managerRoleText, marker, mergeRules, numberList, parseFields, readMarkers, readRuns, readRequests, sections, setDependsOn, slugify, statusDescription, stripMarkers } from '../lib/model.mjs';
 import { withPointer } from '../lib/setup.mjs';
 
 // A body without a `Takes:` line asks for no numbers (test/counters.test.mjs has the rest), and names no task to go with.
@@ -88,6 +88,20 @@ test('markers round-trip through comments and are hidden from readers', () => {
   assert.equal(runs[0].at, '2026-01-01T00:00:00Z');
   assert.deepEqual(readMarkers(comments, 'verdict'), []);
   assert.equal(stripMarkers(body), 'A worker has started.');
+});
+
+test('a record without its thread takes it over from an earlier one of the same agent, never from another agent\'s or a later one', () => {
+  const minute = (n) => `2026-01-01T00:0${n}:00Z`;
+  const threads = (...records) => readRuns(records.map((r, i) => ({ body: marker('run', { role: 'worker', at: minute(i), ...r }), createdAt: minute(i), authorAssociation: 'OWNER' }))).map((r) => r.thread ?? null);
+  assert.deepEqual(threads({}, { ref: 'a', thread: 'ta' }, { ref: 'a' }, { ref: 'a', thread: null }), [null, 'ta', 'ta', 'ta']);
+  assert.deepEqual(threads({ ref: 'a', thread: 'ta' }, { ref: 'b' }, { ref: 'a' }), ['ta', null, 'ta']);
+  assert.deepEqual(threads({ ref: 'a' }, { ref: 'a', thread: 'ta' }), [null, 'ta']);
+  // A reservation names no agent, and one that moved to another thread stays there.
+  assert.deepEqual(threads({ thread: 'tx' }, {}), ['tx', null]);
+  assert.deepEqual(threads({ ref: 'a', thread: 'ta' }, { ref: 'a', thread: 'tb' }, { ref: 'a' }), ['ta', 'tb', 'tb']);
+  // Someone who may not write here cannot send crew to a thread of theirs.
+  const forged = { body: marker('run', { role: 'worker', ref: 'a', thread: 'forged' }), createdAt: minute(0), authorAssociation: 'NONE' };
+  assert.equal(readRuns([forged, { body: marker('run', { role: 'worker', ref: 'a' }), createdAt: minute(1), authorAssociation: 'OWNER' }])[0].thread, undefined);
 });
 
 test('a marker that records its own time keeps it', () => {
