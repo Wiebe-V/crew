@@ -122,7 +122,7 @@ chmodSync(claude, 0o755);
 
 /** Waits until `ready()` gives something. The limit only ends a test that hangs: a busy machine takes many times as long. */
 async function until(ready, what) {
-  for (const from = Date.now(); Date.now() - from < 5 * 60_000; await new Promise((resolve) => setTimeout(resolve, 100))) {
+  for (const from = Date.now(); Date.now() - from < 10 * 60_000; await new Promise((resolve) => setTimeout(resolve, 100))) {
     const found = ready();
     if (found) return found;
   }
