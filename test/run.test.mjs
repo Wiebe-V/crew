@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { KIT } from '../lib/briefs.mjs';
 import { LimitError } from '../lib/limits.mjs';
-import { afterFailedStart, afterLook } from '../lib/plan.mjs';
+import { DEFAULT_CONFIG } from '../lib/model.mjs';
+import { afterFailedStart, afterLook, plan } from '../lib/plan.mjs';
 import { actionLines, carryOut, carryOutTick, closingSteps, forBoard, loadSteps, stepLines, stepText, stepsOf, tickText, wordsForBoard } from '../lib/run.mjs';
 import { CrewError } from '../lib/sh.mjs';
 
@@ -455,11 +456,54 @@ test('while one action waits for an agent the next begins, and their crew comman
       start: async ({ title }) => (title.startsWith('#14') && slow.end(), { ref: `r${title}`, thread: 't' }),
     },
   };
-  const plan = async () => ({ models, notes: [], actions: [{ do: 'stop', issue: 9, title: 'x', refs: ['r'] }, merging, start(13), start(14)] });
+  const plans = [[{ do: 'stop', issue: 9, title: 'x', refs: ['r'] }, merging, start(13), start(14)]];
+  const plan = async () => ({ models, notes: [], actions: plans.shift() ?? [] });
   const { done } = await carryOutTick({ plan, repo: 'acme/tools', doing });
   assert.deepEqual(actionLines(done), ['done: stop #9 x', 'done: merge #40 x', 'done: start #13 x', 'done: start #14 x']);
   assert.deepEqual(commands.filter((c) => c === 'claim 13' || c === 'claim 14'), ['claim 13', 'claim 14', 'claim 13', 'claim 14']);
   assert.ok(commands.indexOf('stopped 9') > commands.indexOf('claim 14'), commands.join(', '));
+});
+
+test('the place of a stopped agent is used in the same tick, and never before that agent is gone', async () => {
+  const at = '2026-01-01T12:00:00.000Z';
+  const early = '2026-01-01T11:55:00.000Z';
+  let [working, most] = [1, 1];
+  const issue = (number, state) => ({ number, title: 'x', kind: 'task', state, labels: ['task', state], deps: [], area: [], priority: false, updatedAt: early, createdAt: early });
+  const review = { number: 10, issue: 1, issues: [1], title: 'x', sha: SHA, isDraft: false, mergeable: 'MERGEABLE', checks: [], review: { state: 'PENDING', at: early }, reviewRuns: [{ role: 'reviewer', ref: 'r', sha: SHA, at: early }], verdicts: [] };
+  const board = { issues: [issue(1, 'in-review'), issue(2, 'ready')], prs: [review], requests: { 1: { cancel: [{ at: early, draft: true }], stopped: [], steer: [], steered: [] } } };
+  const commands = [];
+  const doing = {
+    crew: async (args) => {
+      commands.push(args.slice(0, 2).join(' '));
+      if (args[0] === 'stopped') Object.assign(board, { issues: [issue(1, 'draft'), board.issues[1]], prs: [], requests: {} });
+      if (args[0] === 'claim') board.issues[1] = issue(2, 'in-progress');
+      return JSON.stringify({ at: RESERVED });
+    },
+    agents: {
+      settle: async () => ({}),
+      look: async () => ({ state: 'working' }),
+      stop: async () => (await new Promise((resolve) => setTimeout(resolve, 30)), (working -= 1), {}),
+      start: async () => ((most = Math.max(most, (working += 1))), { ref: 'w', thread: 't' }),
+    },
+  };
+  const planned = async () => ({ models, ...plan({ repo: 'acme/tools', now: at, deps: {}, runs: {}, releases: {}, asks: {}, playbook: null, afterMerge: null, machine: { maxAgents: 1 }, ...board }, { ...DEFAULT_CONFIG, managerRounds: false }) });
+  const { done } = await carryOutTick({ plan: planned, repo: 'acme/tools', doing });
+  assert.deepEqual(actionLines(done), ['done: stop #10 x', 'done: start #2 x']);
+  assert.deepEqual([most, working], [1, 1]);
+  assert.ok(commands.indexOf('claim 2') > commands.indexOf('stopped 1'), commands.join(', '));
+});
+
+test('a stop leads to a new plan only when it stopped an agent', async () => {
+  const stop = async (more) => (await carry({ do: 'stop', issue: 12, title: 'x', refs: [], ...more })).again;
+  assert.deepEqual([await stop({ refs: ['r'] }), await stop({ unrecorded: [{ role: 'worker', reserved: RESERVED }] }), await stop({})], [true, true, false]);
+});
+
+test('when it cannot be told whether more may begin, those under way still end before the tick does', async () => {
+  let ended = false;
+  let asked = 0;
+  const agents = { stop: async () => (await new Promise((resolve) => setTimeout(resolve, 20)), (ended = true), {}) };
+  await assert.rejects(ticking([{ actions: [{ do: 'stop', issue: 9, title: 'x', refs: ['r'] }, chore('a')] }], { agents, stop: () => { if ((asked += 1) > 1) throw new Error('unreadable'); return null; } }), /unreadable/);
+  assert.equal(ended, true);
 });
 
 test('two actions about one task stay one after the other', async () => {
