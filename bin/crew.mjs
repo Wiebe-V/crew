@@ -12,10 +12,10 @@ import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, groupedWith, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, groupTakes, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
-import { RESTACK, RUNNERS, afterMergeHolder, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote } from '../lib/plan.mjs';
+import { RESTACK, RUNNERS, afterMergeHolder, claimedWith, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote } from '../lib/plan.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
 import { NEWEST_COMMENTS, afterMergeHistory, afterMergeNow, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, dropLeftover, editLabels, fetchAround, fetchSnapshot, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
@@ -388,12 +388,10 @@ function numberProblemsOf(ctx, issue) {
   return takesProblems(fields, book ? parseCounters(book.body) : {}, givenNumbers(readMarkers(issue.comments, 'run')));
 }
 
+const isTaken = (issue) => labelNames(issue).some((l) => TAKEN_LABELS.includes(l));
+
 /** The task this one is being done together with, by whose worker (`crew claim <lead> --also`), or null. */
-function leadNow(issue) {
-  if (!labelNames(issue).some((l) => TAKEN_LABELS.includes(l))) return null;
-  const at = (kind) => Date.parse(readMarkers(issue.comments, kind).at(-1)?.at ?? 0);
-  return at('grouped') > Math.max(at('run'), at('release')) ? readMarkers(issue.comments, 'grouped').at(-1).lead : null;
-}
+const leadNow = (issue) => (isTaken(issue) ? (groupedWith(issue.comments)?.lead ?? null) : null);
 
 /** What to do with a draft just filed as #`n`, by why it is one (`filedAs`). */
 const draftNext = (n, body, why) =>
@@ -444,14 +442,35 @@ function refuseOutdated(ctx, cfg, n) {
   );
 }
 
+/**
+ * The tasks this hand-in of task `n` covers: `n`, those given with --also, and those of the group it was claimed with that
+ * the description (`body`, null when none is given) closes. Refuses one that says nothing of a task of that group: it
+ * would be reviewed and closed without a word about it.
+ */
+function handedInTasks(ctx, n, given, body) {
+  // Those put back since are no longer part of it, as for `findPr`.
+  const rest = claimedWith(readMarkers(issueComments(ctx, n), 'run')).filter((m) => m !== n && !given.includes(m)).map((m) => viewIssue(ctx, m)).filter((i) => i.state === 'OPEN' && isTaken(i)).map((i) => i.number);
+  const named = rest.filter((m) => closedInBody(body ?? '').includes(m));
+  const missing = body === null ? [] : rest.filter((m) => !named.includes(m));
+  if (!missing.length) return [n, ...given, ...named];
+  const them = missing.length === 1 ? 'it' : 'them';
+  throw new CrewError(
+    `Not handed in, and nothing was pushed: task #${n} was given to you together with ${missing.map((m) => `#${m}`).join(', ')}, and your hand-in does not name ${them}. One pull request completes them all. When the work of ${them} is done too, run the same \`crew submit\` again with \`--also ${[...given, ...rest].join(',')}\`: the pull request then closes each of them. If it is not, finish it first.`,
+  );
+}
+
 function findPr(snap, prNumber) {
   const pr = snap.prs.find((p) => p.number === prNumber);
   if (!pr) throw new CrewError(`Pull request #${prNumber} is not open.`);
   if (pr.fork) throw new CrewError(`Pull request #${prNumber} comes from a fork. crew does not review, run or merge code from outside the repository; a person has to look at it.`);
   const task = snap.issues.find((i) => i.number === pr.issue);
   if (!task) throw new CrewError(`Pull request #${prNumber} is not linked to an open task. Its description needs "Closes #<task>".`);
-  // The other open tasks it closes: it is reviewed against them, and merging it finishes them, as for its first.
-  const others = (pr.issues ?? []).filter((n) => n !== task.number).map((n) => snap.issues.find((i) => i.number === n)).filter(Boolean);
+  // The other open tasks it covers: those it closes, and those its worker was given with the first, also when its
+  // description does not name them. It is reviewed against them all, and merging it finishes them, as for its first. One
+  // that was put back since is no longer part of it, as the planner sees it.
+  const find = (n) => snap.issues.find((i) => i.number === n);
+  const claimed = claimedWith(snap.runs[task.number]).filter((n) => TAKEN_LABELS.includes(find(n)?.state));
+  const others = [...new Set([...(pr.issues ?? []), ...claimed])].filter((n) => n !== task.number).map(find).filter(Boolean);
   return { pr, task, others };
 }
 
@@ -1204,8 +1223,7 @@ const commands = {
       }
       // The tasks it goes with: as given, else as it was claimed (`crew claim <issue> --also ...`).
       const own = withOwnRuns(task);
-      const claimed = (own.runs[n] ?? []).filter((r) => r.role === 'worker').pop()?.also ?? [];
-      const also = flags.also !== undefined ? alsoOf(flags, n) : claimed.filter((m) => m !== n);
+      const also = flags.also !== undefined ? alsoOf(flags, n) : claimedWith(own.runs[n]).filter((m) => m !== n);
       // The tasks it was claimed with are known only now, from its comments.
       const unread = also.filter((m) => !snap.issues.some((i) => i.number === m));
       const around = unread.length ? await fetchAround(ctx, cfg, { issues: unread }) : null;
@@ -1972,7 +1990,7 @@ const commands = {
     });
     if (!gate.merged) return print({ merged: false, pr: pr.number, why: gate.why });
 
-    // Every task it covers is done. GitHub closes those it linked; the rest are closed here.
+    // Every task it covers is done (`findPr`). GitHub closes those it linked; the rest are closed here.
     for (const t of [task, ...others]) {
       if (viewIssue(ctx, t.number).state === 'OPEN') gh(['issue', 'close', String(t.number), ...ctx.R, '--reason', 'completed']);
       editLabels(ctx, t.number, { remove: ['ready', 'in-progress', 'in-review', 'blocked'] });
@@ -2395,6 +2413,8 @@ const commands = {
     if (git(['status', '--porcelain'], { cwd: ctx.root })) throw new CrewError('You have uncommitted changes. Commit what belongs to the task (and remove what does not) before handing in.');
     const title = typeof flags.title === 'string' ? flags.title : null;
     if (title && cfg.titlePattern && !new RegExp(cfg.titlePattern).test(title)) throw new CrewError(`The title must match ${cfg.titlePattern}`);
+    const body = readText(flags, 'body-file', false);
+    const tasks = handedInTasks(ctx, n, alsoOf(flags, n), body);
     git(['fetch', '-q', 'origin', cfg.baseBranch], { cwd: ctx.root });
     refuseOutdated(ctx, cfg, n);
     if (ctx.public) {
@@ -2410,16 +2430,14 @@ const commands = {
 
     const [owner] = ctx.slug.split('/');
     const [existing] = asker(ctx.slug).ask(`repos/${ctx.slug}/pulls?state=open&head=${owner}:${encodeURIComponent(branch)}`, { pick: shape.pulls });
-    // With --also, the pull request covers those tasks too: its description closes them all, the first being this one.
-    const tasks = [n, ...alsoOf(flags, n)];
-    const withClose = (body) => {
-      const missing = tasks.filter((m) => !closedInBody(body).includes(m));
-      return missing.length ? `${body.trimEnd()}\n\nCloses ${missing.map((m) => `#${m}`).join(', ')}\n` : body;
+    // Its description closes every task it covers, the first being this one.
+    const withClose = (text) => {
+      const missing = tasks.filter((m) => !closedInBody(text).includes(m));
+      return missing.length ? `${text.trimEnd()}\n\nCloses ${missing.map((m) => `#${m}`).join(', ')}\n` : text;
     };
     let url;
     if (existing) {
       url = existing.url;
-      const body = readText(flags, 'body-file', false);
       if (title || body) ghApi('PATCH', `repos/${ctx.slug}/pulls/${existing.number}`, { ...(title ? { title } : {}), ...(body ? { body: withClose(body) } : {}) });
       // Handed in again, after the note: the marker says this commit is ready for review now. A reject asked only for
       // a change that needs no commit (the description) can then be reviewed again on the same commit
@@ -2428,8 +2446,8 @@ const commands = {
       const handedIn = marker('handed-in', { sha: git(['rev-parse', 'HEAD'], { cwd: ctx.root }), at: now() });
       comment(ctx, existing.number, note ? `${note.trimEnd()}\n\n${handedIn}` : `Handed in again. ${handedIn}`);
     } else {
-      if (!title) throw new CrewError('A new pull request needs --title and --body-file.');
-      url = ghApi('POST', `repos/${ctx.slug}/pulls`, { title, head: branch, base: cfg.baseBranch, body: withClose(readText(flags)) }).html_url;
+      if (!title || body === null) throw new CrewError('A new pull request needs --title and --body-file.');
+      url = ghApi('POST', `repos/${ctx.slug}/pulls`, { title, head: branch, base: cfg.baseBranch, body: withClose(body) }).html_url;
     }
     notePullRequest(ctx, n, Number(url.split('/').pop()));
     for (const m of tasks) setState(ctx, m, 'in-review');

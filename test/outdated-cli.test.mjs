@@ -52,7 +52,7 @@ function checkout(board = {}) {
   const boardFile = join(home, 'board.json');
   const task = { number: 7, title: 'x', labels: ['task'], body: board.body ?? '', comments: board.comments ?? [], updatedAt: '2026-06-01T12:00:00Z' };
   const below = { number: 40, title: 'Below', url: 'https://example.test/pr/40', headRefName: 't/6-below', headRefOid: 'e'.repeat(40), updatedAt: '2026-06-01T12:00:00Z' };
-  writeFileSync(boardFile, JSON.stringify({ config: {}, issues: [task], prs: [below] }));
+  writeFileSync(boardFile, JSON.stringify({ config: {}, issues: [task, ...(board.others ?? [])], prs: [below] }));
   // The origin is a folder, so the repository's name is given.
   const crew = (...args) =>
     new Promise((resolve) => {
@@ -61,11 +61,39 @@ function checkout(board = {}) {
     });
   const words = ({ args }) => (args[1] === '-X' ? args.slice(2, 4).join(' ') : args.slice(0, 2).join(' '));
   const calls = () => logged(log).map(words);
-  return { git, commit, land, crew, calls, pushed: (b) => git('ls-remote', 'origin', `refs/heads/${b}`) !== '' };
+  const opened = () => logged(log).filter((c) => words(c) === 'POST repos/acme/tools/pulls').map((c) => JSON.parse(c.input).body);
+  return { git, commit, land, crew, calls, opened, pushed: (b) => git('ls-remote', 'origin', `refs/heads/${b}`) !== '' };
 }
 const submit = (c) => c.crew('submit', '7', '--title', 'Change a', '--body-file', bodyFile);
 
 describe('the commands, end to end', { concurrency: 4 }, () => {
+  test('crew submit refuses to leave out a task of the group it was claimed with, and closes each once it is named', async () => {
+    const at = '2026-06-01T12:00:00Z';
+    const other = (number, state) => ({ number, title: 'x', labels: ['task', state], body: '', comments: [], updatedAt: at });
+    // #10 was put back to ready since: it is no longer part of the group.
+    const claim = { body: `x ${marker('run', { role: 'worker', ref: 'w', also: [8, 9, 10], at })}`, createdAt: at, authorAssociation: 'OWNER' };
+    const group = () => {
+      const c = checkout({ comments: [claim], others: [other(8, 'in-progress'), other(9, 'in-progress'), other(10, 'ready')] });
+      c.git('switch', '-q', '-c', 't/7-change-a');
+      c.commit('a.txt', 'mine\n');
+      return c;
+    };
+    const c = group();
+    const no = await submit(c);
+    assert.equal(no.code, 1);
+    assert.match(no.err, /nothing was pushed: task #7 was given to you together with #8, #9, .*`--also 8,9`/);
+    assert.equal(c.pushed('t/7-change-a'), false);
+    const yes = await c.crew('submit', '7', '--also', '8,9', '--title', 'Change a', '--body-file', bodyFile);
+    assert.equal(yes.code, 0, yes.err);
+    assert.match(c.opened()[0], /Closes #7, #8, #9\n$/);
+    // A description that closes them itself will do.
+    const own = group();
+    const named = await own.crew('submit', '7', '--title', 'Change a', '--text', 'Closes #7, closes #8 and #9.');
+    assert.equal(named.code, 0, named.err);
+    assert.deepEqual(JSON.parse(named.out).also, [8, 9]);
+    assert.deepEqual(own.opened(), ['Closes #7, closes #8 and #9.']);
+  });
+
   test('crew submit refuses a branch behind on a file it changed, says what to run, and takes it after that', async () => {
     const c = checkout();
     c.git('switch', '-q', '-c', 't/7-change-a');
