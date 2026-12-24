@@ -1733,6 +1733,28 @@ test('a group whose tries are used up is given up as one, and none of its tasks 
   assert.deepEqual([groupsStarted(p), p.actions.filter((a) => a.do === 'escalate').map((a) => [a.issue, a.also])], [[], [[12, [13]]]]);
 });
 
+test('a stopped line does not break up a group that waits: none of its tasks starts by itself', () => {
+  const takes = [{ name: 'migration', count: 1 }];
+  const urgent = { priority: true };
+  const boards = [
+    [task(12, 'ready', { ...urgent, together: [13] }), task(13, 'ready', { deps: [12, 9] })],
+    [task(12, 'ready', { together: [13], deps: [9] }), task(13, 'ready', urgent)],
+    // The same for numbers that cannot be handed out.
+    [task(12, 'ready', { ...urgent, together: [13] }), task(13, 'ready', { takes })],
+  ];
+  for (const [i, tasks] of boards.entries()) {
+    for (const afterMerge of [null, broken()]) {
+      const p = plan(snap({ issues: [...tasks, question(9, true)], afterMerge }), cfg({ minStock: 0 }));
+      assert.deepEqual(groupsStarted(p), [], `board ${i}`);
+      // The board shows them as the one group they are.
+      assert.deepEqual(p.groups, [{ tasks: [12, 13], on: i < 2 ? [9] : [] }]);
+    }
+  }
+  // Once what it waited for is there, the line holds only the task that is not urgent, as in any group.
+  const there = plan(snap({ issues: boards[0], closed: [9], afterMerge: broken() }), cfg({ minStock: 0 }));
+  assert.deepEqual(groupsStarted(there), [[12]]);
+});
+
 test('a group whose tasks take numbers starts as one, and waits as a whole while one cannot be handed out', () => {
   const takes = [{ name: 'migration', count: 1 }];
   const issues = [task(12, 'ready', { together: [13, 14] }), task(13, 'ready', { takes }), task(14, 'ready'), task(15, 'ready', { takes, together: [16] }), task(16, 'ready', { takes })];
