@@ -71,6 +71,7 @@ test('a wrong setting is refused with a message that names it', () => {
     [{ until: 'next week' }, 'machine.hosts[0].until'],
     [{ until: '2027-02-31' }, 'machine.hosts[0].until'],
     [{ models: { worker: { provider: 'x' } } }, 'machine.hosts[0].models.worker'],
+    [{ projects: { [REPO]: { projectId: 'p', roles: ALL, models: { worker: { provider: 'x' } } } } }, `machine.hosts[0].projects["${REPO}"].models.worker`],
     [{ maxAgent: 3 }, 'machine.hosts[0].maxAgent '],
     [{ projects: undefined }, 'machine.hosts[0].projects'],
     [{ projects: { tools: {} } }, 'machine.hosts[0].projects["tools"]'],
@@ -310,6 +311,19 @@ test('a host without a model for the role uses the project\'s, and none at all i
   const of = (models) => plan(snap({ issues: [task(1, 'ready'), task(2, 'draft')], hosts: [bare] }), cfg({ models })).actions;
   assert.deepEqual(of({ worker: MODEL }).map((a) => a.target?.model ?? a.launch.modelSelection.model), ['big', 'big']);
   assert.deepEqual([of({})[0].target, of({})[1].launch], [at, at]);
+});
+
+test('a project may have models of its own on a host; the host keeps its own for the other roles and projects', () => {
+  const own = { worker: { ...MODEL, effort: 'medium' } };
+  const of = (project, projects = {}) => plan(snap({ issues: [task(1, 'ready'), task(2, 'draft')], hosts: [host({}, project)], ...projects }), cfg()).actions;
+  const [start, round] = of({ models: own });
+  assert.deepEqual(start.target, { ...at, providerInstanceId: 'agent-there', model: 'big', options: { effort: 'medium' } });
+  // The host names a model for a manager round, but the project's own worker model does not stand in for it.
+  assert.equal(round.launch.modelSelection.model, 'wise');
+  assert.equal(of({})[0].target.options.effort, 'high');
+  const elsewhere = host();
+  elsewhere.projects['acme/other'] = { projectId: 'p', roles: ALL, models: own };
+  assert.equal(plan(snap({ issues: [task(1, 'ready')], hosts: [elsewhere] }), cfg()).actions[0].target.options.effort, 'high');
 });
 
 test('following up on an agent on a host carries its environment id: steer, stop, check and a rework to its thread', () => {

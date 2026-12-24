@@ -234,6 +234,9 @@ test('ask-owner: reserve, brief, open, ungroup, record; the questions are handed
   const action = { do: 'ask-owner', questions: [{ issue: 30, title: 'a' }, { issue: 31, title: 'b' }] };
   assert.deepEqual((await carry(action)).calls, ['asked 30 31', 'brief inbox --start', ['openThread', { title: 'Questions for you · tools', message: 'Read your brief.' }], ['ungroup', { threadId: 'thread-1' }], 'asked 30 31 --thread thread-1']);
   assert.deepEqual(names((await carry(action, on('openThread', 'no'))).calls), ['asked 30 31', 'brief inbox --start', 'openThread', 'asked --clear 30 31']);
+  // A model of its own, when the settings have one for these chats.
+  const own = stepsOf(action, { ...env, models: { ...models, questions: { provider: 'q', model: 'm', effort: 'low' } } }).find((s) => s.agent === 'openThread');
+  assert.deepEqual(own.with.modelSelection, { instanceId: 'q', model: 'm', options: { effort: 'low' } });
   // One that stays in its group is asked all the same.
   assert.equal(names((await carry(action, on('ungroup', 'no'))).calls).at(-1), 'asked 30 31 --thread thread-1');
 });

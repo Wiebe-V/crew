@@ -248,7 +248,7 @@ Some work ends in a result, not in a change to the code: running something long 
 | `singleTaskAreas` | `[]` | Names of areas that stay at one task at a time whatever `maxTasksPerArea` says, such as `["migrations"]` |
 | `managerRoundTimeoutMinutes` | 60 | A manager round counts as an agent until it reports done, or until this long after it started |
 | `decideAfterHours` | the machine's, else never | After how many hours without an answer crew takes the recommended option of a question, if that can be undone (see [When you do not answer](#when-you-do-not-answer)). A whole number, 1 or more; `false` is never, also when the machine says otherwise |
-| `models` | this machine's defaults | `{ provider, model, effort }` for `engine`, `worker`, `reviewer`, and `manager` for a manager round (without it, the worker's) |
+| `models` | this machine's defaults | `{ provider, model, effort }` for `engine`, `worker`, `reviewer`, `manager` for a manager round (without it, the worker's), and `questions` for the chats that put questions to you (without it, what is usual in T3 Code) |
 
 The config is what the project intends, and changing it is a task with a review. What a machine can take today changes faster, so you can also hold a project back on the spot, on this machine only, from the engine's next tick:
 
