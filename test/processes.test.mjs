@@ -127,7 +127,8 @@ describe('real processes', { concurrency: true }, () => {
 
   const bash = process.platform === 'win32' ? join(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../usr/bin/bash.exe') : '';
   test('a program of Git Bash, whose parent Windows no longer knows, is ended too', { skip: !existsSync(bash) && 'there is no Git Bash here' }, async () => {
-    const shell = spawn(bash, ['-c', 'sleep 300 & wait'], { stdio: 'ignore', windowsHide: true });
+    // By its path: started from outside Git Bash, the shell has no `sleep` in its PATH, and would end at once.
+    const shell = spawn(bash, ['-c', '/usr/bin/sleep 300 & wait'], { stdio: 'ignore', windowsHide: true });
     const root = await until(() => identityOf(shell.pid), 'the shell to come up');
     const sleeper = await until(async () => treeOf(await processes(), [root]).find((x) => x.parents.length > 1), 'its program to come up');
     await endTree(root);
