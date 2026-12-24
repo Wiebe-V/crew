@@ -54,21 +54,29 @@ function project() {
     find(n).updatedAt = at(minutes);
   };
   const calls = [];
-  const go = (args, input) => (calls.push(args), answer(board, args, input));
+  // What happens just before GitHub answers the first request that has this in it.
+  const upon = [];
+  const go = (args, input) => {
+    calls.push(args);
+    const i = upon.findIndex(([what]) => args.some((a) => a.includes(what)));
+    if (i >= 0) upon.splice(i, 1)[0][1]();
+    return answer(board, args, input);
+  };
   const ask = (seen) => walk(handInsSince(asker(slug, (args) => (({ status, stdout, stderr }) => ({ code: status, out: stdout, err: stderr }))(go(args))), slug, seen, peopleOf(slug, { ask: (args) => (({ status, stdout, stderr }) => ({ code: status, out: stdout, err: stderr }))(go(args)) })));
   const read = () => fetchSnapshot({ slug, root: null, R: ['-R', slug] }, DEFAULT_CONFIG, { run: async (_, args, { input } = {}) => go(args, input), sleep: async () => {} });
-  return { slug, board, find, say, pull, calls, ask, read };
+  return { slug, board, find, say, pull, calls, upon, comment, run, ask, read };
 }
 
 /**
  * The program's own loop over this project for `minutes`, with a look at every heartbeat. `events` are `[minute, what]`.
- * Gives when each look was, and every request of the questions between them.
+ * Gives when each look was, what it planned, and every request of the questions between them.
  */
 async function during(p, { minutes, events = [], heartbeat = 30 }) {
   let clock = NOW;
   const left = [...events].sort((a, b) => a[0] - b[0]);
   const passed = () => (clock - NOW) / MINUTE;
   const looks = [];
+  const plans = [];
   const asked = [];
   const wake = () => takeWake(p.slug);
   const pause = async (ms) => {
@@ -80,7 +88,9 @@ async function during(p, { minutes, events = [], heartbeat = 30 }) {
     round: async () => {
       if (passed() >= minutes) throw over;
       looks.push(passed());
-      const { seen } = await p.read();
+      const snap = await p.read();
+      const { seen } = snap;
+      plans.push(plan({ ...snap, now: new Date(clock).toISOString(), machine: {} }, { ...DEFAULT_CONFIG, managerRounds: false }).actions.map((a) => `${a.do} #${a.pr ?? a.issue}`));
       return { said: { again: clock + heartbeat * MINUTE, version: 'v1', asks: { [p.slug]: { seen, from: clock } } }, failed: null };
     },
     ask: async (repo, seen) => {
@@ -99,7 +109,7 @@ async function during(p, { minutes, events = [], heartbeat = 30 }) {
   }).catch((e) => {
     if (e !== over) throw e;
   });
-  return { looks, asked };
+  return { looks, plans, asked };
 }
 
 const HAND_INS = {
@@ -158,7 +168,61 @@ test('whatever else happens leads to no look: a comment, a label, a record, the 
   assert.equal(again.length, 2);
 });
 
-test('a hand-in in the very second of the last change that was seen is not missed, nor one while the board was read', async () => {
+const LISTED = '/issues?state=open&sort=created';
+const CHANGES = '/issues/comments?sort=updated';
+/** The two halves of a hand-in, in the order an agent makes them; the label in the same second as the comment, or later. */
+const reported = (p) => () => p.say(20, jobReportComment('done', 'Moved.', at(0)))(0);
+const againHandedIn = (p) => () => p.say(40, `Handed in again. ${marker('handed-in', { sha: SHA })}`)(0);
+const labelled = (p, n, minutes = 0) => () => Object.assign(p.find(n), { labels: p.find(n).labels.map((l) => (l === 'in-progress' ? 'in-review' : l)), updatedAt: at(minutes) });
+/** #14 was sent back, and its worker is on the same commit. */
+function sentBack(p) {
+  p.find(40).comments = [p.comment(marker('handed-in', { sha: SHA }), -65), p.comment(p.run({ role: 'reviewer', sha: SHA }), -60), p.comment(marker('verdict', { result: 'reject', sha: SHA, at: at(-50) }), -50)];
+  p.find(40).statusCheckRollup = [{ __typename: 'StatusContext', context: 'crew/review', state: 'FAILURE', createdAt: at(-50) }];
+  Object.assign(p.find(14), { labels: ['task', 'in-progress'], comments: [p.comment(p.run({ role: 'worker', at: at(-90) }), -90), p.comment(p.run({ role: 'rework', reason: 'review', sha: SHA, at: at(-40) }), -40)] });
+}
+
+test('a hand-in while a look reads the board leads to one more look, which sees it whole, and to no further one', async () => {
+  const cases = {
+    'a report and its label, after the rows were read': [(p) => p.upon.push([CHANGES, () => (reported(p)(), labelled(p, 20)())]), 'review #20'],
+    'the label of a report, after the rows were read': [(p) => (reported(p)(), p.upon.push([CHANGES, labelled(p, 20)])), 'review #20'],
+    'the label of a report, long after its comment': [(p) => (reported(p)(), p.upon.push([CHANGES, labelled(p, 20, 1)])), 'review #20'],
+    'a rework handed in again and its label, after the rows were read': [(p) => (sentBack(p), p.upon.push([CHANGES, () => (againHandedIn(p)(), labelled(p, 14)())])), 'review #40'],
+    'the label of a rework handed in again': [(p) => (sentBack(p), againHandedIn(p)(), p.upon.push([CHANGES, labelled(p, 14)])), 'review #40'],
+    // The first comment there: the rows said that there is nothing to read.
+    'a report on a job without any comment': [(p) => ((p.find(20).comments = []), p.upon.push([CHANGES, () => (reported(p)(), labelled(p, 20)())])), 'review #20'],
+  };
+  for (const [what, [happens, then]] of Object.entries(cases)) {
+    const p = project();
+    happens(p);
+    const { looks, plans } = await during(p, { minutes: 25 });
+    assert.equal(p.upon.length, 0, `${what}: it did not happen`);
+    assert.equal(plans[0].includes(then), false, `${what}: the first look already plans ${plans[0]}`);
+    assert.deepEqual(looks, [0, ASK_EVERY_MS / MINUTE], what);
+    assert.ok(plans[1].includes(then), `${what}: the second look plans ${plans[1]}`);
+  }
+  // Both there before the rows are read: the look sees it, and no other follows.
+  const p = project();
+  p.upon.push([LISTED, () => (reported(p)(), labelled(p, 20)())]);
+  const { looks, plans } = await during(p, { minutes: 25 });
+  assert.deepEqual([looks, plans[0].includes('review #20')], [[0], true]);
+});
+
+test('a hand-in whose label never comes leads to no look again and again, and an earlier one is not taken for it', async () => {
+  const p = project();
+  reported(p)();
+  const { looks, asked } = await during(p, { minutes: 60, heartbeat: 180 });
+  assert.deepEqual(looks, [0]);
+  assert.ok(asked.length <= 30, `${asked.length} requests`);
+  // Sent back after an earlier report: its worker is at work, and the label it takes off then is about the next.
+  const back = project();
+  reported(back)();
+  back.say(20, back.run({ role: 'rework' }))(0);
+  assert.deepEqual((await back.read()).seen.late, []);
+  sentBack(back);
+  assert.deepEqual((await back.read()).seen.late, []);
+});
+
+test('a hand-in in the very second of the last change that was seen is not missed', async () => {
   const p = project();
   p.say(12, 'A note.')(0);
   const { seen } = await p.read();
@@ -168,7 +232,7 @@ test('a hand-in in the very second of the last change that was seen is not misse
   // It is reported once: the next question goes on from there.
   assert.deepEqual(p.ask(p.ask(seen).seen).handIns, []);
   // Of what was seen before, nothing is known or understood: rather one look too many.
-  for (const lost of [{}, null, { prs: 'x', comment: 'y', board: 3 }]) assert.ok(p.ask(lost).handIns.length > 0);
+  for (const lost of [{}, null, { prs: 'x', comment: 'y', late: 'z', board: 3 }]) assert.ok(p.ask(lost).handIns.length > 0);
 });
 
 test('a look overwrites the sign of life, and that makes no question dearer', async () => {
