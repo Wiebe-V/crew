@@ -213,12 +213,91 @@ test('a pull request that conflicts goes back to its worker before any review, w
   }
 });
 
-test('a pull request behind on files it changes itself goes back before any review, and the action names them', () => {
-  // Also while GitHub has not said yet whether it merges cleanly.
-  for (const mergeable of ['MERGEABLE', 'UNKNOWN']) {
-    const p = plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { mergeable, outdated: ['src/a.js', 'src/b.js'] })], runs: written }), cfg());
-    assert.deepEqual(p.actions, [{ do: 'rework', pr: 10, issue: 1, title: 'task 1', reason: 'outdated', thread: 'T1', detail: 'main has since changed files it changes too: src/a.js, src/b.js.' }]);
+const behind = { outdated: ['src/a.js', 'src/b.js'] };
+const updated = { do: 'update-branch', pr: 10, issue: 1, title: 'task 1', sha: 'sha10', reason: 'outdated', detail: 'main has since changed files it changes too: src/a.js, src/b.js.' };
+const about = (p) => p.actions.filter((a) => a.pr === 10).map((a) => a.reason ?? a.do);
+
+test('a finished pull request behind on files it changes itself is updated by GitHub before any review, without a place', () => {
+  const issues = [task(1, 'in-review'), task(2, 'in-progress')];
+  const runs = { ...written, 2: [{ role: 'worker', ref: 'a2', thread: 'T2', at: ago(5) }] };
+  const at = (over, more = {}) => plan(snap({ issues, prs: [pr(10, 1, { ...behind, ...over })], runs, ...more }), cfg({ maxWorkers: 1, maxAgents: 1, requiredChecks: ['ci'] }));
+  // Every place is taken, and its checks have not run.
+  assert.deepEqual(at({}).actions, [updated]);
+  // It starts no agent, so a pause does not hold it either.
+  assert.deepEqual(at({}, { machine: { paused: { at: ago(5) } } }).actions, [updated]);
+  // GitHub has not said yet whether the two conflict: it is asked once for a commit, so not before that is known.
+  const unknown = at({ mergeable: 'UNKNOWN' });
+  assert.deepEqual(about(unknown), []);
+  assert.match(unknown.notes.join('\n'), /#10 is finished, but main has since changed .*has not yet said whether the two conflict/);
+  assert.equal(unknown.heartbeat, 'run');
+});
+
+test('an update is asked for once for a commit; one that GitHub refused gives the rework it always gave', () => {
+  const at = (over) => plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { ...behind, ...over })], runs: written }), cfg());
+  const asked = (minutes, sha = 'sha10') => ({ updates: [{ sha, for: 'review', at: ago(minutes) }] });
+  const waits = at(asked(2));
+  assert.deepEqual(waits.actions, []);
+  assert.match(waits.notes.join('\n'), /GitHub was asked to merge main into it/);
+  const [refused] = at(asked(DEFAULT_CONFIG.startTimeoutMinutes + 1)).actions;
+  assert.deepEqual([refused.do, refused.reason, refused.thread], ['rework', 'outdated', 'T1']);
+  assert.match(refused.detail, /src\/a\.js, src\/b\.js\. GitHub did not merge it in when asked\./);
+  // A conflict goes to the worker at once, asked or not.
+  for (const over of [{}, asked(2)]) assert.deepEqual(about(at({ ...over, mergeable: 'CONFLICTING' })), ['conflict']);
+  // The base branch moved again after the update: another commit, so another update.
+  assert.deepEqual(at(asked(60, 'older')).actions, [updated]);
+});
+
+test('the commit GitHub makes keeps the hand-in: it is reviewed once its checks are green, and counts as no attempt or round', () => {
+  const verdicts = [{ result: 'reject', sha: 'first', at: ago(90) }];
+  const at = (state) => plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { outdated: [], verdicts, handIns: [{ sha: 'older', at: ago(60) }], updates: [{ sha: 'older', for: 'review', at: ago(5) }], checks: [{ name: 'ci', state }] })], runs: written }), cfg({ requiredChecks: ['ci'], maxReviewRounds: 2 }));
+  assert.deepEqual(at('pending').actions, []);
+  assert.deepEqual(at('green').actions, [{ do: 'review', pr: 10, issue: 1, title: 'task 1', sha: 'sha10', round: 2 }]);
+});
+
+test('GitHub never updates a pull request that was sent back and not handed in again', () => {
+  const reject = (sha) => ({ verdicts: [{ result: 'reject', sha, at: ago(20) }] });
+  const at = (over) => about(plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { ...behind, ...over })], runs: written }), cfg()));
+  assert.deepEqual(at({ ...reject('sha10'), review: { state: 'FAILURE', at: ago(20) } }), ['review']);
+  // Something was pushed since, but it was not handed in.
+  assert.deepEqual(plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { ...behind, ...reject('older'), handIns: [{ sha: 'older', at: ago(40) }] })], runs: written }), cfg()).actions.map((a) => a.do), ['rework']);
+  assert.deepEqual(plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { ...behind, ...reject('older'), handIns: [{ sha: 'sha10', at: ago(5) }] })], runs: written }), cfg()).actions, [updated]);
+});
+
+test('GitHub never updates a draft, or a pull request from a fork', () => {
+  for (const over of [{ isDraft: true }, { fork: true }]) {
+    assert.deepEqual(about(plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { ...behind, ...over })], runs: written }), cfg())), [], JSON.stringify(over));
   }
+});
+
+test('GitHub never updates a pull request whose worker is still at work', () => {
+  // On its first round, or pushing during a rework that was asked for on an earlier commit.
+  for (const run of [{ role: 'worker' }, { role: 'rework', reason: 'review', sha: 'older' }, { role: 'rework', reason: 'review', sha: 'sha10' }]) {
+    const p = plan(snap({ issues: [task(1, 'in-progress')], prs: [pr(10, 1, behind)], runs: { 1: [{ ref: 'a1', thread: 'T1', at: ago(10), ...run }] } }), cfg());
+    assert.deepEqual(about(p), [], JSON.stringify(run));
+  }
+});
+
+test('GitHub never updates a pull request stacked on one that is being reworked', () => {
+  const runs = { ...written, 2: [{ role: 'worker', at: ago(50), stackOn: { issue: 1, pr: 10, branch: 't/1-x', sha: 'sha10' } }, { role: 'worker', ref: 'a2', thread: 'T2', at: ago(49) }] };
+  const at = (state, below = {}) => plan(snap({ issues: [task(1, state), task(2, 'in-review', { deps: [1] })], prs: [pr(10, 1, below), pr(11, 2, { outdated: ['b.js'] })], runs }), cfg({ stackOnReview: true }));
+  const above = (p) => p.actions.filter((a) => a.pr === 11).map((a) => a.do);
+  assert.deepEqual(above(at('in-progress')), []);
+  assert.deepEqual(above(at('in-review')), ['update-branch']);
+  // The one below is updated itself: this one takes its new commit in after that, and the board says so.
+  const both = at('in-review', { outdated: ['a.js'] });
+  assert.deepEqual(both.actions.map((a) => [a.do, a.pr]), [['update-branch', 10]]);
+  assert.match(both.notes.join('\n'), /Task #2 was started on .*, which is brought up to date with main first\. After that, #2's worker merges its branch again/);
+});
+
+test('between a waiting review and a new task, the review gets the free place, here and on another machine', () => {
+  const host = { name: 'box', tag: 'h1', environmentId: 'env-box', maxAgents: 1, projects: { 'o/r': { projectId: 'p-box', roles: ['worker', 'reviewer'] } } };
+  const at = (machine, over) => plan({ ...snap({ issues: [task(1, 'in-review'), task(2, 'ready'), task(3, 'ready')], prs: [pr(10, 1)], runs: written, machine }), repo: 'o/r' }, cfg(over)).actions.map((a) => [a.do, a.issue, a.host ?? 'here']);
+  // One place, here only.
+  assert.deepEqual(at({}, { maxAgents: 1 }), [['review', 1, 'here']]);
+  // One place, on the other machine only.
+  assert.deepEqual(at({ hosts: [host] }, { maxAgents: 0 }), [['review', 1, 'box']]);
+  // One on each: the review goes first, and the new task gets what is left.
+  assert.deepEqual(at({ hosts: [host] }, { maxAgents: 1 }), [['review', 1, 'box'], ['start', 2, 'here']]);
 });
 
 test('a pull request behind on other files only is reviewed', () => {
@@ -234,7 +313,7 @@ test('a rejected commit handed in again, and a review whose reservation lapsed, 
   const lapsed = { review: { state: 'PENDING', at: ago(30) }, reviewRuns: [{ role: 'reviewer', sha: 'sha10', at: ago(30) }] };
   for (const over of [again, lapsed]) {
     const at = (outdated) => plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { ...over, outdated })], runs: written }), cfg()).actions;
-    assert.deepEqual(at(['a.js']).map((a) => [a.do, a.reason]), [['rework', 'outdated']]);
+    assert.deepEqual(at(['a.js']).map((a) => [a.do, a.reason]), [['update-branch', 'outdated']]);
     assert.deepEqual(at([]).map((a) => a.do), ['review']);
     assert.equal(mayGetReview(pr(10, 1, over)), true);
   }
@@ -249,7 +328,9 @@ test('an outdated pull request whose worker has not handed in yet is left to it,
 
 test('two attempts to bring a pull request up to date that pushed nothing go to the owner', () => {
   const tried = (sha) => ({ role: 'rework', reason: 'outdated', ref: 'a1', thread: 'T1', sha, at: ago(20) });
-  const at = (runs) => plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { outdated: ['a.js'] })], runs: { 1: runs } }), cfg()).actions.map((a) => a.do);
+  // GitHub was asked first, and did not do it.
+  const updates = [{ sha: 'sha10', for: 'review', at: ago(60) }];
+  const at = (runs) => plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { outdated: ['a.js'], updates })], runs: { 1: runs } }), cfg()).actions.map((a) => a.do);
   assert.deepEqual(at([tried('older'), tried('older'), tried('sha10')]), ['rework']);
   assert.deepEqual(at([tried('sha10'), tried('sha10')]), ['escalate']);
 });
@@ -259,7 +340,7 @@ test('a stacked pull request waits while the one it stands on is out of date, an
   const runs = { ...written, 2: [{ role: 'worker', at: ago(50), stackOn: { issue: 1, pr: 10, branch: 't/1-x', sha: 'sha10' } }, { role: 'worker', ref: 'a2', thread: 'T2', at: ago(49) }] };
   const at = (below, above) => plan(snap({ issues, prs: [pr(10, 1, below), pr(11, 2, above)], runs }), cfg({ stackOnReview: true })).actions.map((a) => `${a.do}:${a.issue}:${a.reason ?? ''}`);
   assert.deepEqual(at({ mergeable: 'CONFLICTING' }, { mergeable: 'CONFLICTING' }), ['rework:1:conflict']);
-  assert.deepEqual(at({ outdated: [] }, { outdated: ['b.js'] }), ['rework:2:outdated', 'review:1:']);
+  assert.deepEqual(at({ outdated: [] }, { outdated: ['b.js'] }), ['update-branch:2:outdated', 'review:1:']);
 });
 
 test('no task starts on the branch of a pull request that is out of date', () => {
