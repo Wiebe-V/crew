@@ -1,4 +1,4 @@
-// The system's own commands for starting a program at sign-in (`schtasks`, `systemctl --user`), as lib/autostart.mjs calls
+// The system's own commands for starting a program at sign-in (`schtasks`, `systemctl --user`, `loginctl`), as lib/autostart.mjs calls
 // them, answering the way they did when they were tried. What is set lives in a folder, so no test ever touches the
 // machine's own. Used in two ways: `fakeSystem(folder)` within a test, and loaded before crew (`node --import`) with
 // FAKE_SYSTEM naming the folder.
@@ -36,11 +36,15 @@ function systemctl(folder, [user, verb, unit]) {
   return fail(1, `unexpected: systemctl ${verb}`);
 }
 
+/** Whether a user's services run with nobody signed in: a file `linger` in the folder says so. */
+const loginctl = (folder, args) => (args[0] === 'show-user' ? ok(`Linger=${existsSync(join(folder, 'linger')) ? 'yes' : 'no'}\n`) : fail(1, `unexpected: loginctl ${args.join(' ')}`));
+
 export function fakeSystem(folder) {
   mkdirSync(folder, { recursive: true });
   const run = (cmd, args) => {
     if (cmd === 'schtasks') return schtasks(folder, args);
     if (cmd === 'systemctl') return systemctl(folder, args);
+    if (cmd === 'loginctl') return loginctl(folder, args);
     throw new Error(`not a command of the system: ${cmd}`);
   };
   return { run, entries: () => readdirSync(folder).sort() };
@@ -49,6 +53,6 @@ export function fakeSystem(folder) {
 if (process.env.FAKE_SYSTEM) {
   const { run } = fakeSystem(process.env.FAKE_SYSTEM);
   const real = cp.spawnSync;
-  cp.spawnSync = (cmd, args, opts) => (cmd === 'schtasks' || cmd === 'systemctl' ? run(cmd, args) : real(cmd, args, opts));
+  cp.spawnSync = (cmd, args, opts) => (['schtasks', 'systemctl', 'loginctl'].includes(cmd) ? run(cmd, args) : real(cmd, args, opts));
   syncBuiltinESMExports();
 }

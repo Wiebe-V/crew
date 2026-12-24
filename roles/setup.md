@@ -61,7 +61,7 @@ Only without T3 Code. There is nothing to register: `crew new` and `crew init` m
 
 1. Run `crew doctor` in the project folder. `problems` names what is missing, such as Claude Code that is not installed or not signed in (`claude auth login`, which the owner does in the browser). `ok: true` means the project is ready. That it has no checks yet is a note: the first tasks of a new project can add them.
 2. **`crew run` has to stay up**, and one that you start ends with your chat. So this step is the owner's: ask them to run `crew run` in a terminal and leave it open. If it is up already, a second one says so and ends, and the first finds the new project by itself.
-3. Ask whether it should start by itself when they sign in to the machine. If so, run `crew autostart on`.
+3. Ask whether it should start by itself when they sign in to the machine. If so, run `crew autostart on`. On a Linux machine nobody signs in to, `crew autostart on --at-boot` starts it with the machine.
 
 When something is missing, `crew run` says so in one line and looks again a few minutes later.
 
@@ -150,6 +150,56 @@ These settings never go into a repository. A wrong one is refused by name on the
 **Try it with one reviewer**, as in the example, before adding other roles. `crew host` shows the machine, its load once the engine has read it, and why the last agents went there; at the next review `crew next` gives it that `host`. Watch it end in a verdict on the pull request. Then set the roles and limits the owner wants.
 
 To stop using a machine, set `until` to today, wait until `crew host` shows no agents on it, and then take it out of the list. Taken out sooner, its agents can no longer be reached.
+
+## A stand-in machine
+
+For an owner whose usual machine is not always on: a second one, which is, takes the engine over by itself while the first is off, and gives it back when that returns (README, "A stand-in for when the machine is off"). This section is for one with Linux and systemd and without a screen, on which nobody signs in and T3 Code is not installed. The usual machine may have an engine thread or the program.
+
+**Tell the owner first, plainly.** That machine will hold the project's code, a key that can write to its repository and a sign-in of their Claude Code account, and it runs agents that nobody watches and that may do everything its user may. Whoever controls the machine controls all of that. Go on only when they agree, and do nothing on it that they have not agreed to. Steps marked *administrator* and *owner* are theirs, unless they told you to do them.
+
+**On the stand-in machine:**
+
+1. **A user of its own** (*administrator*), with no other work, no `sudo` and no access to what else is there: `sudo adduser --disabled-password crew`. Then `sudo loginctl enable-linger crew`, which has systemd run that user's services with nobody signed in. Everything below is done as that user, never as root: `sudo -iu crew`, and then `export XDG_RUNTIME_DIR=/run/user/$(id -u)`, without which `systemctl --user` finds nothing.
+2. **git, Node 20 or later and the `gh` command**, installed for the whole machine (*administrator*), and Claude Code, installed as the user.
+3. **Claude Code's sign-in** (*owner*): `claude auth login`. It prints an address to open in a browser on any machine. `claude auth status` says whether it worked.
+4. **A GitHub key limited to the projects it serves** (*owner*): a fine-grained personal access token, as in "Add a second machine", for *Only select repositories*, with *Contents*, *Issues* and *Pull requests* to read and write, and *Actions* to read. *Commit statuses* to read and write as well, since this machine runs the engine, which marks reviews and after-merge steps. Sign in with it: `gh auth login --with-token`, then `gh auth setup-git`. The token never goes through a chat, a task or a file in a repository.
+   - **Where crew has its own GitHub App for the project**, the stand-in must be able to act as it, or no review status it sets counts. The owner makes a **second private key** on the App's page for this machine alone, so that it can be taken away by itself, and puts it in `~/.crew/app-key.pem` there (`chmod 600`). Tell them what that means: the key reaches every repository the App is installed on, not only the ones served here. Give `defaults.json` the same `machine.app` as on the usual machine, with only the projects this machine serves. *Commit statuses* can then be left off the token.
+   - **A key for the workers** (see "A limited key for the workers") goes in this machine's own `defaults.json`, and is worth more here than anywhere: nobody watches these agents.
+5. **crew:** clone it and do "Once per machine" step 1. Run `npm config set prefix ~/.local` before it, since this user may not write where npm links commands for everyone. For a public repository copy `private-terms.txt` too, and add this machine's name, its address and its user to it, on both machines. Leave `machine.project` and `machine.hosts` out. Have it run the same version of crew as the usual machine (`crew version`; "Versions of crew" says how).
+6. **What it may take**, in `~/.crew/defaults.json`. The machine does other work, so ask the owner for the numbers and start low:
+
+   ```json
+   { "machine": { "agentsWith": "claude-code", "maxAgents": 2 }, "models": { "worker": { "provider": "claude", "model": "...", "effort": "high" }, "reviewer": { "provider": "claude", "model": "...", "effort": "high" } } }
+   ```
+
+7. **Each project:** clone its repository in a folder of the user's.
+
+**Say which machine is which, the usual one first.** Until that has held the engine once, the stand-in starts nothing, since the usual machine might be running the project without a lock.
+
+1. On the usual machine, in the project's folder: `crew engine --place usual`, then do what `nextForPlace` in its output says. A `crew run` that was up since before crew knew of a second machine has to be started again.
+2. On the stand-in, in the project's folder: `crew engine --place stand-in`. Add `--after-merge yes` only when the playbook's after-merge steps can really run there, with the programs and keys they need; otherwise they wait for the usual machine.
+3. On the stand-in, last: `crew autostart on --at-boot --memory-gb <n> --cpus <n>`, the most crew and all its agents together may use. It prints `needsAdministrator` while step 1's `enable-linger` has not been done. Then `systemctl --user start crew-run`, or start the machine again.
+
+**Check it:**
+
+1. `crew doctor` in the project's folder on the stand-in: no problems. `crew engine` says on both that the usual machine holds the engine, since when and until when.
+2. On the stand-in, `systemctl --user status crew-run` says that it is up, and `~/.crew/run.log` has its start and no failure.
+3. End `crew run` on the usual machine, with the owner's leave and while little is under way (with an engine thread: disable its heartbeat, and wait for three of them). At most 18 minutes later the log on the stand-in says `this machine, the stand-in, holds the engine from now on`, and `crew board` says the same. Start `crew run` on the usual machine again: within a few minutes that holds it.
+
+**Later:**
+
+- **Holding a project back** needs `crew pause` on both machines: a pause on one is not seen by the other. So do limits.
+- **Stopping `crew run` on the usual machine does not stop the project:** the stand-in goes on. `systemctl --user stop crew-run` stops the stand-in's; its agents go on to their end.
+- **Upgrade both.** A stand-in with an older crew may not read what a newer one writes about who holds the engine; it then does nothing and says so in its log.
+
+**To undo all of it:**
+
+1. On the stand-in: `crew engine --place none` in each project's folder, which gives the engine back if it has it. Wait until `crew overview` there shows no agents, or stop them. Then `crew autostart off` and `systemctl --user stop crew-run`.
+2. On the usual machine: `crew engine --place only` in each project's folder. Only after step 1: it is refused while the stand-in holds the engine.
+3. The owner deletes the token on GitHub, and the App's second key if there is one, and ends that sign-in of Claude Code (`claude auth logout` on the machine).
+4. *Administrator:* `sudo loginctl disable-linger crew`, then remove the user with its home folder (`sudo deluser --remove-home crew`), once the owner has seen that nothing in it is wanted.
+
+What stays on GitHub is one ref per project, `refs/crew/engine`, that says the project is run by one machine. `gh api -X DELETE repos/<owner>/<repository>/git/refs/crew/engine` removes it, once `crew engine --place only` was run.
 
 ## How much a machine may carry
 
@@ -307,4 +357,4 @@ A machine runs one version of crew for all its projects. `crew version` prints i
 - **Having the program run a project** instead of the engine thread: `crew engine --run-by program` in the project folder, then do what `next` in its output says. A program follows no rule written in words, so the rules in the `Engine` sections of the project's playbook and the machine's hold for nothing there. The command prints them and refuses while there are any. For each, find out whether crew or a setting does it already (README, "Configuration"); when neither does, tell the owner, because the switch then loses it. Take what is dealt with out of the section. Only when one has to stay, for another project's engine thread, run the command again with `--rules-dealt-with`. Later, `crew doctor` reports any rule that stands there. Do not write new ones: say what the program must do as a task for crew itself.
 - **Waking whoever runs the project**, the engine thread or the program, after a change that should hold at once: `crew wake` in the project folder, then do what `next` in its output says. It is the same for both.
 - **Stopping the crew:** without T3 Code, `crew pause` for one project, or end `crew run` for all of them; agents at work go on to their end. With an engine thread, disable its heartbeat (`schedule_task({ scheduledTaskId, enabled: false })`, id from `crew engine`). Workers already running finish; nothing new starts until the engine is woken.
-- **Moving to another machine:** the board is on GitHub and moves by itself. Only the engine thread and `~/.crew` are local: install crew there and do "Start the engine", or "Start crew run", again.
+- **Moving to another machine:** the board is on GitHub and moves by itself. Only the engine thread and `~/.crew` are local: install crew there and do "Start the engine", or "Start crew run", again. To have two machines take turns, see "A stand-in machine".

@@ -11,7 +11,7 @@ const dir = mkdtempSync(join(tmpdir(), 'crew autostart-'));
 after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
 process.env.CREW_HOME = join(dir, 'home');
 
-const { TASK, UNIT, autostartOff, autostartOn, autostartState, runArgs } = await import('../lib/autostart.mjs');
+const { TASK, UNIT, autostartOff, autostartOn, autostartState, entryOptions, runArgs } = await import('../lib/autostart.mjs');
 const { fakeSystem } = await import('../testing/fake-system.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 
@@ -118,6 +118,70 @@ test('Linux: where systemd cannot be reached, nothing is left behind', () => {
   const run = () => ({ status: 1, stdout: '', stderr: 'Failed to connect to bus' });
   assert.throws(() => autostartOn('/crew', ARGS, { ...m.io, run }), /Failed to connect to bus/);
   assert.deepEqual(m.all(), []);
+});
+
+describe('Linux: with the machine, and nobody signed in', () => {
+  const boot = (m, more = {}, io = {}) => autostartOn('/home/ann/my tools/crew', ['run'], { node: '/usr/bin/node', options: { atBoot: true, ...more }, ...m.io, uid: 1000, user: 'ann', ...io });
+  const lingers = (m) => writeFileSync(join(m.file, '..', '..', 'system', 'linger'), '');
+
+  test('it is set as a service of the user, twice leaves one entry, and undoing removes that one and no other', () => {
+    const m = machine('linux');
+    lingers(m);
+    const other = join(m.file, '..', 'backup.service');
+    writeFileSync(other, 'not ours');
+    const state = boot(m);
+    assert.deepEqual([state.set, state.atBoot, state.needsAdministrator], [true, true, undefined]);
+    assert.equal(state.command, '"/usr/bin/node" "/home/ann/my tools/crew/bin/crew.mjs" run');
+    assert.match(m.text(), /^# Made by crew autostart: starts crew run when the machine starts\./);
+    assert.match(m.text(), /^\[Service\]\n(?:.+\n)*KillMode=process\nRestart=on-failure\nRestartSec=60\n\n\[Install\]\nWantedBy=default\.target$/m);
+    const all = m.all();
+    boot(m, { memoryGb: 2 });
+    assert.deepEqual(m.all(), all);
+    assert.equal(autostartState(m.io).memoryGb, 2);
+    assert.deepEqual(autostartOff(m.io), { set: false, removed: true });
+    assert.deepEqual([m.all(), readFileSync(other, 'utf8')], [['backup.service', 'linger'], 'not ours']);
+  });
+
+  test('the step that needs an administrator is printed, never done, and root itself is refused', () => {
+    const m = machine('linux');
+    const ran = [];
+    const run = (cmd, args) => (ran.push([cmd, ...args].join(' ')), m.io.run(cmd, args));
+    assert.equal(boot(m, {}, { run }).needsAdministrator, 'sudo loginctl enable-linger ann');
+    assert.deepEqual(ran.filter((c) => /sudo|enable-linger/.test(c)), []);
+    const away = machine('linux');
+    const noBus = (cmd, args) => (cmd === 'systemctl' ? { status: 1, stdout: '', stderr: 'Failed to connect to bus' } : away.io.run(cmd, args));
+    assert.throws(() => boot(away, {}, { run: noBus }), /Nothing was set.*nobody is signed in.*\n {2}sudo loginctl enable-linger ann\n/s);
+    assert.throws(() => boot(away, {}, { uid: 0 }), /not as root/);
+    assert.deepEqual(away.all(), []);
+  });
+
+  test('crew and its agents can be held to a share of the machine, also when it starts at sign-in', () => {
+    const m = machine('linux');
+    const state = autostartOn('/crew', ['run'], { options: entryOptions({ 'memory-gb': '1.5', cpus: '2.5' }), ...m.io });
+    assert.deepEqual([state.atBoot, state.memoryGb, state.cpus], [undefined, 1.5, 2.5]);
+    // Beyond it the system ends one program, and does not swap; by itself systemd would stop the whole service.
+    assert.match(m.text(), /^MemoryMax=1536M\nMemorySwapMax=0\nOOMPolicy=continue\nCPUQuota=250%\n/m);
+    for (const flags of [{ cpus: true }, { 'memory-gb': 'much' }, { cpus: '0' }]) assert.throws(() => entryOptions(flags), /takes a number, 0\.1 or more/);
+    // They are about the entry, and not handed on.
+    assert.deepEqual(runArgs({ 'at-boot': true, 'memory-gb': '2', cpus: '1', repo: 'acme/tools' }), ['run', '--repo', 'acme/tools']);
+    assert.throws(() => autostartOn('C:/crew', ['run'], { options: entryOptions({ 'at-boot': true }), ...machine('win32').io }), /for Linux with systemd/);
+  });
+
+  test('the memory that is free is what is left of that share', async () => {
+    const { shareLeft } = await import('../lib/state.mjs');
+    const read = (files) => (path) => {
+      if (files[path] === undefined) throw new Error('ENOENT');
+      return files[path];
+    };
+    const at = '/sys/fs/cgroup/user.slice/crew-run.service';
+    const files = { '/proc/self/cgroup': '0::/user.slice/crew-run.service\n', [`${at}/memory.max`]: '8000\n', [`${at}/memory.current`]: '5000\n', [`${at}/memory.stat`]: 'anon 1\ninactive_file 1000\n' };
+    assert.deepEqual(shareLeft(read(files)), { most: 8000, left: 4000 });
+    assert.equal(shareLeft(read({ ...files, [`${at}/memory.max`]: 'max\n' })), null);
+    // The tightest of the groups it is in.
+    const above = { '/sys/fs/cgroup/user.slice/memory.max': '6000', '/sys/fs/cgroup/user.slice/memory.current': '5500', '/sys/fs/cgroup/user.slice/memory.stat': '' };
+    assert.deepEqual(shareLeft(read({ ...files, ...above })), { most: 6000, left: 500 });
+    assert.equal(shareLeft(read({})), null);
+  });
 });
 
 test('another system is refused, and so is an option that would need quoting', () => {

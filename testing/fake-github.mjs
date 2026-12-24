@@ -11,6 +11,7 @@
 // default branch's, `steps` (the after-merge status by commit), `branchRuns` (the CI runs on commits of the default branch) with `workflows` (`{ id, name }`), `history` (its newest commits), `cards` (of the GitHub Project),
 // `keys` (what GitHub tells of each key, by who calls: `{ login, worker }`, see `rightsOf`), and
 // `signedOut` (nobody is signed in to `gh`), `labels` and `rulesets` (as `gh` and REST list them), and
+// `git` (the refs outside branches, and the commits crew makes itself: `{ refs, commits }`, see `gitWrite`), and
 // `refuse(args)`, which makes a call fail with what it returns, and `elsewhere`, the boards of other repositories by
 // `owner/name`. With FAKE_LIVE the program keeps what is written on the board (`apply`); without it, writes change nothing.
 import { createHash } from 'node:crypto';
@@ -68,7 +69,7 @@ function rest(b, path) {
   const sha = b.sha ?? 'd'.repeat(40);
   const rows = [...b.issues.map((i) => asIssue(i)), ...(b.prs ?? []).map((i) => asIssue(i, true))].sort((x, y) => y.number - x.number);
   if (url.pathname === '/user') return ok({ id: 1, login: 'acme' });
-  if (p === '') return ok({ default_branch: b.base ?? 'main', visibility: b.visibility ?? 'private', owner: { login: owner, type: b.ownerType ?? 'User' } });
+  if (p === '') return ok({ node_id: 'R_1', default_branch: b.base ?? 'main', visibility: b.visibility ?? 'private', owner: { login: owner, type: b.ownerType ?? 'User' } });
   if (p === 'issues') {
     const labels = get('labels')?.split(',') ?? [];
     const list = rows.filter((r) => ['all', r.state].includes(get('state', 'open')) && labels.every((l) => r.labels.some((x) => x.name === l)) && !(Date.parse(r.updated_at) < Date.parse(get('since', ''))));
@@ -95,6 +96,11 @@ function rest(b, path) {
     return pr ? ok(asPull(pr)) : none;
   }
   if (p.startsWith('git/ref/heads/')) return ok({ object: { sha } });
+  if (p.startsWith('git/matching-refs/')) {
+    const from = `refs/${p.slice('git/matching-refs/'.length)}`;
+    return ok(Object.entries({ ...b.branches, ...b.git?.refs }).filter(([ref]) => ref.startsWith(from)).map(([ref, at]) => ({ ref, object: { sha: at, type: 'commit' } })));
+  }
+  if ((m = /^git\/commits\/(\w+)$/.exec(p))) return b.git?.commits[m[1]] ? ok(b.git.commits[m[1]]) : none;
   if (p.startsWith('contents/')) {
     const file = p.slice('contents/'.length);
     const text = file === '.crew/config.json' && b.config !== undefined ? (typeof b.config === 'string' ? b.config : JSON.stringify(b.config)) : b.files?.[file];
@@ -268,7 +274,7 @@ export function answer(b, args, input = '', who = 'login') {
     const tag = `W/"${hash(text)}"`;
     const asked = args.find((x) => x.startsWith('If-None-Match: '))?.slice('If-None-Match: '.length);
     const status = found.status === 200 && asked === tag ? 304 : found.status;
-    const head = args.includes('-i') ? `HTTP/2.0 ${status} X\r\nEtag: ${tag}\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4500\r\nX-Ratelimit-Reset: 1893456000\r\nX-Ratelimit-Resource: core\r\n\r\n` : '';
+    const head = args.includes('-i') ? `HTTP/2.0 ${status} X\r\nDate: ${new Date(b.now ?? Date.now()).toUTCString()}\r\nEtag: ${tag}\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4500\r\nX-Ratelimit-Reset: 1893456000\r\nX-Ratelimit-Resource: core\r\n\r\n` : '';
     if (status === 304) return out(head, 'gh: HTTP 304', 1);
     return out(head + text, status === 200 ? '' : `gh: ${found.value.message} (HTTP ${status})`, status === 200 ? 0 : 1);
   }
@@ -285,6 +291,31 @@ export function answer(b, args, input = '', who = 'login') {
 }
 
 /**
+ * What GitHub does with git's own objects, as it did when tried: it dates a commit itself, and moves a ref by GraphQL
+ * (`updateRefs`) only from where the caller says it is, zeros for one that does not exist, and words a refusal like any
+ * trouble of its own. (Over REST it moves a ref outside `refs/heads` from anywhere, also without `force`, so crew does not.)
+ * Returns what it answers, or `{ refused }` with what `gh` then says; undefined for any other call.
+ */
+export function gitWrite(b, args, input) {
+  const sent = input && args.includes('--input') ? JSON.parse(input) : {};
+  const git = () => (b.git ??= { refs: {}, commits: {} });
+  if (args.includes('graphql') && /updateRefs\(/.test(sent.query ?? '')) {
+    const { ref, from, to } = sent.variables;
+    if ((git().refs[ref] ?? '0'.repeat(40)) !== from || !git().commits[to]) return { refused: 'gh: Something went wrong while executing your query. Please include `1:2:3` when reporting this issue.' };
+    git().refs[ref] = to;
+    return { data: { updateRefs: { clientMutationId: null } } };
+  }
+  const what = args[args.indexOf('-X') + 1] === 'POST' ? /^repos\/[^/]+\/[^/]+\/git\/(trees|commits)$/.exec(args.find((x) => x.startsWith('repos/')) ?? '')?.[1] : null;
+  if (!what) return undefined;
+  if (what === 'trees') return { sha: hash(input).slice(0, 40) };
+  const { commits } = git();
+  const date = `${new Date(b.now ?? Date.now()).toISOString().slice(0, 19)}Z`;
+  const who = { ...sent.author, date };
+  const sha = hash(`${input} ${date} ${Object.keys(commits).length}`).slice(0, 40);
+  return (commits[sha] = { sha, author: who, committer: who, message: sent.message, tree: { sha: sent.tree }, parents: sent.parents.map((p) => ({ sha: p })) });
+}
+
+/**
  * Does on the board what a writing call asks, for a test in which the board goes on by itself (FAKE_LIVE). Returns what
  * GitHub answers to one that makes something, or null. `origin` on the board is the repository pull requests come from.
  */
@@ -297,6 +328,8 @@ export function apply(b, args, input) {
   const close = (i) => Object.assign(i, { state: 'CLOSED', closedAt: at, updatedAt: at });
   const [a, c, n] = args;
   if (b.signedOut) return null;
+  const git = a === 'api' ? gitWrite(b, args, input) : undefined;
+  if (git) return git;
   if (a === 'label' && c === 'create') return void (b.labels = [...new Set([...(b.labels ?? []), n])]);
   if (a === 'repo' && c === 'create') {
     // A repository of its own beside the folder it is made from, whose files are then those of the default branch.
@@ -404,7 +437,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? await alone(file, () => {
         const b = JSON.parse(whenFree(() => readFileSync(file, 'utf8')));
         made = apply(b, args, input);
-        if (written({ args, input })) {
+        if (written({ args, input }) || (made?.data && !made.refused)) {
           writeFileSync(`${file}.new`, JSON.stringify(b));
           // An agent's stand-in reads the board without the lock.
           whenFree(() => renameSync(`${file}.new`, file));
@@ -416,7 +449,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const hit = (board.refusals ?? []).find((r) => (!r.as || r.as === who) && args.join(' ').includes(r.match) && !(r.except && args.join(' ').includes(r.except)));
   // gh does not do this; if it, or anything it calls, ever repeats its token, crew must not pass it on (FAKE_LEAK).
   const leak = process.env.FAKE_LEAK && args[0] === 'pr' ? { stderr: `bad credentials: ${token} ${token}` } : null;
-  const bad = leak ?? hit;
+  const bad = leak ?? hit ?? (made?.refused ? { stdout: JSON.stringify({ errors: [{ message: made.refused }] }), stderr: made.refused } : null);
   const r = bad ? { status: 1, stdout: bad.stdout ?? '', stderr: bad.stderr } : made ? { status: 0, stdout: typeof made === 'string' ? made : JSON.stringify(made), stderr: '' } : answer(board, args, input, who);
   process.stdout.write(r.stdout);
   process.stderr.write(r.stderr);

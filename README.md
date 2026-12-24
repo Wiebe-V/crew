@@ -373,7 +373,11 @@ The program works only while `crew run` is up on the machine: `crew wake` says s
 - **See it** with `crew autostart`: whether it is set, and the exact command. The system shows it too: on Windows the task `crew run` in Task Scheduler, on Linux `systemctl --user status crew-run`.
 - **Undo it** with `crew autostart off`. It removes that entry and nothing else. A `crew run` that is up stays up until you sign out or end its `node` process; on Windows, "End" in Task Scheduler does not end it.
 
-It needs no administrator rights and opens no window. On Windows it starts half a minute after you sign in, so that the network is there; T3 Code, where agents are started with that, has to be started as well, by you or by its own setting, and until it is `crew run` tries again every five minutes. On Linux it needs systemd; stopping the service ends `crew run` and leaves the agents at work (set up before that was so? run `crew autostart on` again). In both it ends when you sign out. The entry names the folder you cloned crew into and the Node it was set up with, so it goes on working after `crew upgrade`; run `crew autostart on` again after moving that folder or replacing Node.
+**On a Linux machine without a screen**, where nobody signs in, `crew autostart on --at-boot` has it start with the machine, as the user you run it as, never as root. systemd runs a user's services with nobody signed in only once that is switched on for the user (`sudo loginctl enable-linger <user>`). That needs an administrator, so crew prints the command (`needsAdministrator`) and does not run it. When `crew run` crashes there, systemd starts it again a minute later. `crew autostart off` removes the entry; `sudo loginctl disable-linger <user>` takes back the other step, if nothing else of that user needs it.
+
+**To keep the rest of the machine going**, hold crew and all its agents together to a share of it: `--memory-gb 8 --cpus 4` with `crew autostart on`, on Linux. Agents stay within it after `crew run` was stopped or started again. The system ends a program that asks for memory beyond it, a test run say, and nothing else. crew counts the free memory within that share when it decides whether another agent fits, and `machine.maxAgents` in `defaults.json` caps how many there are.
+
+It needs no administrator rights otherwise, and opens no window. On Windows it starts half a minute after you sign in, so that the network is there; T3 Code, where agents are started with that, has to be started as well, by you or by its own setting, and until it is `crew run` tries again every five minutes. On Linux it needs systemd; stopping the service ends `crew run` and leaves the agents at work (set up before that was so? run `crew autostart on` again). In both it ends when you sign out. The entry names the folder you cloned crew into and the Node it was set up with, so it goes on working after `crew upgrade`; run `crew autostart on` again after moving that folder or replacing Node.
 
 
 ### A second machine
@@ -390,6 +394,40 @@ One desk machine runs out of memory long before it runs out of work. Workers, re
 - **The board never names it.** A run's record holds a tag only this machine can read, since a repository may be public.
 
 Know what it means: that machine holds the project's code and a key that can write to its repository. Give it a token for that repository only. Such a token may not read GitHub's checks, so crew reads commit statuses and Actions jobs instead, and a check it cannot read counts as unknown, never as passed.
+
+### A stand-in for when the machine is off
+
+Each project's engine is on one machine, and while that is off nothing new starts and nothing merges. A second machine of yours that is always on can take over by itself, and hand the project back when the usual one returns. Both run `crew run` for the project, and each is told which it is:
+
+```sh
+crew engine --place usual        # on the machine that runs it normally; first, and with crew run up
+crew engine --place stand-in     # on the other, before crew run starts there
+crew engine                      # on either: which of the two holds the engine, since when and until when
+```
+
+[`roles/setup.md`](roles/setup.md), "A stand-in machine", has every step for a Linux machine without a screen. There can be one stand-in, and it starts agents on itself only. It may be a machine the usual one sends agents to already.
+
+**Never two at once.** One machine at a time holds the engine of a project, by a lock on GitHub: a git ref, `refs/crew/engine`, which GitHub moves only for one that knows where it is now, so of two that try only the first gets it. It holds for 15 minutes and is renewed every five. A machine that does not hold it starts, merges and frees nothing, and looks again right before each start and each merge; every command that acts for the engine refuses there too, also one run by hand.
+
+- **A holder that cannot renew stops 3 minutes before its time is over**, also when GitHub does not answer. The other takes over 2 minutes after the end. It looks once a minute, so that is at most 18 minutes after the last renewal.
+- **The clocks of the two machines may differ by any amount.** Every time in the lock is GitHub's own. Only while GitHub does not answer does a holder go by its clock, to count from its last renewal: that clock may be put back by up to 2 minutes meanwhile.
+- **An engine thread renews only when it ticks**, so it holds the engine for three of its heartbeats, 90 minutes unless you set another. A thread that rests, because there is nothing to do, lets go of it in the end; when you wake it again it asks for the engine and has it a minute or two later.
+- **It costs 12 requests and 12 points of GraphQL an hour to renew**, and up to 24 requests more for each machine to read what was renewed, of the 5,000 of each that a login has. A look that finds nothing new is free. A project without a second machine has no lock: each tick only looks whether there is one, which is free too. ([crew's own App](#a-github-identity-of-its-own) signs in anew for each command, so there each look is one request, of the App's own 5,000.)
+- **It names nobody.** What stands on GitHub is an id made for that project alone, whether it is the usual machine or the stand-in, and times.
+
+**When the usual machine goes off**, the stand-in takes over at most 18 minutes later and goes on from the board. It cannot see the agents that ran there, and they may still be at work, when only the connection was lost say. So:
+
+- **A task whose worker was started there is left to it for `workerTimeoutMinutes`** (two hours unless you set another), counted from when the stand-in took over. Then it starts anew, in the branch the first worker pushed if it did. That is no failed attempt. In the same way a review waits for `reviewTimeoutMinutes`, and after-merge steps for `afterMergeTimeoutMinutes`. A manager round counts until `managerRoundTimeoutMinutes` after it started, as always.
+- **A worker that hands in before that is taken** as if nothing had happened.
+- **One that hands in later is refused**, before anything is pushed: another worker has its task. Its commits stay in its folder on that machine.
+
+**Work that needs the usual machine waits for it:** tasks and jobs that are tied to the main machine (`Runs on: main machine`, or a job that does not say `Runs on: any machine`), and the after-merge steps, unless you say that the stand-in can run those too (`crew engine --place stand-in --after-merge yes`). `crew board` names what waits, and why. Merges go on, so with after-merge steps that deploy or check, know that these come later.
+
+**When the usual machine is back**, it asks for the engine. The stand-in begins nothing new from then on, ends what it is in the middle of and gives it back, within a minute or two when it is idle. Its agents go on and hand in as usual.
+
+What is set on one machine holds on that one alone: `crew pause`, `crew limit` and the daily cap (`maxStartsPerDay`) count for each machine by itself. To hold a project back whichever machine runs it, pause it on both.
+
+To end it, run `crew engine --place none` on the stand-in, then `crew engine --place only` on the usual machine.
 
 ### A GitHub identity of its own
 
@@ -467,7 +505,7 @@ Do not switch a private crew project to public. Start a new repository from its 
 
 - **It does not replace CI.** A reviewer runs the project's checks on the pull request's own commit. Two pull requests that each pass can still break each other once both are merged. A CI run on the default branch catches that; when it fails, file a task.
 - **It is not a security boundary between agents.** They run as you on your machine. Without an App of its own they also all act as you on GitHub, so any of them could set the review status. With one, a status set with your login no longer merges anything, but an agent that set out to could still post a verdict in a reviewer's place, run the engine's commands, or read the key file. It guards against mistakes, not against a hostile agent on the same machine.
-- **It runs on your machine.** The board is on GitHub, but each project's engine is on one machine. While that machine is off, nothing new starts and nothing merges, also with a second machine.
+- **It runs on your machine.** The board is on GitHub, but each project's engine is on one machine. While that machine is off, nothing new starts and nothing merges, also with a second machine for its agents, unless you set up [a stand-in](#a-stand-in-for-when-the-machine-is-off).
 - **It is not cheap per task.** Every task costs at least a worker and a reviewer. What you save is the coordinator: no conversation that grows for days, and no work redone because something was forgotten.
 
 ## Status
