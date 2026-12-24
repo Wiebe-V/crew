@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG, attemptsOf, fixMainKey } from '../lib/model.mjs';
 import { withKey } from '../lib/import.mjs';
-import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, currentReviewRun, limitsInForce, mayGetReview, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes, forProgram, hostsForProgram, LOOK_WITHIN_MINUTES, nextLookMinutes } from '../lib/plan.mjs';
+import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, currentReviewRun, limitsInForce, mayGetReview, mayReserve, othersRunning, plan, questionHolder, reviewHolder, staleAfterMinutes, forProgram, hostsForProgram, LOOK_WITHIN_MINUTES, nextLookMinutes, SETTLE_AGAIN_MINUTES, threadsToSettle } from '../lib/plan.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
@@ -2187,4 +2187,19 @@ test('work that waits for a place or for memory brings the program back within a
   assert.equal(waits({}, undefined, [task(1, 'ready', { deps: [2] }), task(2, 'draft')]), false);
   assert.equal(waits({ maxWorkers: 1 }, { paused: { at: NOW } }), false);
   assert.deepEqual([nextLookMinutes(30, true), nextLookMinutes(5, true), nextLookMinutes(30, false)], [LOOK_WITHIN_MINUTES, 5, 30]);
+});
+
+test('the thread of an agent that ended leaves the sidebar once the board has its work, and that of one at work never does', () => {
+  const thread = (id, over = {}) => ({ thread: id, state: 'ended', settled: false, pinned: false, since: ago(10), ...over });
+  const leave = (list, more = {}) => threadsToSettle(list, { atWork: [], now: NOW, ...more }).map((t) => t.thread);
+  assert.deepEqual(leave([thread('a'), thread('b', { state: 'working' }), thread('c', { state: 'waiting' })]), ['a']);
+  // It ended, and nobody has recorded what became of its work.
+  assert.deepEqual(leave([thread('a'), thread('b')], { atWork: ['b'] }), ['a']);
+  // The board does not name one that only just began, and a restart of T3 Code looks like an end for a moment.
+  assert.deepEqual(leave([thread('a', { since: ago(1) })]), []);
+  assert.deepEqual(leave([thread('a', { since: ago(1) })], { quietMinutes: 0 }), ['a']);
+  // Gone already, or kept by the owner.
+  assert.deepEqual(leave([thread('a', { settled: true }), thread('b', { pinned: true })]), []);
+  // Refused a while ago: asked again, but not in every tick.
+  assert.deepEqual(leave([thread('a', { tried: ago(SETTLE_AGAIN_MINUTES - 1) }), thread('b', { tried: ago(SETTLE_AGAIN_MINUTES) })]), ['b']);
 });

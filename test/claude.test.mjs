@@ -464,6 +464,7 @@ test('load gives this machine only, and ungroup does nothing', async () => {
   const load = { at: 'now', memoryAvailableGb: 4 };
   assert.deepEqual(JSON.parse(await claudeAgents({ ...options, measure: () => load }).load({ machines: [{ host: 'main machine' }] })), { 'main machine': load });
   assert.deepEqual(await agents.ungroup({ threadId: 'x' }), {});
+  assert.deepEqual(await agents.settle({ atWork: [] }), {});
 });
 
 test('ready says when `claude` is not signed in, does not answer or is not there', async () => {

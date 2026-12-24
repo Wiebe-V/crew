@@ -105,7 +105,7 @@ test('start: a run of the workflow, in a worktree from the base branch, with the
   const [{ key, made, tag, timeout, ...input }] = s.started();
   assert.deepEqual(input, { title: START.title, brief: START.message, project: 'C:/work/tools', base: 'main', permissions: 'full-access', model: { instanceId: 'p', model: 'm', options: [{ id: 'effort', value: 'high' }] } });
   assert.ok(key.includes('acme/tools') && key.includes(START.title));
-  assert.equal(made, 4);
+  assert.equal(made, 5);
   // How it is found again without starting it.
   assert.equal(tag, key);
   assert.ok(timeout);
@@ -644,6 +644,158 @@ test('load: each other machine by a helper, all at the same time; a wrong form, 
   assert.deepEqual(JSON.parse(await mac.agents().load({ machines: [{ host: 'main machine' }] })), { 'main machine': good });
 });
 
+// ---- in the sidebar -----------------------------------------------------------------------------------------------------
+
+/**
+ * A T3 Code whose helpers open threads: `opened` are those that are there, `{ threadId, branch, environmentId }`, and
+ * `names(thread)` is what a helper says it opened, which may be wrong.
+ */
+function sidebar({ names = (t) => JSON.stringify({ threadId: t.threadId }), listed = [], away = {}, ...more } = {}) {
+  const opened = [];
+  const threads = { theirs: [{ status: 'completed', branch: 'theirs' }] };
+  const says = (brief) => {
+    const wanted = /`t3_thread_launch`, with exactly these arguments and no message: (\{.*?\})\. Two things/.exec(brief)?.[1];
+    if (!wanted) return more.says?.(brief);
+    const { workspaceStrategy: { branch }, environmentId = null, title } = JSON.parse(wanted);
+    let one = opened.find((t) => t.branch === branch);
+    if (!one) {
+      opened.push((one = { threadId: `idle-${opened.length + 1}`, branch, environmentId, title }));
+      (environmentId ? away : threads)[one.threadId] = [{ status: 'idle', branch }];
+    }
+    return names(one, opened.length);
+  };
+  const s = server({ ...more, threads, away, says, on: (args) => (args[0] === 'thread' && args[1] === 'list' ? { code: 0, out: JSON.stringify(listed), err: '' } : args[0] === 'workflow' && args[1] === 'list' ? { code: 0, out: JSON.stringify(s.listing(args)), err: '' } : null) });
+  /** The runs as T3 Code lists them, newest first, with the tags they were given. */
+  s.listing = (args) => {
+    const given = new Map(s.started().map((g) => [g.key, g]));
+    const runs = [...s.runs].map(([key, r]) => ({ ...r, workflow: 'crew-agent', version: 5, tags: [given.get(key)?.tag, ...(given.get(key)?.tags ?? [])].filter(Boolean) })).reverse();
+    return args.includes('--tag') ? runs.filter((r) => r.tags.includes(args[args.indexOf('--tag') + 1])) : runs;
+  };
+  return { ...s, opened, agents: (more2 = {}) => s.agents({ sidebar: true, hosts: [{ name: 'attic-box', environmentId: FAR }], ...more2 }), briefed: () => s.started().filter((g) => !g.title.startsWith('helper: ')), helpers: () => s.started().filter((g) => g.title.startsWith('helper: ')) };
+}
+
+test('start in the sidebar: a helper opens a thread in the group of the project, and the run of the agent gives it its brief', async () => {
+  const s = sidebar();
+  const { ref, thread } = await s.agents().start(START);
+  assert.equal(thread, 'idle-1');
+  assert.equal(s.opened[0].title, '#12 Add the field · tools');
+  const [helper] = s.helpers();
+  assert.equal(helper.model.model, 'small');
+  const { workspaceStrategy: { branch, ...workspace }, ...launch } = JSON.parse(/no message: (\{.*?\})\. Two things/.exec(helper.brief)[1]);
+  assert.deepEqual(launch, { title: '#12 Add the field · tools', runtimeMode: 'full-access', modelSelection: { instanceId: 'p', model: 'm', options: { effort: 'high' } } });
+  assert.deepEqual(workspace, { type: 'worktree', baseRef: 'main', startFromOrigin: true });
+  assert.match(branch, /^t3\/12-add-the-field-[0-9a-f]{12}$/);
+  assert.match(helper.brief, /"action":"group","group":\{"id":"[0-9a-f-]{36}","name":"tools"\}/);
+  const [{ key, tag, made, timeout, ...given }] = s.briefed();
+  assert.deepEqual(given, { title: START.title, brief: START.message, thread: { threadId: 'idle-1' } });
+  assert.equal(tag, key);
+  // Tried again, the same agent: no thread is opened for it, and no helper asked.
+  assert.deepEqual(await s.agents().start(START), { ref, thread });
+  assert.deepEqual([s.opened.length, s.helpers().length], [1, 1]);
+  // Another project's threads stand in another group.
+  const other = sidebar();
+  await other.agents({ repo: 'acme/zoo' }).start(START);
+  const id = (x) => /"id":"([^"]+)"/.exec(x.helpers()[0].brief)[1];
+  assert.notEqual(id(other), id(s));
+});
+
+test('a thread that a helper opened without saying so is found by its branch; a thread of someone else never gets the brief', async () => {
+  for (const wrong of ['Done.', '{"threadId":"theirs"}', '{"threadId":"nowhere"}']) {
+    let first = 1;
+    const s = sidebar({ names: (t) => (first-- > 0 ? wrong : JSON.stringify({ threadId: t.threadId })) });
+    assert.equal((await s.agents().start(START)).thread, 'idle-1', wrong);
+    assert.deepEqual([s.opened.length, s.helpers().length, s.briefed().length], [1, 2, 1]);
+    // Never the right one: the agent works out of sight, in a worktree of its own.
+    const never = sidebar({ names: () => wrong });
+    assert.deepEqual(await never.agents().start(START), { ref: runId(3), thread: THREAD, unseen: 'no helper opened a thread for it' }, wrong);
+    assert.deepEqual(never.briefed().map((g) => [g.base, g.thread]), [['main', undefined]]);
+  }
+});
+
+test('an agent whose model is not named takes the usual one: that of the project here; on another machine it starts out of sight', async () => {
+  const s = sidebar();
+  await s.agents().start({ ...START, target: undefined });
+  assert.equal('model' in s.helpers()[0], false);
+  assert.equal(s.helpers()[0].brief.includes('modelSelection'), false);
+  const far = sidebar();
+  await far.agents().start({ ...START, target: { environmentId: FAR, projectId: 'p9' } });
+  assert.deepEqual([far.opened, far.briefed()[0].environment], [[], FAR]);
+});
+
+test('start in the sidebar of another machine: the thread is opened and read there, and crew finds it again by its runs', async () => {
+  const s = sidebar();
+  const started = await s.agents().start({ ...START, target: { ...START.target, environmentId: FAR, projectId: 'p9' } });
+  assert.equal(started.thread, 'idle-1');
+  assert.equal('elsewhere' in started, false);
+  assert.match(s.helpers()[0].brief, /"environmentId":"env-far","projectId":"p9"/);
+  assert.match(s.helpers()[1].brief, /`t3_thread_read` with environmentId "env-far", threadId "idle-1"/);
+  const [given] = s.briefed();
+  assert.deepEqual([given.thread, given.tags], [{ threadId: 'idle-1', environment: FAR }, ['acme/tools shown', `on ${FAR}`, 'thread idle-1']]);
+});
+
+/** A thread as T3 Code lists it. */
+const inList = (threadId, group, over = {}) => ({ threadId, status: 'completed', settled: false, pinned: false, pendingBackgroundTasks: [], updatedAt: '2026-01-01T12:00:00.000Z', group: { id: group, name: 'tools' }, ...over });
+const LATER = Date.parse('2026-01-01T13:00:00.000Z');
+
+test('settle: the thread of an agent that ended leaves the sidebar, that of one at work and what is not crew\'s stay', async () => {
+  const known = sidebar();
+  await known.agents().start(START);
+  const group = /"id":"([^"]+)"/.exec(known.helpers()[0].brief)[1];
+  const listed = [
+    inList('ended', group),
+    inList('stopped', group, { status: 'interrupted' }),
+    inList('works', group, { status: 'running' }),
+    inList('waits for a command', group, { pendingBackgroundTasks: [{ taskId: 'b' }] }),
+    inList('not recorded', group),
+    inList('gone', group, { settled: true }),
+    inList('of the owner', 'another-group'),
+    inList('loose', group, { group: undefined }),
+  ];
+  const s = sidebar({ listed });
+  await s.agents({ hosts: [], now: () => LATER }).settle({ atWork: ['not recorded'] });
+  assert.deepEqual(s.calls.filter((c) => c[1] === 'settle').map((c) => c[2]), ['ended', 'stopped']);
+  // `t3` does all of it here.
+  assert.deepEqual(s.started(), []);
+});
+
+test('settle on another machine: by a helper, once its run is over and the board has its work, and again after a rework', async () => {
+  let refuses = true;
+  const s = sidebar({ says: (brief) => (!brief.includes('t3_thread_organize') ? undefined : refuses ? '{"code":"orchestration_error","message":"still running"}' : '{"sequence":7}') });
+  let clock = LATER;
+  const agents = s.agents({ now: () => clock });
+  await agents.start({ ...START, target: { ...START.target, environmentId: FAR, projectId: 'p9' } });
+  const run = () => [...s.runs.values()].filter((r) => r.threadId === 'idle-1').at(-1);
+  const over = () => Object.assign(run(), { status: 'completed', endedAt: new Date(clock).toISOString() });
+  const settling = () => s.helpers().filter((h) => h.brief.includes('t3_thread_organize'));
+  const settle = async (atWork = []) => {
+    clock += 10 * 60_000;
+    const before = settling().length;
+    await agents.settle({ atWork });
+    for (const r of s.runs.values()) r.startedAt ??= new Date(clock).toISOString();
+    return settling().length - before;
+  };
+  assert.equal(await settle(), 0, 'it works');
+  over();
+  assert.equal(await settle(['idle-1']), 0, 'the board has it at work');
+  assert.equal(await settle(), 1);
+  assert.match(settling()[0].brief, /`t3_thread_organize` with environmentId "env-far", threadId "idle-1" and action "settle"/);
+  // T3 Code refused, since it was woken by a command: not asked again in every tick.
+  assert.equal(await settle(), 0);
+  clock += 3_600_000;
+  refuses = false;
+  assert.equal(await settle(), 1);
+  assert.equal(await settle(), 0, 'it is gone');
+  await agents.message({ threadId: 'idle-1', message: 'More work.', environmentId: FAR, attempt: 'a2' });
+  assert.equal(await settle(), 0, 'it works again');
+  over();
+  assert.equal(await settle(), 1);
+  // One whose machine the settings no longer name is left alone.
+  over().endedAt = new Date(clock).toISOString();
+  const calls = settling().length;
+  await s.agents({ now: () => clock + 9e6, hosts: [{ name: 'x', environmentId: 'other' }] }).settle({ atWork: [] });
+  assert.equal(settling().length, calls);
+});
+
 test('openThread is for this machine only', async () => {
   const s = server();
   await assert.rejects(s.agents().openThread({ title: 't', message: 'm', environmentId: FAR }), refusal);
@@ -676,7 +828,7 @@ test('the workflow file is put there when missing or older, and nothing else in 
   assert.equal(installWorkflow(home), true);
   assert.equal(readFileSync(file, 'utf8'), OURS);
   // A newer crew put it there, and an older one runs again.
-  const newer = OURS.replace('version: 4,', 'version: 10,');
+  const newer = OURS.replace('version: 5,', 'version: 10,');
   writeFileSync(file, newer);
   assert.equal(installWorkflow(home), false);
   assert.equal(readFileSync(file, 'utf8'), newer);
@@ -707,7 +859,7 @@ test('the workflow a tried version of crew put there is taken back: the one befo
 test('a version of the workflow, once shipped, stays as it is: a change is a new version beside it', () => {
   // The definition of each version, by its hash. Do not change one: add a version to the file, and its hash here. The
   // file's first lines say why.
-  const SHIPPED = { 2: '4fc6ae5f9aad88f1', 3: '993adf29801459e4', 4: '9bfa783b484f6bd9' };
+  const SHIPPED = { 2: '4fc6ae5f9aad88f1', 3: '993adf29801459e4', 4: '9bfa783b484f6bd9', 5: 'b4112a4dc3ec0575' };
   const parts = OURS.split(/^(?=workflow\($)/m).slice(1);
   const found = Object.fromEntries(parts.map((p) => [/version: (\d+),/.exec(p)[1], createHash('sha256').update(p.trim()).digest('hex').slice(0, 16)]));
   assert.deepEqual(found, SHIPPED);
