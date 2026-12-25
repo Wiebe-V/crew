@@ -20,7 +20,7 @@ import { NOBODY_RUNS, RESTACK, RUNNERS, afterMergeHolder, claimedWith, closesTas
 import { actsForEngine, endSharing, holdEngine, holderOf, keepHeld, leaveEngine, lockReport, lockText, meIn, moveLine, mustHold, readLock, runsElsewhere, startedUnder } from '../lib/engine-lock.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
-import { NEWEST_COMMENTS, afterMergeHistory, afterMergeNow, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, dropLeftover, editLabels, fetchAround, fetchSnapshot, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
+import { NEWEST_COMMENTS, afterMergeHistory, afterMergeNow, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, dropLeftover, editLabels, fetchAround, fetchSnapshot, isUnplaced, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
 import { authorsOf, markedIssue, markedLists, peopleOf } from '../lib/writers.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { BEYOND_WORKER, CRITERIA_ADVICE, criteriaProblems, filedAs } from '../lib/criteria.mjs';
@@ -1716,6 +1716,11 @@ const commands = {
       const limits = job ? jobBriefProblems(issue.body) : [];
       if (limits.length) throw new CrewError(`Job #${n} is not ready for a worker:\n- ${limits.join('\n- ')}`);
       if (!flags.force) refuseCriteria(`#${n} is not ready for a worker`, issue.body, { repo: ctx.slug, job });
+      // One filed by hand becomes a task here: ready without that label, nothing would ever start for it.
+      if (!labelNames(issue).includes('task')) {
+        if (!isUnplaced(labelNames(issue))) throw new CrewError(`#${n} is not a task (${labelNames(issue).join(', ')}), so it cannot be made ready.`);
+        editLabels(ctx, n, { add: ['task'] });
+      }
       setState(ctx, n, 'ready');
       done.push(n);
     }
@@ -2476,21 +2481,28 @@ const commands = {
    * blocked tasks wait, when little is left that can start side by side, or when the crew could not get a task done.
    * Recorded as markers on an issue of their own, so a second engine or machine starts no second.
    *   start                         reserve a round (refused while one runs or is reserved); --outside 5,6: the issues
-   *                                 that are no task because of who opened them, which no later round comes for
+   *                                 that are no task because of who opened them, which no later round comes for;
+   *                                 --unsorted 7,8: those filed by hand that it is given to sort
    *   start --thread <id>           record the round's thread, completing the reservation made a moment ago
    *   done --note "<one line>"      the round reports what it did; it stops counting as an agent
    */
   async round({ pos, flags }) {
     const { ctx, cfg } = load(flags);
-    const usage = 'Usage: crew round start [--outside 5,6] [--thread <id>] | done --note "<one line of what the round did>"';
+    const usage = 'Usage: crew round start [--outside 5,6] [--unsorted 7,8] [--thread <id>] | done --note "<one line of what the round did>"';
     const sub = pos[0];
     if (sub === 'start') {
       if (cfg.managerRounds === false) throw new CrewError('Manager rounds are off for this project ("managerRounds": false in .crew/config.json).');
       const ref = typeof flags.ref === 'string' ? flags.ref : null;
       const thread = typeof flags.thread === 'string' ? flags.thread : null;
       const completing = Boolean(ref || thread);
-      const outside = flags.outside === undefined ? [] : typeof flags.outside === 'string' ? numberList(flags.outside) : null;
-      if (!outside || (flags.outside !== undefined && !outside.length)) throw new CrewError('--outside takes the numbers of issues, like --outside 5,6.');
+      const issuesOf = (flag) => {
+        if (flags[flag] === undefined) return [];
+        const list = typeof flags[flag] === 'string' ? numberList(flags[flag]) : null;
+        if (!list?.length) throw new CrewError(`--${flag} takes the numbers of issues, like --${flag} 5,6.`);
+        return list;
+      };
+      const outside = issuesOf('outside');
+      const unsorted = issuesOf('unsorted');
       const issues = roundIssues(ctx);
       const { holder } = roundsNow(ctx, cfg, issues);
       const named = flags.host !== undefined ? hostOnBoard(flags, []) : {};
@@ -2499,7 +2511,7 @@ const commands = {
       const n = issues[0]?.number ?? createRoundIssue(ctx);
       const at = now();
       if (completing) comment(ctx, n, `Manager round started. ${marker('round', { begun: holder.at, ref, thread, at, ...startedUnder(ctx.slug), ...(holder.host ? { host: holder.host } : {}), ...named })}`);
-      else comment(ctx, n, `Manager round reserved: its thread is being opened. ${marker('round', { reserved: true, at, ...(outside.length ? { outside } : {}), ...startedUnder(ctx.slug), ...named })}`);
+      else comment(ctx, n, `Manager round reserved: its thread is being opened. ${marker('round', { reserved: true, at, ...(outside.length ? { outside } : {}), ...(unsorted.length ? { unsorted } : {}), ...startedUnder(ctx.slug), ...named })}`);
       if (!completing) recordPlaced(ctx.slug, 'round', at);
       return print({ round: completing ? 'started' : 'reserved', issue: n, at, ...(completing ? { thread, ref } : {}) });
     }
@@ -3392,8 +3404,8 @@ Engine
   after-merge open --sha S                    open a stopped line when the checks the playbook names ("Opens the line") are
                                               green on the head; what they do not cover is noted as owed
   after-merge start [--sha S] [--ref R --thread T]   reserve the after-merge steps of S (default: the head); record their agent
-  round start [--outside 5,6] [--thread T]    reserve a manager round (refused if one runs), naming its action's outside;
-                                              record its thread
+  round start [--outside 5,6] [--unsorted 7,8] [--thread T]   reserve a manager round (refused if one runs), naming its
+                                              action's outside and unsorted; record its thread
   flag <issue|playbook> --note "..." [--round]   leave a note for the manager (--round: a manager round comes for it at once)
   unflag <issue...>                           clear it
   asked <question...> [--thread T [--also 5,6]]

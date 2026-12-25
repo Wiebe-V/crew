@@ -37,6 +37,7 @@ const asIssue = (i, pr = false) => ({
   labels: (i.labels ?? []).map((name) => ({ name })),
   body: i.body ?? null,
   user: user(actor(i.author)),
+  author_association: i.authorAssociation ?? (actor(i.author)?.login === OWNER.login ? 'OWNER' : 'NONE'),
   created_at: i.createdAt ?? i.updatedAt,
   updated_at: i.updatedAt,
   closed_at: i.closedAt ?? null,
