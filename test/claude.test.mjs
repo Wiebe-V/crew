@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +22,7 @@ mkdirSync(process.env.FAKE_CLAUDE_SESSIONS);
 const { claudeAgents, envFor, findClaude } = await import('../lib/claude.mjs');
 const { AGENTS, isAgentId, readAgent, saidFile, writeAgent } = await import('../lib/claude-keeper.mjs');
 const { t3Agents } = await import('../lib/agents.mjs');
-const { identityOf, isRunning, processTime } = await import('../lib/processes.mjs');
+const { identityOf, isRunning, processTime, processes } = await import('../lib/processes.mjs');
 const { lockAddress, tryLock } = await import('../lib/run-lock.mjs');
 const { CrewError } = await import('../lib/sh.mjs');
 
@@ -83,10 +83,24 @@ async function until(ready, what) {
 /** The id crew gives the agent of a start, and the `n`th one for it. */
 const idOf = ({ work: w, title, attempt }, n = 1) => createHash('sha256').update(`acme/tools ${w ?? `start ${title}`} ${attempt}${n === 1 ? '' : ` /${n}`}`).digest('hex').slice(0, 32);
 const ended = (agent) => until(async () => (await agents.look(agent)).state === 'ended', 'the agent to end');
-const childrenOf = ({ thread }) => {
+/**
+ * What an agent started, each as `identityOf` gives it, without those that have ended already. By more than their numbers:
+ * Windows gives the number of one that ended to another program within seconds, and the agents of other tests stay up until
+ * all are done. One of those with that number looks like a program that never ends.
+ */
+const childrenOf = async ({ thread }) => {
   const file = join(readAgent(thread).folder, 'children.json');
-  return until(() => existsSync(file) && readFileSync(file, 'utf8') && JSON.parse(readFileSync(file, 'utf8')), 'its programs to start');
+  const pids = await until(() => existsSync(file) && readFileSync(file, 'utf8') && JSON.parse(readFileSync(file, 'utf8')), 'its programs to start');
+  // They ran when they were written down, so what began later is another. A second, since the two clocks are not quite one.
+  const written = processTime(statSync(file).mtimeMs + 1000);
+  return (await processes()).filter((p) => pids.includes(p.pid) && p.at <= written);
 };
+/** Which of these very processes still run. */
+const stillThere = async (them) => {
+  const list = await processes();
+  return them.filter((t) => list.some((p) => p.pid === t.pid && p.at === t.at && p.boot === t.boot));
+};
+const allEnd = (them, what) => until(async () => !(await stillThere(them)).length, what);
 const keeperOf = async ({ thread }) => (await tryLock({ name: `agent-${thread}`, what: 'a test' })).holder.pid;
 /** Something that listens where the keeper of an agent does, and never says a word. Gives the function that ends it. */
 async function silentKeeper(id) {
@@ -164,9 +178,9 @@ describe('agents', { concurrency: 6 }, () => {
     assert.deepEqual(await elsewhere('look', agent), { state: 'working' });
     assert.deepEqual(await elsewhere('said', agent), ['working']);
     const { claude } = readAgent(agent.thread);
-    assert.ok([claude.pid, ...children].every(runs));
+    assert.equal((await stillThere([claude, ...children])).length, 3);
     await elsewhere('stop', agent);
-    await until(() => ![claude.pid, ...children].some(runs), 'all of it to end');
+    await allEnd([claude, ...children], 'all of it to end');
     assert.deepEqual(await elsewhere('look', agent), { state: 'ended' });
     // Stopped again, it is fine.
     assert.deepEqual(await agents.stop(agent), {});
@@ -174,22 +188,23 @@ describe('agents', { concurrency: 6 }, () => {
 
   test('one that crashed has ended, and what it had started goes with it', async () => {
     const agent = await start(work('crash'));
-    const [child] = await childrenOf(agent);
+    const children = await childrenOf(agent);
     await ended(agent);
     assert.match(readAgent(agent.thread).why, /ended with 3/);
-    await until(() => !runs(child), 'its program to end');
+    await allEnd(children, 'its program to end');
   });
 
   test('one whose keeper was killed as well is still found by its process, or counts as ended', async () => {
     const agent = await start(work('children'));
     const children = await childrenOf(agent);
+    assert.equal(children.length, 2);
     const { claude } = readAgent(agent.thread);
     process.kill(await keeperOf(agent), 'SIGKILL');
     // Windows ends `claude` with its keeper. Elsewhere it goes on without one.
     if (process.platform === 'win32') await ended(agent);
     else assert.deepEqual(await agents.look(agent), { state: 'working' });
     await agents.stop(agent);
-    await until(() => ![claude.pid, ...children].some(runs), 'all of it to end');
+    await allEnd([claude, ...children], 'all of it to end');
     assert.deepEqual(await agents.look(agent), { state: 'ended' });
   });
 
@@ -506,8 +521,9 @@ test('`claude` is found on the PATH, else where its installer puts it, and runs 
   started.push(agent);
   const [run] = launchesOf(agent);
   assert.equal(flag(run, '--model'), 'a model (large) & "more"');
+  const claude = await identityOf(run.pid);
   await npm.stop(agent);
-  await until(() => !runs(run.pid), 'it to end');
+  await allEnd([claude], 'it to end');
 });
 
 test('the settings of the owner go along, those of the agent that runs crew do not', () => {
