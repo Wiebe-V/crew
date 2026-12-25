@@ -116,10 +116,12 @@ For a job, the same four steps with `--job <issue>` in place of `<pr>`: `crew re
 ### `rework` (a pull request needs more work: `reason` is `review`, `conflict`, `outdated`, `checks`, `waited`, `restack` or `stack-merged`)
 
 1. `crew brief rework <pr> --reason <reason> --start`
-2. If the action has a `thread` and not `fresh: true`: `t3_thread_send({ threadId: <thread>, message: <what it printed, word for word>, mode: "auto" })`. The worker that wrote the change still has it in context, so it fixes it fastest. If there is no thread, `fresh` is true, or the send fails: `delegate_task` as under `start`, with the message from step 1.
+2. If the action has `here: true`, see below. If it has a `thread` and not `fresh: true`: `t3_thread_send({ threadId: <thread>, message: <what it printed, word for word>, mode: "auto" })`. The worker that wrote the change still has it in context, so it fixes it fastest. If there is no thread, `fresh` is true, or the send fails: `delegate_task` as under `start`, with the message from step 1.
 3. `crew claim <issue> --rework --reason <reason> --ref <taskId> --thread <threadId>`
 
-A rework counts as a worker at work, in its old thread too, so `crew next` plans it only when there is a place for it. Its notes say which ones wait.
+**With `here: true` it goes to its `thread` and nowhere else.** That thread is a chat in which the owner builds this task together with an agent, and another agent would take their work over. Send it as in step 2. If the send fails, start nobody and leave out step 3: a later tick then plans it again and sends it again.
+
+A rework counts as a worker at work, in its old thread too, so `crew next` plans it only when there is a place for it. Its notes say which ones wait. One with `here: true` takes no place and waits for none.
 
 A check that fails on the base branch too, or on most open pull requests, gets no rework: no worker could mend it there. `crew next` says so in its notes, and puts the task that mends it before everything else.
 

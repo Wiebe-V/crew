@@ -101,6 +101,23 @@ test('while the chat works on what was sent back, however long, nothing is done 
   assert.deepEqual([p.running.workers, p.inChats], [0, [1]]);
 });
 
+test('its pull request closed without merging, the task stays the chat\'s, and the board says what can be done', () => {
+  const closed = (run) => plan(board({ issues: [task(1, 'in-review'), task(2, 'ready')], runs: { 1: [run] } }), cfg());
+  const p = closed(chat(600));
+  assert.deepEqual(kinds(p), ['start:2']);
+  assert.match(p.notes.join('\n'), /task #1, .*closed without merging.*`crew submit 1`.*`crew cancel 1`/);
+  // As before a hand-in, it holds its area for a day and no longer. In review it holds it as any other.
+  const area = { area: ['pages'] };
+  const beside = (minutes, prs = []) => kinds(plan(board({ issues: [task(1, 'in-review', area), task(2, 'ready', area)], prs, runs: { 1: [chat(minutes)] } }), cfg()));
+  assert.deepEqual(beside(CHAT_HOLDS_MINUTES - 1), []);
+  assert.deepEqual(beside(CHAT_HOLDS_MINUTES + 1), ['start:2']);
+  assert.deepEqual(beside(CHAT_HOLDS_MINUTES + 1, [pr(10, 1)]), ['review:1']);
+  // A worker's goes to another worker.
+  const worker = closed(chat(600, { here: undefined }));
+  assert.ok(kinds(worker).includes('release:1'));
+  assert.doesNotMatch(worker.notes.join('\n'), /closed without merging/);
+});
+
 test('a cancel puts the task back and does not stop the owner\'s chat', () => {
   const requests = { 1: { cancel: [{ at: ago(1), reason: 'a worker finishes it' }] } };
   const [a] = plan(board({ issues: [task(1, 'in-progress')], runs: { 1: [chat(60), { ...chat(30), role: 'rework', ref: 'run-2' }] }, requests }), cfg()).actions;
@@ -136,6 +153,15 @@ test('the message goes into the chat, and when it does not arrive nobody else st
   assert.equal(steps[1].ifFails, undefined);
   // A worker's goes to a new one then.
   assert.equal(typeof stepsOf({ ...action, here: undefined }, { repo: 'o/r', models: {} })[1].ifFails, 'function');
+});
+
+test('an engine thread is told the same: into the chat, else to nobody, and no claim', () => {
+  const role = readFileSync(`${KIT}/roles/engine.md`, 'utf8');
+  const rework = role.split(/^### /m).find((s) => s.startsWith('`rework`'));
+  assert.match(rework, /^2\. If the action has `here: true`, see below\./m);
+  assert.match(rework, /With `here: true` it goes to its `thread` and nowhere else\./);
+  assert.match(rework, /If the send fails, start nobody and leave out step 3: a later tick then plans it again/);
+  assert.match(rework, /One with `here: true` takes no place and waits for none\./);
 });
 
 test('what the chat is told when work comes back speaks to that chat, not to a worker', () => {
