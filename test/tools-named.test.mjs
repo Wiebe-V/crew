@@ -108,7 +108,7 @@ test('every kind of brief says what to do without each tool it names', () => {
 
 test('the message an agent is started with names no tool', () => {
   const texts = {
-    worker: [task(1), [task(3)]], job: [task(1)], reviewer: [pr], jobReviewer: [task(1)], rework: [pr], jobRework: [task(1)],
+    worker: [task(1), [task(3)]], job: [task(1)], reviewer: [pr], jobReviewer: [task(1)], rework: [pr], chatRework: [pr], jobRework: [task(1)],
     afterMerge: [DEFAULT_CONFIG, 'abc1234'], round: [], decide: [questions], inbox: [questions],
   };
   assert.deepEqual(Object.keys(texts).sort(), Object.keys(briefs.starts).sort());
@@ -116,7 +116,7 @@ test('the message an agent is started with names no tool', () => {
 });
 
 test('the roles of agents that may run outside T3 Code say what to do without each tool they name', () => {
-  for (const role of ['manager', 'worker', 'reviewer', 'after-merge', 'job']) {
+  for (const role of ['manager', 'builder', 'worker', 'reviewer', 'after-merge', 'job']) {
     assert.deepEqual(stuck(readFileSync(`${briefs.KIT}/roles/${role}.md`, 'utf8')), [], role);
   }
 });
