@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { after, describe, test } from 'node:test';
 
+const { LOOKS_AT_ONCE } = await import('../lib/cleanup.mjs');
+
 const CREW = fileURLToPath(new URL('../bin/crew.mjs', import.meta.url));
 const windowsOnly = process.platform === 'win32' ? false : 'only Windows refuses to rename a folder in use';
 const dir = mkdtempSync(join(tmpdir(), 'crew-trash-'));
@@ -53,13 +55,25 @@ process.exit(1);
 // Loaded into crew and, through NODE_OPTIONS, into the process that empties the trash. With HOLD set, that process
 // deletes two files, writes its process id to the file HOLD names, and then stands still. With DONE set, it writes
 // the file DONE names when it ends. With STEPS set, crew stops before it makes the folder for a tree's changes and
-// before it moves a tree: it writes a file (`mkdir`, `rename`) in the folder STEPS names, and goes on once `<file>.go` is there.
+// before and after it moves a tree: it writes a file (`mkdir`, `rename`, `moved`) in the folder STEPS names, and goes on once
+// `<file>.go` is there. With LOOKS set, each `git status` takes a tenth of a second longer, and how many were under way when
+// it began is added to the file LOOKS names.
 const hook = put('preload.mjs', `
 import cp from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 const spawnSync = cp.spawnSync;
 cp.spawnSync = (cmd, args, opts) => (cmd === 'gh' ? spawnSync(process.execPath, [process.env.FAKE_GH, ...args], opts) : spawnSync(cmd, args, opts));
+if (process.env.LOOKS) {
+  const { spawn } = cp;
+  let underWay = 0;
+  cp.spawn = (cmd, args, opts) => {
+    if (cmd !== 'git' || args[0] !== 'status') return spawn(cmd, args, opts);
+    fs.appendFileSync(process.env.LOOKS, (underWay += 1) + '\\n');
+    const slow = 'setTimeout(() => process.exit(require("child_process").spawnSync("git", process.argv.slice(1), { stdio: "inherit" }).status), 100)';
+    return spawn(process.execPath, ['-e', slow, '--', ...args], { ...opts, env: { ...process.env, NODE_OPTIONS: '' } }).on('exit', () => (underWay -= 1));
+  };
+}
 if (process.env.DONE && /trash\\.mjs$/.test(process.argv[1] ?? '')) process.on('exit', () => fs.writeFileSync(process.env.DONE, ''));
 if (process.env.STEPS && /crew\\.mjs$/.test(process.argv[1] ?? '')) {
   const { mkdirSync, renameSync, writeFileSync, existsSync } = fs;
@@ -74,8 +88,10 @@ if (process.env.STEPS && /crew\\.mjs$/.test(process.argv[1] ?? '')) {
     return mkdirSync(p, o);
   };
   fs.renameSync = (from, to) => {
-    if (/crew-trash/.test(to)) step('rename');
-    return renameSync(from, to);
+    if (!/crew-trash/.test(to)) return renameSync(from, to);
+    step('rename');
+    renameSync(from, to);
+    step('moved');
   };
 }
 if (process.env.HOLD && /trash\\.mjs$/.test(process.argv[1] ?? '')) {
@@ -130,11 +146,21 @@ function project(place = ['.t3', 'worktrees', 'tools']) {
     for (let i = 0; i < 6; i += 1) writeFileSync(join(path, 'node_modules', 'pkg', `${i}.js`), 'x');
     return path;
   };
+  let running = null;
   const cleanup = (env = {}) =>
     new Promise((resolve, reject) => {
       const all = { ...process.env, CREW_HOME: join(home, 'crew'), FAKE_GH: fake, NODE_OPTIONS: `--import=${pathToFileURL(hook).href}`, ...env };
-      execFile(process.execPath, [CREW, 'cleanup', '--min-age-minutes', '0', '--repo', 'acme/tools'], { cwd, encoding: 'utf8', env: all, windowsHide: true }, (e, out, err) => (e ? reject(new Error(err)) : resolve(JSON.parse(out))));
+      running = execFile(process.execPath, [CREW, 'cleanup', '--min-age-minutes', '0', '--repo', 'acme/tools'], { cwd, encoding: 'utf8', env: all, windowsHide: true }, (e, out, err) => (e ? reject(new Error(err)) : resolve(JSON.parse(out))));
     });
+  /** A cleanup that is killed when it comes to `step`. */
+  const brokenOff = async (step) => {
+    const steps = mkdtempSync(join(home, 'steps-'));
+    for (const s of ['mkdir', 'rename', 'moved']) if (s !== step) writeFileSync(join(steps, `${s}.go`), '');
+    const ended = cleanup({ STEPS: steps }).then(() => assert.fail('it was not broken off'), () => {});
+    await until(`the cleanup to be at ${step}`, () => existsSync(join(steps, step)));
+    running.kill('SIGKILL');
+    await ended;
+  };
   const inTrash = () => (existsSync(trash) ? readdirSync(trash) : []);
   const saved = () => {
     const folder = join(home, 'crew', 'leftovers', 'acme__tools');
@@ -142,7 +168,7 @@ function project(place = ['.t3', 'worktrees', 'tools']) {
   };
   // Emptied, and the process that did it is done: its notes and its lock are gone too.
   const emptied = () => until('the trash to be emptied', () => !inTrash().length && !readdirSync(join(home, 'crew', 'trash')).length);
-  return { home, git, tree, trash, cleanup, inTrash, saved, emptied };
+  return { home, git, tree, trash, cleanup, brokenOff, inTrash, saved, emptied };
 }
 
 /** Every file below a folder, so that "nothing is missing" can be said of all of them. */
@@ -337,6 +363,7 @@ describe('crew cleanup', { concurrency: 4 }, () => {
     const start = async (name) => {
       const steps = join(p.home, name);
       mkdirSync(steps);
+      writeFileSync(join(steps, 'moved.go'), '');
       const ended = p.cleanup({ STEPS: steps });
       await until(`run ${name} to be about to save`, () => existsSync(join(steps, 'mkdir')));
       return { ended, go: (step) => writeFileSync(join(steps, `${step}.go`), ''), at: (step) => until(`run ${name} to be at ${step}`, () => existsSync(join(steps, step))) };
@@ -361,6 +388,55 @@ describe('crew cleanup', { concurrency: 4 }, () => {
     assert.match(readFileSync(kept.patch, 'utf8'), /\+one changed/);
     assert.notEqual(kept.patch, won.removed[0].patch);
     assert.equal(p.saved().length, 2);
+    await p.emptied();
+  });
+
+  test('a cleanup broken off after saving changes loses nothing, and the next one finishes the work', async () => {
+    const p = project();
+    const path = p.tree('t/17-saved');
+    writeFileSync(join(path, 'a.txt'), 'one changed\n');
+    const before = filesIn(path);
+    await p.brokenOff('rename');
+    assert.deepEqual(filesIn(path), before);
+    assert.equal(readFileSync(join(path, 'a.txt'), 'utf8'), 'one changed\n');
+    assert.match(readFileSync(join(p.saved()[0], 'changes.patch'), 'utf8'), /\+one changed/);
+    const out = await p.cleanup();
+    assert.deepEqual([out.removed.map((r) => r.branch), out.removed[0].branchDeleted, existsSync(path)], [['t/17-saved'], true, false]);
+    // What the first saved was not written over.
+    assert.equal(p.saved().length, 2);
+    for (const folder of p.saved()) assert.match(readFileSync(join(folder, 'changes.patch'), 'utf8'), /\+one changed/);
+    // The note of the move that never happened stays an hour: another cleanup may be about to make it.
+    await until('the trash to be emptied', () => !p.inTrash().length);
+  });
+
+  test('a cleanup broken off right after the move loses nothing, and the next one has git forget the tree and empties the trash', async () => {
+    const p = project();
+    const path = p.tree('t/18-moved');
+    writeFileSync(join(path, 'a.txt'), 'one changed\n');
+    const before = filesIn(path);
+    await p.brokenOff('moved');
+    assert.equal(existsSync(path), false);
+    assert.deepEqual(filesIn(join(p.trash, p.inTrash()[0])), before);
+    assert.match(readFileSync(join(p.saved()[0], 'changes.patch'), 'utf8'), /\+one changed/);
+    assert.match(p.git('worktree', 'list'), /t\/18-moved/);
+    const out = await p.cleanup();
+    assert.deepEqual([out.removed, out.deletingInBackground], [[], 1]);
+    assert.doesNotMatch(p.git('worktree', 'list'), /t\/18-moved/);
+    assert.equal(p.git('branch', '--list', 't/18-moved'), '');
+    assert.equal(p.saved().length, 1);
+    await p.emptied();
+  });
+
+  test('of thirty worktrees no more than the limit are looked at at the same time', async () => {
+    const p = project();
+    for (let i = 0; i < 30; i += 1) p.tree(`x/${i}`);
+    const looks = join(p.home, 'looks.txt');
+    const out = await p.cleanup({ LOOKS: looks });
+    const underWay = readFileSync(looks, 'utf8').trim().split('\n').map(Number);
+    // Once each, and once more before each is moved.
+    assert.equal(out.removed.length, 30);
+    assert.equal(underWay.length, 60);
+    assert.equal(Math.max(...underWay), LOOKS_AT_ONCE);
     await p.emptied();
   });
 

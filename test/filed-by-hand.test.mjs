@@ -9,8 +9,12 @@ import { after, describe, test } from 'node:test';
 
 const dir = mkdtempSync(join(tmpdir(), 'crew-by-hand-'));
 process.env.CREW_HOME = join(dir, 'home');
-after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+after(async () => {
+  await cleanupsDoneIn(dir);
+  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+});
 const { PRELOAD } = await import('../testing/fake-github.mjs');
+const { cleanupsDoneIn } = await import('../testing/cleanups-done.mjs');
 const { fakeT3 } = await import('../testing/fake-t3.mjs');
 const { KIT, roundBrief } = await import('../lib/briefs.mjs');
 const { DEFAULT_CONFIG, ROUNDS_LABEL, readMarkers } = await import('../lib/model.mjs');

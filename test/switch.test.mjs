@@ -14,6 +14,7 @@ const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'crew-switch-')));
 process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged, noT3 } = await import('../testing/fake-github.mjs');
+const { cleanupsDone } = await import('../testing/cleanups-done.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { readMarkers } = await import('../lib/model.mjs');
 const { isWrite } = await import('../lib/writes.mjs');
@@ -136,6 +137,7 @@ function project(issues) {
 }
 after(async () => {
   for (const m of made) await m.idle();
+  await cleanupsDone(made.map((m) => m.home));
   rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
 });
 

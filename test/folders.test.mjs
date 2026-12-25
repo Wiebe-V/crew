@@ -20,7 +20,24 @@ const { folderNote, noteFolder, notePullRequest, noteRun } = await import('../li
 const { marker } = await import('../lib/model.mjs');
 
 const later = join(dir, 'later.mjs');
-writeFileSync(later, 'const now = Date.now;\nDate.now = () => now() + Number(process.env.LATER ?? 0) * 60_000;\n');
+// With ASKED set, crew stops once GitHub has said how the runs of the worktrees stand: it writes the file ASKED names, and goes
+// on when `<that>.go` is there.
+writeFileSync(later, `import cp from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const now = Date.now;
+Date.now = () => now() + Number(process.env.LATER ?? 0) * 60_000;
+const { spawnSync } = cp;
+const { ASKED } = process.env;
+if (ASKED) cp.spawnSync = (cmd, args, opts) => {
+  const r = spawnSync(cmd, args, opts);
+  if (!String(opts?.input).includes('query Worktrees')) return r;
+  writeFileSync(ASKED, '');
+  for (const from = now(); !existsSync(ASKED + '.go') && now() - from < 300_000; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  return r;
+};
+syncBuiltinESMExports();
+`);
 
 const START = Date.now();
 /** A time so many minutes after the test began. */
@@ -47,12 +64,12 @@ function project(name) {
     return path;
   };
   let calls = 0;
-  const crew = (args, { board, cwd: where = cwd, minutes = 0 }) => {
+  const crew = (args, { board, cwd: where = cwd, minutes = 0, asked }) => {
     const file = join(dir, name, `board ${(calls += 1)}.json`);
     const log = `${file}.log`;
     writeFileSync(file, JSON.stringify(board));
     return new Promise((resolve, reject) => {
-      const env = { ...process.env, FAKE_BOARD: file, FAKE_LOG: log, LATER: String(minutes) };
+      const env = { ...process.env, FAKE_BOARD: file, FAKE_LOG: log, LATER: String(minutes), ...(asked ? { ASKED: asked } : {}) };
       execFile(process.execPath, ['--import', PRELOAD, '--import', pathToFileURL(later).href, `${KIT}/bin/crew.mjs`, ...args, '--repo', `acme/${name}`], { cwd: where, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => (e ? reject(new Error(err)) : resolve({ out, asked: logged(log) })));
     });
   };
@@ -143,6 +160,26 @@ test('a worktree in crew\'s own folder stays while its run goes on, and goes onc
   // The notes lie beside the worktrees: the one of what is gone is forgotten, the other is still there.
   assert.equal(folderNote(p.slug, working).runs[0].issue, 12);
   assert.equal(readdirSync(folder).filter((f) => f.endsWith('.json')).length, 1);
+});
+
+test('a worktree in which an agent starts after the cleanup looked at the board, and before it moves folders, is kept', async () => {
+  const p = project('late');
+  const [taken, left] = ['taken', 'left'].map((id) => p.tree(id));
+  const sha = p.git(['rev-parse', 'HEAD']);
+  const board = { issues: [issue(12, ['task', 'in-progress'], run('worker', 200)), issue(15, ['task', 'in-review'], run('worker', -40))], prs: [pull(45, 15, sha, { comments: run('reviewer', 0, { sha }) })] };
+  for (const cwd of [taken, left]) await p.crew(['brief', 'reviewer', '45'], { board, cwd });
+  const over = { ...board, prs: [{ ...board.prs[0], comments: [...board.prs[0].comments, said(`No. ${marker('verdict', { sha, result: 'reject', at: at(240) })}`, 240)] }] };
+  const asked = join(dir, 'late asked');
+  const cleanup = p.crew(['cleanup'], { board: over, minutes: 300, asked });
+  for (const from = Date.now(); !existsSync(asked); await new Promise((resolve) => setTimeout(resolve, 25))) assert.ok(Date.now() - from < 300_000, 'the cleanup never asked GitHub');
+  // Both are to go by what it knows. The first command of an agent is its brief.
+  await p.crew(['brief', 'worker', '12'], { board: over, cwd: taken });
+  writeFileSync(`${asked}.go`, '');
+  const { removed, kept } = JSON.parse((await cleanup).out);
+  assert.deepEqual(removed.map(nameOf), ['left']);
+  assert.match(byName(kept).taken.why, /a crew command noted a run in it, so somebody may use it/);
+  assert.deepEqual([taken, left].map((path) => existsSync(path)), [true, false]);
+  assert.equal(folderNote(p.slug, taken).runs.at(-1).issue, 12);
 });
 
 test('thirty worktrees cost GitHub one request, whatever runs they are of', async () => {

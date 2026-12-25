@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CrewError, GH_TIME_LIMIT_MS, gh, ghApi, ghJson, git, setAfterWrite, setLimitGate, setOutgoingGuard, setTiming, sh, shAsync } from '../lib/sh.mjs';
+import { CrewError, GH_TIME_LIMIT_MS, gh, ghApi, ghJson, git, limiter, setAfterWrite, setLimitGate, setOutgoingGuard, setTiming, sh, shAsync } from '../lib/sh.mjs';
 import { LimitError, limitGate, limitSaid, limitsLeft } from '../lib/limits.mjs';
 import { isWrite } from '../lib/writes.mjs';
 import { asker, walk } from '../lib/conditional.mjs';
@@ -47,11 +47,12 @@ import { boardView, machineLines, overviewText, projectRow, unreadableRow } from
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { escalationKey, escalationQuestion } from '../lib/escalate.mjs';
 import { entryStates, fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
-import { DIRTY, decide, fetchBesideOthers, leftoversFolder, parseWorktrees, samePath, taskOfBranch } from '../lib/cleanup.mjs';
+import { DIRTY, LOOKS_AT_ONCE, decide, fetchBesideOthers, leftoversFolder, parseWorktrees, samePath, takenUp, taskOfBranch } from '../lib/cleanup.mjs';
+import { CLEANUP_LIMIT_MS, doCleanups, keepsFailing, leaveDue, startCleanups } from '../lib/cleanup-queue.mjs';
 import { readWorktreeFacts } from '../lib/cleanup-reads.mjs';
 import { folderNote, forgetGone, inCrewFolder, noteFolder, noteOwnersChat, notePullRequest, noteRun } from '../lib/folders.mjs';
 import { isRead, numbersOf, runText } from '../lib/run-ends.mjs';
-import { dropSaved, moveToTrash, saveInOwnFolder, startEmptying } from '../lib/trash.mjs';
+import { dropSaved, gitKnows, moveToTrash, saveInOwnFolder, startEmptying, untoldMoves } from '../lib/trash.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, requiredReviewApp, waitUntil } from '../lib/setup.mjs';
 import { stopLeftAgents, tryVersion } from '../lib/trial.mjs';
 import { MARK } from '../lib/processes.mjs';
@@ -59,7 +60,7 @@ import { autostartOff, autostartOn, autostartState, entryOptions, runArgs } from
 import { lastSign, leaveSign, signsNow, watch } from '../lib/watch.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent', 'on-board', 'rules-dealt-with', 'at-boot', 'round', 'recommended']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent', 'on-board', 'rules-dealt-with', 'at-boot', 'round', 'recommended', 'due']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -1206,6 +1207,18 @@ const commands = {
     const asks = {};
     const again = await goRound({ projects, look: lookAt(KIT, dry ? ['--dry-run'] : []), mine, asking: (name, q) => void (asks[name] = q), log: openLog() });
     await tellParent({ again, version, asks, ...(none ? { passedOver: true } : {}) });
+  },
+
+  /**
+   * Does the cleanups that ticks asked for with `crew cleanup --due`, which starts it, one project after another
+   * (lib/cleanup-queue.mjs). Nothing waits for it, and it does not end with the tick or the `crew run` it comes from.
+   */
+  async 'run-cleanup'() {
+    await doCleanups({
+      clean: ({ repo, folder }) => runCrew(`${KIT}/bin/crew.mjs`, ['cleanup', '--repo', repo], { cwd: folder, env: { ...process.env, CREW_PINNED: KIT }, limitMs: CLEANUP_LIMIT_MS }),
+      off: cleanupIsOff,
+      log: openLog(),
+    });
   },
 
   /**
@@ -2948,9 +2961,23 @@ const commands = {
    * in lib/cleanup.mjs; this gathers the facts and moves each tree to a trash folder, which a process of its own empties
    * after this command has returned (lib/trash.mjs). Never `git worktree remove`: see AGENTS.md rule 7.
    * A tree with changes left in it has them saved on this machine first (`leftoversFolder`), and the output says where.
-   * Whose a tree is was noted when its agent started (lib/folders.mjs).
+   * Whose a tree is was noted when its agent started (lib/folders.mjs). Agents may start meanwhile, so each tree is looked at
+   * once more right before it is moved.
+   * With --due it only asks for that, and returns at once: a process of its own does it, one project at a time.
    */
   async cleanup({ flags }) {
+    if (flags.due) {
+      if (flags['dry-run'] || flags['min-age-minutes'] !== undefined) throw new CrewError('--due only asks for a cleanup, so it goes with neither --dry-run nor --min-age-minutes.');
+      const { slug, root } = repoContext(flags);
+      if (!root) throw new CrewError('Run `crew cleanup` from the project folder.');
+      leaveDue({ repo: slug, folder: root });
+      startCleanups(`${KIT}/bin/crew.mjs`);
+      const why = keepsFailing(slug);
+      if (why) throw new CrewError(why);
+      return print({ due: slug });
+    }
+    // Started by `run-cleanup`, it ends with that: the next one would otherwise run beside it.
+    endWithParent();
     const { ctx, cfg } = load(flags);
     if (!ctx.root) throw new CrewError('Run `crew cleanup` from the project folder.');
     let minAgeMinutes = Math.max(cfg.workerTimeoutMinutes, cfg.reviewTimeoutMinutes);
@@ -2961,21 +2988,44 @@ const commands = {
     const base = cfg.baseBranch;
     fetchBesideOthers(() => git(['fetch', '-q', 'origin'], { cwd: ctx.root }));
 
-    // Side by side: one after another, thirty worktrees held the engine's tick up for ten seconds.
+    const listed = () => parseWorktrees(git(['worktree', 'list', '--porcelain'], { cwd: ctx.root }));
+    /** Has git forget a tree that was moved, and its branch: unless another worktree has it checked out, it is the base branch, or it moved on. */
+    const tellGit = ({ branch, head }) => {
+      git(['worktree', 'prune'], { cwd: ctx.root });
+      if (!branch || branch === base || listed().some((t) => t.branch === branch)) return false;
+      if (sh('git', ['rev-parse', '--verify', '-q', `refs/heads/${branch}`], { cwd: ctx.root, allowFail: true }).out.trim() !== head) return false;
+      return sh('git', ['branch', '-D', branch], { cwd: ctx.root, allowFail: true }).code === 0;
+    };
+    if (!flags['dry-run']) {
+      for (const move of untoldMoves(ctx.slug)) {
+        tellGit(move);
+        gitKnows(move.id);
+      }
+    }
+
     const look = (args, cwd = ctx.root) => shAsync('git', args, { cwd, allowFail: true });
-    const trees = await Promise.all(parseWorktrees(git(['worktree', 'list', '--porcelain'], { cwd: ctx.root })).map(async (t) => {
+    // birthtime is the folder's creation; where a filesystem does not record it, take the latest change instead.
+    const madeAt = (st) => (st.birthtimeMs > 0 ? st.birthtimeMs : Math.max(st.ctimeMs, st.mtimeMs));
+    const few = limiter(LOOKS_AT_ONCE);
+    const trees = await Promise.all(listed().map((t) => few(async () => {
       if (t.main || t.bare) return { ...t, main: true };
       const facts = { ...t, current: samePath(t.path, ctx.root), inCrewFolder: inCrewFolder(t.path) };
       if (t.prunable || !existsSync(t.path)) return { ...facts, prunable: true };
       const status = await look(['status', '--porcelain'], t.path);
       if (status.code !== 0) return { ...facts, error: `git status failed in it: ${status.err.trim().split(/\r?\n/)[0]}` };
-      const st = statSync(t.path);
-      // birthtime is the folder's creation; where a filesystem does not record it, take the latest change instead.
-      const createdMs = st.birthtimeMs > 0 ? st.birthtimeMs : Math.max(st.ctimeMs, st.mtimeMs);
+      const createdMs = madeAt(statSync(t.path));
       const inBase = Boolean(t.head) && (await look(['merge-base', '--is-ancestor', t.head, `origin/${base}`])).code === 0;
       const note = folderNote(ctx.slug, t.path);
-      return { ...facts, dirty: status.out.trim() !== '', createdMs, inBase, runs: note?.runs ?? [], notedAt: note?.at ?? null };
-    }));
+      return { ...facts, dirty: status.out.trim() !== '', status: status.out, createdMs, inBase, note, runs: note?.runs ?? [], notedAt: note?.at ?? null };
+    })));
+    /** The same tree as it is now, for `takenUp`. */
+    const lookAgain = async (path) => {
+      const t = listed().find((x) => x.path === path);
+      const status = t && existsSync(path) ? await look(['status', '--porcelain'], path) : null;
+      // The folder can go while this looks: another cleanup may take it.
+      const st = status?.code === 0 ? statSync(path, { throwIfNoEntry: false }) : null;
+      return st ? { ...t, status: status.out, createdMs: madeAt(st), note: folderNote(ctx.slug, path) } : null;
+    };
 
     const now = Date.now();
     const branchPrefix = cfg.branchPrefix;
@@ -3020,11 +3070,21 @@ const commands = {
     let inTrash = 0;
     try {
       for (const d of go) {
+        const tree = trees.find((t) => t.path === d.path);
         let saved = null;
+        let move;
         try {
           // Saved first, and a tree whose changes could not be saved stays.
           if (d.save) saved = saveInOwnFolder(d.path, leftovers(d));
-          moveToTrash(d.path);
+          // After the saving, which can take long: as little as possible lies between this look and the move. One whose
+          // folder is gone is left to the move, which says so.
+          const again = existsSync(d.path) ? takenUp(tree, await lookAgain(d.path)) : null;
+          if (again && existsSync(d.path)) {
+            if (saved) dropSaved(saved);
+            kept.push({ ...row(d), why: again });
+            continue;
+          }
+          move = moveToTrash(d.path, { slug: ctx.slug, branch: d.branch, head: tree.head });
         } catch (e) {
           // In use, say: it is whole and stays registered, and the next run tries again. When its folder is gone instead,
           // what was just saved may be the only copy, so it stays and the output names it.
@@ -3035,10 +3095,8 @@ const commands = {
           kept.push({ ...row(d), why: `Removing it failed: ${e.message}`, ...savedAs(saved) });
           continue;
         }
-        git(['worktree', 'prune'], { cwd: ctx.root });
-        // The branch goes too, unless another worktree has it checked out or it is the base branch itself.
-        const inUse = parseWorktrees(git(['worktree', 'list', '--porcelain'], { cwd: ctx.root })).some((t) => t.branch === d.branch);
-        const branchDeleted = Boolean(d.branch) && d.branch !== base && !inUse && sh('git', ['branch', '-D', d.branch], { cwd: ctx.root, allowFail: true }).code === 0;
+        const branchDeleted = tellGit(tree);
+        gitKnows(move);
         removed.push({ ...row(d), reason: d.reason, ...savedAs(saved), branchDeleted });
       }
     } finally {
@@ -3331,6 +3389,7 @@ Read the board
                                          "run" starts every minute where there are any (see engine --place)
   run-ask [--seen <json>]                asks GitHub what agents on other machines handed in, which "run" does every two
                                          minutes between two looks while such agents are at work
+  run-cleanup                            does the cleanups that ticks asked for (cleanup --due), one project after another
   wake                                   after a change on the board: wakes whoever runs the project on this machine, the
                                          engine thread or the program; "next" says what is left for you to do
   show <issue>                           a task or question with its dependencies and answers
@@ -3459,6 +3518,8 @@ Housekeeping
                                               prints that folder as "home"). Changes left in one are saved first. One goes
                                               ten minutes after the run it was made for ended; --min-age-minutes is for
                                               one whose run is not known, or whose agent may still be at work
+  cleanup --due                               ask for that and go on at once, as the program does: a process of its own
+                                              does it, one project at a time on a machine; a failure is in run.log
 
 Setup
   new <name> [--dir D] [--description "..."]  a new private repository with crew on it; "next" says what is left to do

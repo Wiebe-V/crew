@@ -13,6 +13,7 @@ const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'crew-first-run-')));
 process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged, noT3 } = await import('../testing/fake-github.mjs');
+const { cleanupsDone } = await import('../testing/cleanups-done.mjs');
 const { KIT, nextStep } = await import('../lib/briefs.mjs');
 const { checksNote } = await import('../lib/model.mjs');
 const { emptyBoardNote } = await import('../lib/plan.mjs');
@@ -150,6 +151,7 @@ function machine({ t3 = false, board = {} } = {}) {
 }
 after(async () => {
   for (const m of made) await until(() => m.ended(), () => 'the agents to end');
+  await cleanupsDone(made.map((m) => m.home));
   rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
 });
 

@@ -9,10 +9,14 @@ import { after, describe, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 const dir = mkdtempSync(join(tmpdir(), 'crew-run-real-'));
-after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+after(async () => {
+  await cleanupsDoneIn(dir);
+  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+});
 process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
+const { cleanupsDoneIn } = await import('../testing/cleanups-done.mjs');
 const { LINKED, fakeT3 } = await import('../testing/fake-t3.mjs');
 const { hostTag } = await import('../lib/hosts.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
@@ -119,7 +123,6 @@ describe('crew run with real agents', { concurrency: 4 }, () => {
       assert.match(log, /Z crew: started as process \d+ \(with real agents\)\n/);
       assert.match(log, /Z acme\/gone: FAILED, tried again in the next round: /);
       assert.match(log, /Z acme\/tools: done: start #12 Add the field\n/);
-      // `crew cleanup` cannot fetch: there is no repository of this name at the made-up origin's host.
       assert.equal(starts(m).length, 1);
       // An engine thread runs the other: no line about it, and nothing asked about it.
       assert.doesNotMatch(log, /acme\/zoo/);
@@ -617,6 +620,29 @@ describe('a check of an agent that is still at work', { concurrency: 4 }, () => 
 });
 
 describe('crew cleanup', () => {
+  test('a round ends, and the next one starts an agent, while a cleanup of the project hangs', async () => {
+    const b = { config, issues: [], prs: [] };
+    const m = machine(b, { 'acme/tools': { runBy: 'program' } });
+    const [seen, go] = ['cleanups.txt', 'cleanup goes on'].map((f) => join(dir, f));
+    const hold = { CLEANUPS: seen, CLEANUP_HELD_UNTIL: go, NODE_OPTIONS: `--import=${PRELOAD} --import=${new URL('../testing/hold-cleanup.mjs', import.meta.url).href}` };
+    const cleanups = () => (existsSync(seen) ? readFileSync(seen, 'utf8').trim().split('\n') : []);
+    try {
+      const first = await m.look(hold);
+      assert.deepEqual([first.failed, first.said.actions], [null, []]);
+      await until(() => cleanups().length, () => 'the cleanup to begin');
+      m.board({ ...b, issues: [issue(12, 'Add the field', ['task', 'ready'])] });
+      const second = await m.look(hold);
+      assert.deepEqual([second.failed, second.said.actions], [null, ['done: start #12 Add the field']]);
+      assert.equal(starts(m).length, 1);
+      assert.deepEqual(cleanups(), ['begin acme/tools'], 'the first still hangs, and no second runs beside it');
+    } finally {
+      writeFileSync(go, '');
+    }
+    // The second round asked for one too, which was not lost.
+    await until(() => cleanups().length === 4, () => cleanups().join());
+    assert.deepEqual(cleanups(), ['begin', 'end', 'begin', 'end'].map((what) => `${what} acme/tools`));
+  });
+
   test('a fetch that git refuses once because the ref is locked is tried again, and the cleanup goes on', async () => {
     const m = machine({ config, issues: [], prs: [] }, {});
     const git = (...args) => execFileSync('git', args, { cwd: m.cwd, encoding: 'utf8' }).trim();
