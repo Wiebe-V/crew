@@ -4,16 +4,20 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 
 const dir = mkdtempSync(join(tmpdir(), 'crew-run-cli-'));
-after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+after(async () => {
+  await cleanupsDoneIn(dir);
+  await removeWhenFree(dir);
+});
 process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
+const { cleanupsDone, cleanupsDoneIn, removeWhenFree } = await import('../testing/cleanups-done.mjs');
 const { fakeT3 } = await import('../testing/fake-t3.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { marker } = await import('../lib/model.mjs');
@@ -103,7 +107,7 @@ describe('crew run --dry-run', { concurrency: 3 }, () => {
     const planned = JSON.parse(next.out).actions.map((x) => (x.do === 'ask-owner' ? `ask-owner #${x.questions[0].issue}` : `${x.do} #${x.pr ?? x.issue}`));
     assert.deepEqual(headings(dry.out), planned);
     assert.deepEqual(planned, ['merge #41', 'review #40', 'start #12', 'ask-owner #30']);
-    for (const line of ['- crew claim 12', '- crew review-start 40', '- crew merge 41', '- crew cleanup']) assert.ok(dry.out.split('\n').includes(line), line);
+    for (const line of ['- crew claim 12', '- crew review-start 40', '- crew merge 41', '- crew cleanup --due']) assert.ok(dry.out.split('\n').includes(line), line);
   });
 
   test('with machine.noCleanup neither the program nor crew next cleans up after that project, crew doctor says so, and a mistyped one is refused', async () => {
@@ -241,8 +245,10 @@ describe('crew run --once', { concurrency: 3 }, () => {
     assert.equal(r.code, 0, r.err);
     const { done } = JSON.parse(r.out);
     assert.deepEqual(done.slice(0, 2), [{ action: 'start #12 Add the field' }, { action: 'ask-owner #30' }]);
-    // It ends with `crew cleanup`, which cannot fetch from a repository that is not there.
-    assert.deepEqual(done.slice(2).map((d) => [d.action, d.failed[0].step]), [['cleanup', 'crew cleanup']]);
+    // It asks for a cleanup, which cannot fetch from a repository that is not there: that is in the log, with the project.
+    assert.deepEqual(done.slice(2), []);
+    await cleanupsDone([m.home]);
+    assert.match(readFileSync(join(m.home, 'run.log'), 'utf8'), /^\S+ acme\/tools: FAILED: cleanup: git fetch -q origin .*\n$/);
 
     const [reserved, started] = comments(m).filter((b) => b.includes('"role":"worker"'));
     assert.doesNotMatch(reserved, /"ref"/);

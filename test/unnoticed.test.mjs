@@ -2,15 +2,19 @@
 // that keeps failing, and an issue labelled as a task that is none because of who opened it. Every board here is made up.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 
 const dir = mkdtempSync(join(tmpdir(), 'crew-unnoticed-'));
 process.env.CREW_HOME = join(dir, 'home');
-after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+after(async () => {
+  await cleanupsDoneIn(dir);
+  await removeWhenFree(dir);
+});
 const { PRELOAD } = await import('../testing/fake-github.mjs');
+const { cleanupsDoneIn, removeWhenFree } = await import('../testing/cleanups-done.mjs');
 const { fakeT3 } = await import('../testing/fake-t3.mjs');
 const { KIT, roundBrief } = await import('../lib/briefs.mjs');
 const { DEFAULT_CONFIG, ROUNDS_LABEL, marker, readMarkers } = await import('../lib/model.mjs');
@@ -213,7 +217,7 @@ describe('the program', { concurrency: 3 }, () => {
     const name = join(dir, `machine ${(made += 1)}`);
     const cwd = `${name} checkout`;
     mkdirSync(cwd);
-    // A checkout with an origin that answers, so that the cleanup at the end of a look does not fail as well.
+    // A checkout with an origin that answers, so that the cleanup a look asks for does not fail.
     const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'ignore' });
     git('init', '-q', '--bare', `${name}.git`);
     git('init', '-q', '-b', 'main');

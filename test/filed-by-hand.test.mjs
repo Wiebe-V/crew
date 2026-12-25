@@ -2,15 +2,19 @@
 // passed over without a word. Every board here is made up.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 
 const dir = mkdtempSync(join(tmpdir(), 'crew-by-hand-'));
 process.env.CREW_HOME = join(dir, 'home');
-after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+after(async () => {
+  await cleanupsDoneIn(dir);
+  await removeWhenFree(dir);
+});
 const { PRELOAD } = await import('../testing/fake-github.mjs');
+const { cleanupsDoneIn, removeWhenFree } = await import('../testing/cleanups-done.mjs');
 const { fakeT3 } = await import('../testing/fake-t3.mjs');
 const { KIT, roundBrief } = await import('../lib/briefs.mjs');
 const { DEFAULT_CONFIG, ROUNDS_LABEL, readMarkers } = await import('../lib/model.mjs');

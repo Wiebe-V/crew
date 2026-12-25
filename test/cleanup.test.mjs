@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import { test } from 'node:test';
-import { DIRTY, decide, fetchBesideOthers, isCrewWorktree, isT3Worktree, leftoversFolder, parseWorktrees, readBranchWork, removeTree, saveLeftovers, taskOfBranch } from '../lib/cleanup.mjs';
+import { DIRTY, decide, fetchBesideOthers, isCrewWorktree, isT3Worktree, leftoversFolder, parseWorktrees, readBranchWork, removeTree, saveLeftovers, takenUp, taskOfBranch } from '../lib/cleanup.mjs';
 import { CrewError, git } from '../lib/sh.mjs';
 
 // ---- deciding --------------------------------------------------------------------------------------------------
@@ -204,6 +204,23 @@ test('a tree with changes asks GitHub about its branch, not its HEAD, and only w
   assert.equal(one(leftover({ branchPrs: undefined, locked: true })).needsBranch, undefined);
   assert.equal(one(leftover({ branchPrs: undefined, createdMs: hoursAgo(1) })).needsBranch, undefined);
   assert.equal(one(finished({ inBase: false })).needsBranch, undefined, 'a clean tree asks by HEAD, as before');
+});
+
+test('a tree that was to go stays when anything about it changed since it was looked at', () => {
+  const note = { path: 'p', at: '2026-01-01T12:00:00.000Z', runs: [{ role: 'worker', issue: 7 }] };
+  const before = { head: 'a', branch: 't/7-x', locked: false, createdMs: 5, status: ' M a.txt\n', note };
+  assert.equal(takenUp(before, structuredClone(before)), null);
+  assert.equal(takenUp({ ...before, note: null }, { ...before, note: null }), null);
+  for (const [change, why] of [
+    [{ head: 'b' }, /another commit or branch/],
+    [{ branch: null }, /another commit or branch/],
+    [{ locked: true }, /it was locked/],
+    [{ createdMs: 6 }, /another folder was made/],
+    [{ status: '' }, /files in it changed/],
+    [{ note: { ...note, runs: [...note.runs, { role: 'rework', issue: 7 }] } }, /noted a run/],
+    [{ note: null }, /noted a run/],
+  ]) assert.match(takenUp(before, { ...before, ...change }), why);
+  assert.match(takenUp(before, null), /could not be read again/);
 });
 
 test('the task of a branch is read from its name', () => {
