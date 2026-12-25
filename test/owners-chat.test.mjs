@@ -81,6 +81,19 @@ test('sent back, it goes into the chat: with every place taken, as often as it t
   assert.match(p.notes.join('\n'), /#10 needs more work \(review\).*no thread on record/);
 });
 
+test('merging the base branch in goes back to the chat too, however often it was tried on the same commit', () => {
+  const again = (reason) => [chat(6000), ...[40, 30].map((at) => ({ role: 'rework', here: true, ref: `run-${at}`, thread: 'chat-1', sha: 'sha10', reason, at: ago(at) }))];
+  const as = (runs, here) => runs.map((r) => ({ ...r, here }));
+  const old = { mergeable: 'CONFLICTING', outdated: ['a.txt'] };
+  const approved = { ...old, outdated: null, review: { state: 'SUCCESS' }, verdicts: [{ sha: 'sha10', result: 'approve', at: ago(20) }], headAt: ago(900) };
+  // Out of date before its review, and approved without a run of a check that became required since.
+  for (const [change, reason, more] of [[old, 'conflict', {}], [approved, 'outdated', { requiredChecks: ['lint'] }]]) {
+    const on = (runs) => plan(board({ issues: [task(1, 'in-review')], prs: [pr(10, 1, change)], runs: { 1: runs } }), cfg(more)).actions;
+    assert.deepEqual(on(again(reason)).map((a) => [a.do, a.thread, a.here]), [['rework', 'chat-1', true]], reason);
+    assert.deepEqual(on(as(again(reason), undefined)).map((a) => a.do), ['escalate'], `${reason}, by a worker`);
+  }
+});
+
 test('while the chat works on what was sent back, however long, nothing is done for it', () => {
   const runs = { 1: [chat(6000), { role: 'rework', here: true, ref: 'run-2', thread: 'chat-1', sha: 'sha10', reason: 'review', at: ago(3000) }] };
   const p = plan(board({ issues: [task(1, 'in-progress')], prs: [pr(10, 1, rejected(10))], runs }), cfg());
@@ -147,14 +160,18 @@ test('its chat stays in the sidebar until its work has merged', () => {
 test('the folder of a chat stays for three days after its work is handed in and merged', () => {
   const run = { role: 'worker', issue: 1, pr: 10, run: ago(5 * DAY), at: ago(5 * DAY) };
   const tree = (handedIn, over) => ({ path: 'C:/x/.t3/worktrees/p/t', branch: 't/1-x', head: 'a'.repeat(40), main: false, current: false, locked: false, prunable: false, dirty: false, inBase: true, createdMs: Date.parse(ago(6 * DAY)), notedAt: ago(5 * DAY), runs: [{ ...run, ...over }], handedIn });
-  const goes = (handedIn, over) => {
-    const board = { items: { 1: { state: 'CLOSED', labels: ['task'], comments: [] }, 10: { state: 'MERGED', createdAt: ago(handedIn), comments: [] } }, steps: {} };
+  const goes = (handedIn, over, merged = handedIn) => {
+    const board = { items: { 1: { state: 'CLOSED', labels: ['task'], comments: [] }, 10: { state: 'MERGED', createdAt: ago(handedIn), closedAt: ago(merged), comments: [] } }, steps: {} };
     return decide([tree(handedIn, over)], { minAgeMinutes: 240, now: Date.parse(NOW), board })[0];
   };
   assert.equal(goes(60, {}).remove, true);
   assert.equal(goes(60, { here: true }).remove, false);
   assert.match(goes(60, { here: true }).reason, /the owner may go on in that chat/);
   assert.equal(goes(4 * DAY, { here: true }).remove, true);
+  // The days count from the merge, however long that took.
+  assert.equal(goes(4.5 * DAY, { here: true }, 60).remove, false);
+  assert.equal(goes(4.5 * DAY, { here: true }, 3.5 * DAY).remove, true);
+  assert.equal(goes(4.5 * DAY, {}, 60).remove, true, 'a worker\'s goes as before');
 });
 
 // ---- the commands ---------------------------------------------------------------------------------------------------
@@ -245,6 +262,21 @@ describe('the commands', { concurrency: 3 }, () => {
     }
     assert.match((await p.crew(['claim', '2', '--here', '--rework'])).err, /--here does not go with --rework/);
     assert.match((await p.crew(['task', '--here', '--job', '--title', 'T', '--text', ROUGH])).err, /--here does not go with --job/);
+  });
+
+  test('chats without an id are told apart by the folder: only the one on the task\'s branch has it', async () => {
+    const p = project([{ number: 2, title: 'Ready', labels: ['task', 'ready'], body: AGREED }]);
+    const claim = (at) => p.crew(['claim', '2', '--here'], { chat: null, at });
+    const first = JSON.parse((await claim()).out);
+    assert.deepEqual([first.claimed, first.thread], [2, null]);
+    const other = await claim();
+    assert.equal(other.code, 1);
+    assert.match(other.err, /is being built in a chat with the owner\. If that is this chat, run this in its own folder, on the branch t\/2-ready\. If not, go on there, or `crew cancel 2/);
+    const tree = join(p.home, '.t3', 'worktrees', 'tools', 'chat');
+    p.git(['worktree', 'add', '-q', '-b', first.branch, tree, 'origin/main']);
+    const own = await claim(tree);
+    assert.equal(own.code, 0, own.err);
+    assert.equal(JSON.parse(own.out).already, true);
   });
 
   test('work sent back stays the chat\'s, and a worker cannot change the task it is judged by', async () => {

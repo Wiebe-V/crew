@@ -229,7 +229,9 @@ function claimHere(ctx, cfg, issue, flags) {
   const mine = workerNow(issue.comments);
   if (isTaken(issue)) {
     if (!isOwnersChat(mine)) throw new CrewError(`#${n} is ${labels.includes('in-review') ? 'in review' : 'being worked on by a worker'}, so this chat cannot take it. \`crew cancel ${n} --draft --reason "the owner builds it in a chat"\` stops that work first, if the owner wants that.`);
-    if ((mine.thread ?? null) !== thread) throw new CrewError(`#${n} is being built in another chat with the owner. Go on there, or \`crew cancel ${n} --draft --reason "it goes on in another chat"\` first.`);
+    // Outside T3 Code no chat has an id. Then the folder says whose it is: only one can be on the branch of the task.
+    const its = mine.thread ? mine.thread === thread : Boolean(ctx.root) && currentBranch(ctx.root).startsWith(`${cfg.branchPrefix}${n}-`);
+    if (!its) throw new CrewError(`#${n} is being built in ${mine.thread ? 'another chat' : 'a chat'} with the owner. ${mine.thread ? '' : `If that is this chat, run this in its own folder, on the branch ${branch}. If not, go`}${mine.thread ? 'Go' : ''} on there, or \`crew cancel ${n} --draft --reason "it goes on in another chat"\` first.`);
     noteOwnersChat(ctx, n, runs.findLast((r) => r.role === 'worker' && r.here).at);
     return print({ claimed: n, here: true, already: true, branch });
   }
