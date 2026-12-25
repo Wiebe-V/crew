@@ -15,7 +15,7 @@ const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
 const { KIT, reworkBrief, startMessage, starts } = await import('../lib/briefs.mjs');
 const { DEFAULT_CONFIG, marker } = await import('../lib/model.mjs');
 const { CHAT_HOLDS_MINUTES, plan } = await import('../lib/plan.mjs');
-const { stepsOf } = await import('../lib/run.mjs');
+const { closingSteps, stepsOf } = await import('../lib/run.mjs');
 const { atWork } = await import('../lib/watch.mjs');
 const { decide } = await import('../lib/cleanup.mjs');
 const { actsForEngine } = await import('../lib/engine-lock.mjs');
@@ -133,6 +133,13 @@ test('what the chat is told when work comes back speaks to that chat, not to a w
   assert.doesNotMatch(said, /RESULT:|crew role worker|crew wait/);
   assert.match(of(chat(60, { here: undefined })), /RESULT:/);
   assert.doesNotMatch(startMessage(starts.chatRework({ slug: 'o/r' }, change), 'crew brief rework 10'), /You are a crew worker|RESULT:/);
+});
+
+test('its chat stays in the sidebar until its work has merged', () => {
+  const p = plan(board({ issues: [task(1, 'in-review')], prs: [pr(10, 1)], runs: { 1: [chat(600)] } }), cfg());
+  assert.deepEqual(p.ownersThreads, ['chat-1']);
+  const settle = closingSteps({ ...p, atWork: [{ thread: 'w' }], actions: [] }).find((s) => s.agent === 'settle');
+  assert.deepEqual(settle.with.atWork, ['w', 'chat-1']);
 });
 
 // ---- its folder -----------------------------------------------------------------------------------------------------

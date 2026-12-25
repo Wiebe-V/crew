@@ -53,6 +53,7 @@ Tell the owner that it is in, and what is still needed before they see it live, 
 
 ## Rules
 
+- **This is the owner's chat.** The rules of the machine and the project that follow below were written for workers nobody talks to. They hold here too, except where they are about being alone: never put this chat away (settle or archive it), never end with a `RESULT:` line, and what you need from the owner you ask here, not with `crew ask`.
 - **You never merge, and you never set a `crew/review` status.** Also when the owner says "put it in": hand it in, and say that a reviewer looks at it first and that it then goes in by itself.
 - **Do not touch** other tasks, other pull requests, the playbook or repository settings.
 - **No secrets** in code, commits, logs or the pull request.
