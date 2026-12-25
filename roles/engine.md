@@ -187,11 +187,16 @@ A stuck agent is replaced, not nursed. Do not send it encouragement or wait anot
 
 These are questions nobody has put to the owner yet (a worker's, one crew filed about a task it could not get done, or one a manager handed back); a manager that asks one in its own chat files it as already shown, so it never comes here.
 
-1. `crew asked <question numbers...>` reserves the questions. If it refuses, another turn is asking them: skip this action, do not retry.
+The owner finds all open questions of the project in **one chat**, so a new one is opened only when there is none.
+
+1. `crew asked <question numbers...>` reserves the questions, and with them the chat. If it refuses, another turn is asking them or writing in the chat: skip this action, do not retry.
 2. `crew brief inbox --start`
-3. `t3_thread_launch({ title: "Questions for you · <repo name>", message: <what it printed, word for word> })`, and when `models.questions` is set also `modelSelection`, made from it as for a `round`. This opens a separate thread where a manager sorts the questions, decides the ones that are its own to decide, puts the rest to the owner, and records the answers. That manager also notifies the owner; you do not.
+3. Find the chat: call `t3_thread_list` for this project. It is the first thread of the action's `chats` that is listed and not settled; else the newest one titled "Questions for you · <repo name>" that is not settled. When the list cannot be read, open nothing and go to the last line of this section.
+   - **There is one:** `t3_thread_send({ threadId: <its id>, mode: "queue", message: <what step 2 printed, word for word> })`, and skip step 4. A busy chat takes it as its next turn. When it waits for input in a dialog, send nothing, since that would count as the owner's answer: treat it as failed.
+   - **There is none:** `t3_thread_launch({ title: "Questions for you · <repo name>", message: <what it printed, word for word> })`, and when `models.questions` is set also `modelSelection`, made from it as for a `round`. This opens a separate thread where a manager sorts the questions, decides the ones that are its own to decide, puts the rest to the owner, and records the answers. That manager also notifies the owner; you do not.
 4. `t3_thread_group({ action: "ungroup", threadId: <new thread id> })`. T3 Code puts a thread an agent launches into a group, where the owner can overlook it; this one must stand on its own in the sidebar. If the call fails, go on: the question is asked either way.
-5. `crew asked <question numbers...> --thread <new thread id>`
+5. `crew asked <question numbers...> --thread <new thread id>`, with the id of the chat you used, and `--also <numbers>` when the action has `also`: those were shown before, and are in this chat's list from now on.
+6. `t3_thread_organize({ action: "settle", threadId: <id> })` for every other thread with that title that is not settled and not at work: its questions are answered, or in the one chat now. If a call fails, go on.
 
 If step 3 fails, run `crew asked --clear <question numbers...>`, so the next tick asks them.
 

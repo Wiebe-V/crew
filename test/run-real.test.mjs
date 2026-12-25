@@ -61,11 +61,15 @@ function machine(b, records, { hosts, settings } = {}) {
   board(b);
   const { CREW_PINNED: _, ...inherited } = process.env;
   const env = { ...inherited, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log, NODE_OPTIONS: `--import=${PRELOAD}`, T3CODE_CLI_PATH: T3, T3CODE_HOME: join(dir, `${name} t3`), FAKE_T3_LOG: t3Log };
-  const run = (...args) => new Promise((resolve) => execFile(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err })));
+  const runWith = (more, ...args) => new Promise((resolve) => execFile(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', env: { ...env, ...more }, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err })));
+  const run = (...args) => runWith({}, ...args);
   return {
     cwd,
     board,
+    /** The board as it is now, for one that goes on by itself (FAKE_LIVE). */
+    now: () => JSON.parse(readFileSync(boardFile, 'utf8')),
     run,
+    with: runWith,
     start: (more, ...args) => spawn(process.execPath, [BIN, ...args], { cwd, env: { ...env, ...more }, windowsHide: true }),
     /** One tick as `crew run` starts it: what it told, and why it failed. */
     look: (more = {}, repo = 'acme/tools') => runCrew(BIN, ['run', '--once', '--repo', repo], { cwd, env: { ...env, ...more } }),
@@ -75,6 +79,7 @@ function machine(b, records, { hosts, settings } = {}) {
     calls: () => logged(log),
     writes: () => logged(log).filter((c) => isWrite(c.args, c.input)),
     t3: () => logged(t3Log).map((c) => c.args),
+    t3Inputs: () => logged(t3Log).map((c) => c.input).filter(Boolean),
     log: () => (existsSync(join(home, 'run.log')) ? readFileSync(join(home, 'run.log'), 'utf8') : ''),
     signs: () => (existsSync(join(home, 'wakes')) ? readdirSync(join(home, 'wakes')) : []),
   };
@@ -453,6 +458,100 @@ describe('an agent that ended', { concurrency: 4 }, () => {
     const listed = JSON.stringify([thread('t12', 'completed'), thread('t9', 'completed'), thread('t8', 'running'), thread('t7', 'completed', { group: undefined })]);
     assert.equal((await m.look({ FAKE_LIVE: '1', FAKE_T3_LISTED: listed })).failed, null);
     assert.deepEqual(m.t3().filter((args) => args[1] === 'settle').map((args) => args[2]), ['t9']);
+  });
+
+  // ---- the one chat with a project's open questions
+
+  const recommends = (undo = 'Yes: change it back.') => `## The situation\n\nIt needs a word.\n\n## Options\n\n1. **Theme**: a word.\n2. **Look**: another.\n\n## Recommended\n\nOption 1, because people expect it.\n\n## Can it be undone\n\n${undo}\n`;
+  const ask = (number, title = `Which word for ${number}?`, body = recommends()) => ({ ...issue(number, title, ['needs-owner']), body });
+  const TITLE = 'Questions for you · tools';
+  const listed = (...rows) => JSON.stringify(rows.map(([threadId, more]) => ({ threadId, title: TITLE, status: 'completed', settled: false, pinned: false, createdAt: ago(60), updatedAt: ago(20), ...more })));
+  const live = { FAKE_LIVE: '1' };
+  const chatCalls = (m) => m.t3().filter(([what, verb]) => what === 'thread' && ['start', 'send'].includes(verb)).map((args) => (args[1] === 'send' ? ['send', args[2]] : ['start']));
+  const chatOf = (m, n) => readMarkers(m.now().issues.find((i) => i.number === n).comments, 'asked').at(-1)?.thread;
+  const addTo = (m, ...more) => { const b = m.now(); b.issues.push(...more); m.board(b); };
+  const crewLive = (m, ...args) => m.with(live, ...args, '--repo', 'acme/tools');
+  /** What the agent in the chat reads when it gets the message: the numbers in the brief, in its two groups. */
+  const listIn = async (m) => {
+    const { out, err } = await crewLive(m, 'brief', 'inbox');
+    const [yes, own = ''] = out.slice(out.indexOf('A yes to the rec')).split('These need an answer');
+    return [yes, own.split('\n3. ')[0]].map((t) => [...t.split('\n3. ')[0].matchAll(/^#(\d+) /gm)].map((x) => Number(x[1])).sort()).concat(err ? [err] : []);
+  };
+
+  test('three questions that come up at three looks end in one chat, whose last message lists all three', async () => {
+    const m = machine({ config, issues: [ask(5)], prs: [] }, records);
+    assert.equal((await m.look(live)).failed, null);
+    for (const n of [6, 7]) {
+      addTo(m, ask(n));
+      assert.equal((await m.look({ ...live, FAKE_T3_LISTED: listed(['opened']) })).failed, null);
+    }
+    assert.deepEqual(chatCalls(m), [['start'], ['send', 'opened'], ['send', 'opened']]);
+    assert.deepEqual([5, 6, 7].map((n) => chatOf(m, n)), ['opened', 'opened', 'opened']);
+    const last = m.t3Inputs().at(-1);
+    for (const n of [5, 6, 7]) assert.match(last, new RegExp(`#${n}\\b`));
+    assert.match(last, /brief inbox/);
+    assert.deepEqual(await listIn(m), [[5, 6, 7], []]);
+  });
+
+  test('with the chat settled in between, the next question opens a new one with every open question, and the old one is over', async () => {
+    const m = machine({ config, issues: [ask(5), ask(6)], prs: [] }, records);
+    await m.look(live);
+    addTo(m, ask(7));
+    const r = await m.look({ ...live, FAKE_T3_LISTED: listed(['opened', { settled: true }]), FAKE_T3_OPENS: 'second' });
+    assert.equal(r.failed, null);
+    assert.deepEqual(chatCalls(m), [['start'], ['start']]);
+    for (const n of [5, 6, 7]) assert.match(m.t3Inputs().at(-1), new RegExp(`#${n}\\b`));
+    assert.deepEqual([5, 6, 7].map((n) => chatOf(m, n)), ['second', 'second', 'second']);
+    // Other chats of that name have nothing open any more: they leave the sidebar, but for a pinned one and one at work.
+    await m.look({ ...live, FAKE_T3_LISTED: listed(['second'], ['old'], ['kept', { pinned: true }], ['busy', { status: 'running' }], ['other', { title: 'Something else' }]) });
+    assert.deepEqual(m.t3().filter((args) => args[1] === 'settle').map((args) => args[2]), ['old']);
+    // And the one chat too, once all is answered.
+    for (const n of [5, 6, 7]) assert.equal((await crewLive(m, 'answer', String(n), '--text', 'Look.')).code, 0);
+    await m.look({ ...live, FAKE_T3_LISTED: listed(['second'], ['old', { settled: true }]) });
+    assert.deepEqual(m.t3().filter((args) => args[1] === 'settle').map((args) => args[2]), ['old', 'second']);
+  });
+
+  test('a chat that cannot be reached loses no question: it is asked again at the next look', async () => {
+    const m = machine({ config, issues: [ask(5)], prs: [] }, records);
+    await m.look({ ...live, FAKE_T3_LISTED: listed(['asks', { waitingForInput: true }]) });
+    assert.deepEqual([chatCalls(m), chatOf(m, 5)], [[], undefined]);
+    await m.look({ ...live, FAKE_T3_LISTED: listed(['asks', { status: 'running' }]) });
+    assert.deepEqual([chatCalls(m), chatOf(m, 5)], [[['send', 'asks']], 'asks']);
+  });
+
+  test('"yes to all" records an answer only for the questions of the first group', async () => {
+    const m = machine({ config, issues: [ask(5), ask(6, 'Which size?'), ask(7, 'Which colour?', recommends('No.')), ask(8, 'Which font?', recommends().replace('Option 1, because people expect it.', 'None: it is your taste.')), ask(9, 'Shall we deploy it?')], prs: [] }, records);
+    await m.look(live);
+    assert.deepEqual(await listIn(m), [[5, 6], [7, 8, 9]]);
+    addTo(m, ask(10));
+    const r = await crewLive(m, 'answer', '5', '6', '7', '8', '9', '10', '--recommended');
+    assert.equal(r.code, 0, r.err);
+    const { recorded, left } = JSON.parse(r.out);
+    assert.deepEqual(recorded.map((x) => [x.question, x.option]), [[5, 'Option 1, because people expect it.'], [6, 'Option 1, because people expect it.']]);
+    const why = Object.fromEntries(left.map((x) => [x.question, x.why]));
+    assert.match(why[7], /does not say that its recommended option can be undone/);
+    assert.match(why[8], /does not recommend one of its options/);
+    assert.match(why[9], /publishing or deploying/);
+    assert.match(why[10], /does not say that the owner was shown it/);
+    const state = m.now().issues.map((i) => [i.number, i.state, readMarkers(i.comments, 'answer').length]);
+    assert.deepEqual(state, [[5, 'CLOSED', 1], [6, 'CLOSED', 1], [7, 'OPEN', 0], [8, 'OPEN', 0], [9, 'OPEN', 0], [10, 'OPEN', 0]]);
+  });
+
+  test('two looks at the same moment do not open two chats, whatever questions each has', async () => {
+    await Promise.all([1, 2].map(async () => {
+      const m = machine({ config, issues: [ask(5), ask(6)], prs: [] }, records);
+      // What each does before it may open or write in the chat, one with #5 and one with #6, as two machines would.
+      const both = await Promise.all([crewLive(m, 'asked', '5'), crewLive(m, 'asked', '6')]);
+      assert.deepEqual(both.map((r) => r.code).sort(), [0, 1], both.map((r) => r.err).join('\n'));
+      const won = both[0].code === 0 ? 5 : 6;
+      assert.match(both.find((r) => r.code).err, /Someone else has the chat with open questions/);
+      // A look meanwhile opens none either.
+      await m.look(live);
+      assert.deepEqual(chatCalls(m), []);
+      assert.equal((await crewLive(m, 'asked', String(won), '--thread', 'opened')).code, 0);
+      await m.look({ ...live, FAKE_T3_LISTED: listed(['opened']) });
+      assert.deepEqual([chatCalls(m), chatOf(m, 5), chatOf(m, 6)], [[['send', 'opened']], 'opened', 'opened']);
+    }));
   });
 
   test('switched off, an agent starts out of the sidebar, and a value that is neither says so before anything is reserved', async () => {

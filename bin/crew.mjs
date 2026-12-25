@@ -2,6 +2,7 @@
 // crew: the commands agents use to read and change a project's board. See README.md for the idea and roles/ for
 // who runs what. Every command reads GitHub; the board is the only state. A read of the whole board is kept on this
 // machine for a few seconds and forgotten when a command changes the board (`loadSnapshot` in lib/snapshot.mjs).
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -14,8 +15,8 @@ import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, groupedWith, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, readRuns, recordAgain, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, groupTakes, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
-import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo } from '../lib/decide.mjs';
-import { NOBODY_RUNS, RESTACK, RUNNERS, afterMergeHolder, claimedWith, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote, PLACES, lockMinutes, placeOf, planNoPlace, planNotHeld, sharesEngine, takenOver } from '../lib/plan.mjs';
+import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo, yesOf } from '../lib/decide.mjs';
+import { NOBODY_RUNS, RESTACK, RUNNERS, afterMergeHolder, claimedWith, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote, firstReservation, PLACES, lockMinutes, placeOf, planNoPlace, planNotHeld, sharesEngine, takenOver } from '../lib/plan.mjs';
 import { actsForEngine, endSharing, holdEngine, holderOf, keepHeld, leaveEngine, lockReport, lockText, meIn, moveLine, mustHold, readLock, runsElsewhere, startedUnder } from '../lib/engine-lock.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
@@ -58,7 +59,7 @@ import { autostartOff, autostartOn, autostartState, entryOptions, runArgs } from
 import { lastSign, leaveSign, signsNow, watch } from '../lib/watch.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent', 'on-board', 'rules-dealt-with', 'at-boot']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent', 'on-board', 'rules-dealt-with', 'at-boot', 'recommended']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -585,6 +586,20 @@ function roundIssues(ctx) {
   return nodes.map((i, k) => ({ number: i.number, comments: comments[k] })).sort((a, b) => a.number - b.number);
 }
 
+/**
+ * The open questions with their `asked` markers as GitHub has them now, as `firstReservation` in lib/plan.mjs takes them, with
+ * `editedAt`. By GraphQL, for the reason `roundIssues` gives, and since it is one call for all: REST takes one for each.
+ */
+function questionMarks(ctx) {
+  const [owner, name] = ctx.slug.split('/');
+  const query = `query OpenQuestions($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issues(states: OPEN, first: 100, orderBy: { field: CREATED_AT, direction: DESC }, labels: ["needs-owner"]) { nodes { number lastEditedAt labels(first: 100) { nodes { name } } comments(last: 100) { nodes { databaseId body createdAt authorAssociation author { __typename login } } } } } } }`;
+  const nodes = ghJson(['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`])?.data?.repository?.issues?.nodes;
+  if (!nodes) throw new CrewError(`GitHub did not return the questions of ${ctx.slug}.`);
+  const comments = markedLists(ctx.slug, nodes.map((i) => i.comments?.nodes ?? []));
+  const asks = (list) => list.flatMap((c) => readMarkers([c], 'asked').map((m) => ({ ...m, posted: c.createdAt, order: c.databaseId }))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return nodes.map((i, k) => ({ number: i.number, labels: labelNames({ labels: i.labels.nodes }), editedAt: i.lastEditedAt ?? null, asks: asks(comments[k]) }));
+}
+
 /** Where manager rounds stand now, read from their issues. */
 const roundsNow = (ctx, cfg, issues) => roundState(readRounds(issues.flatMap((i) => i.comments ?? [])), Date.now(), cfg.managerRoundTimeoutMinutes, cfg.startTimeoutMinutes);
 
@@ -934,6 +949,33 @@ function programRuns(slug) {
 
 const NO_PROJECT = 'There is no crew project on this machine yet. Make one with `crew new <name>`, or run `crew init` in the folder of a repository you have.';
 const NONE_MINE = 'No project here is set to the program, so there is nothing to do: `crew engine --run-by program` sets one.';
+
+/** The owner's "yes to all": the recommended option of each question in `pos` that such a yes may answer, recorded as their answer. */
+function answerRecommended(ctx, pos, flags) {
+  const numbers = [...new Set(pos.map((p) => number(p, 'a question number')))];
+  if (!numbers.length) throw new CrewError('Name the questions of the first group in the list the owner had before them: crew answer <question...> --recommended');
+  if (flags.text !== undefined || flags['body-file'] !== undefined || flags.agrees) throw new CrewError('--recommended records what each question recommends, so it goes without a text and without --agrees. Record any other answer on its own.');
+  const left = [];
+  const recorded = [];
+  for (const q of viewIssues(ctx, numbers)) {
+    const holder = questionHolder({ labels: labelNames(q), asks: readMarkers(q.comments, 'asked') }, Date.now());
+    const said = yesOf(q);
+    const why = q.stranger ? `it is not the project's own question: ${outsideText(q.stranger)}`
+      : q.state !== 'OPEN' || !labelNames(q).includes('needs-owner') ? 'it is not an open question'
+      : !holder?.at || holder.reserved ? 'the board does not say that the owner was shown it'
+      : Date.parse(q.lastEditedAt ?? '') > Date.parse(holder.at) ? 'its text changed after the owner was shown it'
+      : said.yes ? null : said.why;
+    if (why) {
+      left.push({ question: q.number, why });
+      continue;
+    }
+    comment(ctx, q.number, `**Answer from the owner (${now().slice(0, 10)}):**\n\nYes to the recommended option: ${inertMarkers(said.option)}\n\n${marker('answer', { at: now(), recommended: true })}`);
+    editLabels(ctx, q.number, { add: ['decision'], remove: ['needs-owner', 'asked'] });
+    gh(['issue', 'close', String(q.number), ...ctx.R, '--reason', 'completed']);
+    recorded.push({ question: q.number, title: q.title, option: said.option });
+  }
+  print({ recorded, left, next: `${recorded.length ? 'Tell the owner which you recorded, and wake the engine. ' : ''}${left.length ? 'Those left are still open: the owner answers each by itself.' : ''}`.trim() });
+}
 
 const commands = {
   // ---- reading the board -------------------------------------------------------------------------------------
@@ -1376,7 +1418,7 @@ const commands = {
       const list = numbers.map((m) => {
         const q = snap.issues.find((i) => i.number === m && i.labels.includes('needs-owner'));
         if (!q) throw new CrewError(`#${m} is not an open question.`);
-        const shown = (snap.asks?.[m] ?? []).filter((a) => !a.reserved).at(-1);
+        const shown = questionHolder({ labels: q.labels, asks: snap.asks?.[m] }, Date.now());
         return { ...q, shown: shown?.at ?? null, thread: shown?.thread ?? null };
       });
       const text = decideBrief(ctx, list);
@@ -1658,9 +1700,14 @@ const commands = {
    * Records the owner's answer. The closed question is the decision record; tasks waiting on it can start. On a question
    * crew decided by itself meanwhile (`crew decide`) it replaces that decision, and every task that depends on it gets a
    * note for the manager, also one that is done; not with --agrees, when the owner wants what crew decided.
+   *
+   * With --recommended it takes several questions: the owner's "yes to all" to the first group of the list in their chat. Each is
+   * looked at on its own (`yesOf` in lib/decide.mjs), and one that a yes to a list may not answer is left open and named.
    */
   async answer({ pos, flags }) {
     const { ctx } = load(flags);
+    if (flags.recommended) return answerRecommended(ctx, pos, flags);
+    if (pos.length > 1) throw new CrewError('One answer is for one question. Only with --recommended, the owner\'s "yes to all", it takes several.');
     const n = number(pos[0], 'the question number');
     const text = readText(flags).trim();
     const issue = viewIssue(ctx, n);
@@ -1759,8 +1806,11 @@ const commands = {
 
   /**
    * Marks questions as shown to the owner, so the engine does not open a thread for them. Without --thread it
-   * reserves them before the thread is opened, and refuses, changing nothing, when any of them is held already; with
-   * --thread it records the thread, completing a reservation made a moment ago. With --clear, removes the mark: a
+   * reserves them before the thread is opened, and refuses, changing nothing, when any of them is held already, or when
+   * another turn has reserved any question of the project: there is one chat for all of them, and two turns would open two
+   * (`firstReservation` in lib/plan.mjs). With
+   * --thread it records the thread, completing a reservation made a moment ago, and with --also the questions shown before,
+   * which that chat lists again and which are in no other chat from then on. With --clear, removes the mark: a
    * question put to the owner in a chat they have left goes back to the engine, whose next tick asks it.
    * --here: the manager put them to the owner in its own chat. --on-board: nothing that runs this project can open a chat,
    * so they wait on the board, as not shown to anyone (`opensChats` in lib/plan.mjs).
@@ -1768,21 +1818,29 @@ const commands = {
   asked({ pos, flags }) {
     const { ctx } = load(flags);
     const numbers = pos.map((p) => number(p, 'a question number'));
-    if (!numbers.length) throw new CrewError('Usage: crew asked <question...> [--thread T | --here | --on-board] | crew asked --clear <question...>');
+    if (!numbers.length) throw new CrewError('Usage: crew asked <question...> [--thread T [--also 5,6] | --here | --on-board] | crew asked --clear <question...>');
     if (flags.clear) {
-      for (const n of numbers) editLabels(ctx, n, { remove: ['asked'] });
+      for (const n of numbers) {
+        // The marker too: a reservation that was given up must not count once the label is back.
+        comment(ctx, n, `Not before the owner now: it is to be put to them again. ${marker('asked', { cleared: true, at: now() })}`);
+        editLabels(ctx, n, { remove: ['asked'] });
+      }
       return print({ cleared: numbers });
     }
     if (flags.here && unanswerable()) throw new CrewError('Not marked as shown: crew started you, and nobody can answer you here. The questions wait on the board until the owner opens a chat.');
     const thread = typeof flags.thread === 'string' ? flags.thread : null;
     const shown = Boolean(thread || flags.here);
+    if (flags.also !== undefined && !thread) throw new CrewError('--also goes with --thread: it names the questions shown before that this chat lists again.');
+    const also = flags.also === undefined ? [] : numberList(String(flags.also));
+    if (!also) throw new CrewError(`--also takes question numbers, like --also 12,13; got "${flags.also}".`);
     // `gh issue view` shows a label the moment it is set; the listings `crew next` plans from can lag by seconds.
     const views = numbers.map((n) => ({ n, issue: viewIssue(ctx, n) }));
     // All or none: one question someone else holds refuses the lot, before anything is written.
     const at = Date.now();
     for (const { n, issue } of views) {
       const holder = questionHolder({ labels: labelNames(issue), asks: readMarkers(issue.comments, 'asked') }, at);
-      if (!mayReserve(holder, shown)) refuseHeld(`question #${n}`, holder);
+      // Recorded in this very chat already: a call that is made again because it failed halfway.
+      if (!(thread && holder?.thread === thread) && !mayReserve(holder, shown)) refuseHeld(`question #${n}`, holder);
     }
     if (flags['on-board']) {
       // The label first: with it still on, the comment would say one thing and the board another.
@@ -1792,12 +1850,45 @@ const commands = {
       }
       return print({ onBoard: numbers });
     }
+    const reserving = !shown;
+    const chatHeld = (r) => refuseHeld(`the chat with open questions (for question #${r.question})`, { at: r.at, reserved: true });
+    if (reserving) {
+      const other = firstReservation(questionMarks(ctx), at);
+      if (other) chatHeld(other);
+    }
+    const id = randomUUID();
     for (const { n, issue } of views) {
+      if (thread && questionHolder({ labels: labelNames(issue), asks: readMarkers(issue.comments, 'asked') }, at)?.thread === thread) continue;
       if (!labelNames(issue).includes('asked')) editLabels(ctx, n, { add: ['asked'] });
       const text = thread ? 'Shown to the owner.' : shown ? "Shown to the owner in the manager's chat." : 'Reserved: a thread to show this to the owner is being opened.';
-      comment(ctx, n, `${text} ${marker('asked', thread ? { thread, at: now() } : shown ? { here: true, at: now() } : { reserved: true, at: now() })}`);
+      comment(ctx, n, `${text} ${marker('asked', thread ? { thread, at: now() } : shown ? { here: true, at: now() } : { reserved: true, id, at: now() })}`);
     }
-    print({ asked: numbers, reserved: !shown, ...(thread ? { thread } : {}) });
+    if (reserving) {
+      // Another turn may have seen no reservation either, at the same moment. Each looks again after it wrote, so at least
+      // the later one sees both, and only the one GitHub took first goes on.
+      const marks = questionMarks(ctx);
+      const first = firstReservation(marks, Date.now());
+      if (first && first.id !== id) {
+        for (const n of numbers) {
+          comment(ctx, n, `Another turn has the chat with open questions, so this waits for the next look. ${marker('asked', { lost: id, at: now() })}`);
+          // The other turn may have reserved this one as well: its label stays then.
+          const theirs = marks.find((q) => q.number === n)?.asks.some((m) => m.id === first.id);
+          if (!theirs) editLabels(ctx, n, { remove: ['asked'] });
+        }
+        chatHeld(first);
+      }
+    }
+    // Those shown before are in this chat now. Left out: one answered or handed back since, one that is here already (unless
+    // its text changed since it was shown), and one another turn has.
+    const moved = [];
+    for (const q of also.length ? questionMarks(ctx) : []) {
+      if (!also.includes(q.number) || numbers.includes(q.number)) continue;
+      const holder = questionHolder(q, at);
+      if (!holder || holder.reserved || (holder.thread === thread && !(Date.parse(q.editedAt ?? '') > Date.parse(holder.at)))) continue;
+      comment(ctx, q.number, `Shown to the owner again, in the one chat with all open questions. ${marker('asked', { thread, at: now() })}`);
+      moved.push(q.number);
+    }
+    print({ asked: numbers, reserved: !shown, ...(thread ? { thread } : {}), ...(moved.length ? { moved } : {}) });
   },
 
   // ---- the engine: handing out work ---------------------------------------------------------------------------
@@ -3166,6 +3257,8 @@ Manager
   project move <issue> --top | --before <issue> | --after <issue>
                                          move a task's card; ready tasks start in the board's order
   answer <question> --body-file F | --text "..." [--agrees]
+  answer <question...> --recommended     the owner's "yes to all": records what each recommends; leaves those that
+                                         need an answer of their own, and says why
                                          also on one crew decided by itself: it replaces that, and tells the tasks that
                                          built on it (--agrees: the owner wants what crew decided)
   decide <question> --text "..." | --wait --reason "..."   take the recommended option the owner left unanswered, or leave it
@@ -3199,7 +3292,9 @@ Engine
   after-merge start [--sha S] [--ref R --thread T]   reserve the after-merge steps of S (default: the head); record their agent
   round start [--thread T]                    reserve a manager round (refused if one runs); record its thread
   flag <issue|playbook> --note "..."          leave a note for the manager      unflag <issue...>
-  asked <question...> [--thread T]            reserve questions to show the owner (refused if held); record the thread
+  asked <question...> [--thread T [--also 5,6]]
+                                              reserve questions to show the owner (refused if held); record the chat, and
+                                              with --also those shown before that it lists again
   asked <question...> --on-board              no chat can be opened for them: they wait on the board, as not shown
   decide start <question...> [--thread T]     reserve questions the owner left unanswered too long; record the thread
   stopped <issue> [--also 13,14]              the agents of a cancelled task are stopped: put it back, close its pull request

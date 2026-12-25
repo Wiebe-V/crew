@@ -99,7 +99,7 @@ Agents write nearly everything a crew project publishes: issues, comments, pull 
 Tell them, in three lines:
 
 - From now on, opening any new chat in this project gives them the manager. They say what they want; the crew does it.
-- Questions that need them arrive as a thread called "Questions for you". Without T3 Code they wait on the board, and any chat they open in the project asks them.
+- Questions that need them are all in one thread called "Questions for you", whose last message lists every one still open. "Yes to all" there takes the recommendations that need no more than a yes. Without T3 Code they wait on the board, and any chat they open in the project asks them.
 - Nothing else is needed from them. Without T3 Code: only that `crew run` stays up.
 
 If they described what the project should do, you are now its manager: run `crew role manager`, read all of it, and turn what they said into the first tasks. Each is one whole feature that one agent builds, with its tests and docs, not a small step. It is ready as soon as it is filed, unless its brief says what it waits for (`## Before this is ready`), and linked tasks go to one worker as a group (`Together with`), also when they depend on each other or take numbers. When too little can start, the crew looks for dependencies that are not real and groups linked tasks; it does not cut them finer.

@@ -4,7 +4,8 @@
 // agent starts on another machine; the only one that is linked is LINKED. FAKE_T3_ENDED holds the threads
 // of agents that ended, each with what it said (`{ <thread>: ["...", ...] }`); every other agent is at work. FAKE_T3_HANGS names a call that is taken and not answered for some seconds, or with FAKE_HANGS_UNTIL until that file is there, as `workflow start`,
 // and with FAKE_T3_HANGS_AT only when its arguments hold that text.
-// A helper opens the thread `opened-idle` for an agent; FAKE_T3_LISTED holds the threads of the project, as JSON.
+// A helper opens the thread `opened-idle` for an agent; FAKE_T3_LISTED holds the threads of the project, as JSON, and
+// FAKE_T3_OPENS is the id of one that is opened without a helper.
 import { appendFileSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -51,7 +52,7 @@ function answer(args) {
     return { run, steps: verb === 'show' && !failed ? [{ threadId: 'workflow:made', environmentId: runId === AWAY ? LINKED : null }] : [] };
   }
   if (what === 'environment' && verb === 'list') return [{ environmentId: LINKED, status: 'reachable', lastError: null }];
-  if (what === 'thread' && verb === 'start') return { threadId: 'opened' };
+  if (what === 'thread' && verb === 'start') return { threadId: process.env.FAKE_T3_OPENS ?? 'opened' };
   const ended = JSON.parse(process.env.FAKE_T3_ENDED ?? '{}')[args[2]];
   if (what === 'thread' && verb === 'show' && ended) return { thread: { status: 'completed', pendingRequestCount: 0 }, messages: ended.map((text) => ({ role: 'assistant', text })) };
   if (what === 'thread' && verb === 'list') return JSON.parse(process.env.FAKE_T3_LISTED ?? '[]');
