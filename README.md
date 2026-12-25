@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <strong>Run a software project with AI agents.<br>Talk to one of them. None of them is a long chat.</strong>
+  <strong>Run a software project with AI agents.<br>Hand work over, or build it with one of them in a chat.</strong>
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@
 
 You say what you want. A **manager** turns it into tasks. An **engine** hands the tasks to **workers**. A **reviewer** checks every pull request against its task, and GitHub refuses to merge anything the reviewer has not passed. Questions only you can answer come to you, and your answers become the project's decision record.
 
-You never talk to the agents doing the work, and you never click merge.
+You need not talk to the agents doing the work, and you never click merge. When you do want to build something yourself, back and forth with one agent, [open a chat and say so](#build-it-with-one-agent): what comes out of it goes through the same review.
 
 ## Why
 
@@ -96,6 +96,16 @@ Three things keep it honest:
 - **The reviewer is a real gate.** GitHub is set to refuse any merge whose head commit lacks a passing `crew/review` status. A push after approval is a new commit without that status, so it is reviewed again. The reviewer is always a fresh agent that has not seen the worker's reasoning.
 
 A finished pull request that has fallen behind on files it changes itself is brought up to date before its review. crew has GitHub merge the base branch in, without an agent or a new hand-in; only a conflict, or an update GitHub refuses, goes back to a worker.
+
+## Build it with one agent
+
+Some work you want to be there for: a page that has to feel right, a change you find out while you look at it. Open a chat in the project and say what you want. That agent builds it itself, in this chat, shows you, and changes it until you say it is good.
+
+- **On the board from the start.** The chat files the task as its own (`crew task --here`), so no worker starts on the same thing, or on the same part of the code for a day. `crew board` and `crew overview` list it under "In a chat with the owner".
+- **It waits for you, and for nothing else.** Nobody times it out or takes it over while you are away, and it takes no worker's place.
+- **The same review.** When you say it is good, the chat writes down what you agreed and hands in one pull request. A reviewer who has not seen the chat checks it against that, and crew merges it. What the reviewer sends back comes into your chat, not to another agent.
+
+"Put it on the list" does what it always did: a task for a worker, and you hear when it is done. The agent follows [`roles/builder.md`](roles/builder.md). A project set up before this gets the new words in its `AGENTS.md` when `crew init` is run in it again.
 
 ## What you see
 
@@ -165,7 +175,7 @@ crew run          # starts the agents and merges what passed review; leave it op
 
 For a repository you already have, run `crew init` in its folder in place of `crew new`; what it prints says what is next.
 
-**Say what you want.** Open Claude Code in the project's folder and tell it. That chat is the manager: it writes the tasks, wakes `crew run`, and asks you what only you can decide.
+**Say what you want.** Open Claude Code in the project's folder and tell it. One change that you want to be there for, that chat [builds with you](#build-it-with-one-agent). Work you hand over ("put it on the list"), it writes down as tasks for `crew run`, as the project's manager, and it asks you what only you can decide.
 
 `crew run` works for every project on the machine, so one is enough. Its agents have full access to your machine, since nobody is there to approve what they do. When something is missing it says in one line what to do, and `crew doctor`, run in the project's folder, checks everything. `crew autostart on` has it start when you sign in, and [Configuration](#configuration) says more about it.
 

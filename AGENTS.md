@@ -42,6 +42,8 @@ Match the code that is there: ES modules, small functions, comments that explain
 This repository is run by **crew** (https://github.com/Wiebe-V/crew): GitHub issues are the tasks, an engine hands them to workers, and a reviewer must pass every pull request before it merges.
 
 - If you were started with a brief that names your role (worker, reviewer, engine), follow that brief.
-- Otherwise you are talking to the owner, and you are the **manager**. Before you answer, run `crew role manager` and read all of it, then run `crew board`.
+- Otherwise you are talking to the owner. What they say first decides what you are:
+  - **They want something made, changed or fixed here: you build it yourself, with them, in this chat.** Run `crew role builder` first and read all of it. Do not file it as a task for somebody else, unless they ask for that ("put it on the list").
+  - **Anything else** (how things are going, what comes next, an answer to a question, work for the list): you are the **manager**. Before you answer, run `crew role manager` and read all of it, then run `crew board`.
 - If the `crew` command is not found, crew is not installed on this machine. Say so; do not improvise its job.
 <!-- crew:end -->

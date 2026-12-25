@@ -13,10 +13,10 @@ import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, groupedWith, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, readRuns, recordAgain, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, builderRoleText, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, groupedWith, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, readRuns, recordAgain, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, groupTakes, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo, yesOf } from '../lib/decide.mjs';
-import { NOBODY_RUNS, RESTACK, RUNNERS, afterMergeHolder, claimedWith, closesTask, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote, firstReservation, PLACES, lockMinutes, placeOf, planNoPlace, planNotHeld, sharesEngine, takenOver } from '../lib/plan.mjs';
+import { NOBODY_RUNS, RESTACK, RUNNERS, afterMergeHolder, claimedWith, closesTask, decisionOf, isOwnersChat, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote, firstReservation, PLACES, lockMinutes, placeOf, planNoPlace, planNotHeld, sharesEngine, takenOver } from '../lib/plan.mjs';
 import { actsForEngine, endSharing, holdEngine, holderOf, keepHeld, leaveEngine, lockReport, lockText, meIn, moveLine, mustHold, readLock, runsElsewhere, startedUnder } from '../lib/engine-lock.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
@@ -38,7 +38,7 @@ import { leaveWake, takeWake } from '../lib/wake.mjs';
 import { handInsSince } from '../lib/handed-in.mjs';
 import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
-import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, briefCommand, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief, nextStep } from '../lib/briefs.mjs';
+import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, branchFor, briefCommand, builderFacts, builtInChat, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief, nextStep } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, cleanupIsOff, engineId, forgetSnapshot, giveBackPlace, giveBackTaken, keepFolderAsIs, listStates, machineApps, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, projectNames, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, usePlace, withoutTaken, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
 import { readWorkerKey, runWithKey, useWorkerKey, withWorkerKey } from '../lib/worker-key.mjs';
@@ -49,7 +49,7 @@ import { escalationKey, escalationQuestion } from '../lib/escalate.mjs';
 import { entryStates, fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
 import { DIRTY, decide, fetchBesideOthers, leftoversFolder, parseWorktrees, samePath, taskOfBranch } from '../lib/cleanup.mjs';
 import { readWorktreeFacts } from '../lib/cleanup-reads.mjs';
-import { folderNote, forgetGone, inCrewFolder, noteFolder, notePullRequest, noteRun } from '../lib/folders.mjs';
+import { folderNote, forgetGone, inCrewFolder, noteFolder, noteOwnersChat, notePullRequest, noteRun } from '../lib/folders.mjs';
 import { isRead, numbersOf, runText } from '../lib/run-ends.mjs';
 import { dropSaved, moveToTrash, saveInOwnFolder, startEmptying } from '../lib/trash.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, requiredReviewApp, waitUntil } from '../lib/setup.mjs';
@@ -200,6 +200,82 @@ function refuseTakenOver(ctx, n, comments = issueComments(ctx, n)) {
   const me = sharesEngine(readProjectState(ctx.slug)) ? engineId(ctx.slug) : null;
   const why = takenOver({ runs: readMarkers(comments, 'run'), stopped: readMarkers(comments, 'stopped'), mine: its.at(-1) ?? null, me });
   if (why) throw new CrewError(`Not handed in, and nothing was pushed or changed: #${n} is no longer yours, since ${why}. Your commits stay in your folder. Do not push them and do not try again: stop here and end with \`RESULT: blocked=another worker has the task now\`.`);
+}
+
+// ---- in the owner's chat (see lib/plan.mjs) ----
+
+/** The newest record of whoever works on a task. */
+const workerNow = (comments) => readRuns(comments).filter((r) => r.role !== 'reviewer').at(-1) ?? null;
+
+/** The chat a command is run from, as T3 Code tells every agent it starts; `--thread` where that is not so. */
+const chatNow = (flags) => (typeof flags.thread === 'string' ? flags.thread : process.env.T3CODE_THREAD_ID || null);
+
+/** What the chat does after it has a task, by where it is: it must not build in the main checkout. */
+const chatNext = (cfg, n, branch) => `Work on the branch ${branch}, from origin/${cfg.baseBranch}, in a worktree of this chat's own. Run \`crew claim ${n} --here\` in that folder once, so that it is known to be this chat's.`;
+
+/**
+ * `crew claim <issue> --here`: the chat it is run from builds the task with the owner (`isOwnersChat` in lib/plan.mjs). Run
+ * again by that chat, it only notes the folder it is run in: the chat gets its worktree after it has the task.
+ */
+function claimHere(ctx, cfg, issue, flags) {
+  const n = issue.number;
+  const wrong = ['ref', 'rework', 'also', 'host', 'stack-on'].filter((f) => flags[f] !== undefined);
+  if (wrong.length) throw new CrewError(`--here does not go with ${wrong.map((f) => `--${f}`).join(', ')}: this chat takes one task, to build it itself.`);
+  const labels = labelNames(issue);
+  if (labels.includes('job')) throw new CrewError(`#${n} is a job, which ends in a report and not in a change. Only a worker does those.`);
+  const thread = chatNow(flags);
+  const branch = branchFor(cfg, issue);
+  const runs = readRuns(issue.comments);
+  const mine = workerNow(issue.comments);
+  if (isTaken(issue)) {
+    if (!isOwnersChat(mine)) throw new CrewError(`#${n} is ${labels.includes('in-review') ? 'in review' : 'being worked on by a worker'}, so this chat cannot take it. \`crew cancel ${n} --draft --reason "the owner builds it in a chat"\` stops that work first, if the owner wants that.`);
+    // Outside T3 Code no chat has an id. Then the folder says whose it is: only one can be on the branch of the task.
+    const its = mine.thread ? mine.thread === thread : Boolean(ctx.root) && currentBranch(ctx.root).startsWith(`${cfg.branchPrefix}${n}-`);
+    if (!its) throw new CrewError(`#${n} is being built in ${mine.thread ? 'another chat' : 'a chat'} with the owner. ${mine.thread ? '' : `If that is this chat, run this in its own folder, on the branch ${branch}. If not, go`}${mine.thread ? 'Go' : ''} on there, or \`crew cancel ${n} --draft --reason "it goes on in another chat"\` first.`);
+    noteOwnersChat(ctx, n, runs.findLast((r) => r.role === 'worker' && r.here).at);
+    return print({ claimed: n, here: true, already: true, branch });
+  }
+  const lead = leadNow(issue);
+  if (lead != null) throw new CrewError(`#${n} is being done together with #${lead}, by its worker.`);
+  const numbers = numbersFor(ctx, n, [issue]);
+  const data = { role: 'worker', here: true, at: now(), ...(thread ? { thread } : {}), ...(numbersText(numbers.numbers) ? { numbers: numbers.numbers } : {}) };
+  const given = data.numbers ? ` Numbers given: ${numbersText(data.numbers)}.` : '';
+  writeClaim(ctx, { n, text: `Built in a chat with the owner.${given} ${marker('run', data)}`, label: true });
+  noteOwnersChat(ctx, n, data.at);
+  print({ claimed: n, here: true, thread, branch, ...(data.numbers ? { numbers: data.numbers, took: numbers.took } : {}), next: chatNext(cfg, n, branch) });
+}
+
+/**
+ * The numbers a task and those done with it ask for (`Takes:`), handed out when it is reserved for whoever starts on it:
+ * `{ numbers, took }`, all it holds now and those that are new.
+ */
+function numbersFor(ctx, n, issues) {
+  const fields = groupTakes(issues.map((i) => parseFields(i.body, ctx.slug)));
+  const numbers = givenNumbers(readMarkers(issues[0].comments, 'run'));
+  if (!fields.takes.length && !fields.badTakes.length) return { numbers, took: {} };
+  const book = readCountersIssue(ctx);
+  const counters = book ? parseCounters(book.body) : {};
+  const problems = takesProblems(fields, counters, numbers);
+  if (problems.length) throw new CrewError(`#${n} was not claimed: its numbers cannot be handed out. ${problems.join(' ')}`);
+  const given = handOut(counters, fields.takes, numbers);
+  if (Object.keys(given.took).length) gh(['issue', 'edit', String(book.number), ...ctx.R, '--body-file', '-'], { input: formatCounters(given.counters) });
+  return { numbers: given.numbers, took: given.took };
+}
+
+/**
+ * What a chat with the owner hands in is held against its task, which was a few lines when the work began. So before it hands
+ * in, `--task-file` replaces that text with what was agreed, and a task without criteria is refused. Only such a chat may: a
+ * worker does not change what it is judged by. Returns the text to set, or null.
+ */
+function agreedTask(ctx, n, run, flags) {
+  const text = readText(flags, 'task-file', false);
+  if (!isOwnersChat(run)) {
+    if (text !== null) throw new CrewError(`--task-file is for a chat with the owner (\`crew task --here\`). #${n} is a worker's: its task stays as it is, and what must change in it is for the manager.`);
+    return null;
+  }
+  const problems = briefProblems(text ?? viewIssue(ctx, n).body);
+  if (problems.length) throw new CrewError(`Not handed in, and nothing was pushed: the reviewer has only the task to hold this against, and it does not say what was agreed.\n- ${problems.join('\n- ')}\nWrite it out in a file and pass it with --task-file.`);
+  return text;
 }
 
 /**
@@ -1472,7 +1548,7 @@ const commands = {
       const stackState = stack ? prStateOf(ctx, stack.pr) : null;
       return give(starts.reviewer(ctx, pr), reviewerBrief(ctx, cfg, own, pr, task, others, { stackState }), { run: { role, pr: n, run: reserved(pr.reviewRuns, role) } });
     }
-    if (role === 'rework') return give(starts.rework(ctx, pr), reworkBrief(ctx, cfg, own, pr, task, given.reason ?? 'review', others), { run: { role, pr: n, issue: task.number } });
+    if (role === 'rework') return give((builtInChat(own, task) ? starts.chatRework : starts.rework)(ctx, pr), reworkBrief(ctx, cfg, own, pr, task, given.reason ?? 'review', others), { run: { role, pr: n, issue: task.number } });
     throw new CrewError(usage);
   },
 
@@ -1509,8 +1585,12 @@ const commands = {
   // ---- the manager: writing tasks, asking and answering ------------------------------------------------------
 
   task({ flags }) {
-    const { ctx } = load(flags);
+    const { ctx, cfg } = load(flags);
     if (typeof flags.title !== 'string') throw new CrewError('Give the task a --title.');
+    if (flags.here) {
+      const wrong = ['job', 'ready', 'draft', 'force'].filter((f) => flags[f] !== undefined);
+      if (wrong.length) throw new CrewError(`--here does not go with ${wrong.map((f) => `--${f}`).join(', ')}: this chat starts on the task at once.`);
+    }
     let body = readText(flags);
     // `--depends 1,2` or `--depends "#1, owner/name#34"`: read as a `Depends on:` line, with bare numbers allowed.
     if (typeof flags.depends === 'string') body = setDependsOn(body, parseFields(`Depends on: ${flags.depends.replace(/(^|[\s,])(\d+)/g, '$1#$2')}`, ctx.slug).deps);
@@ -1523,6 +1603,11 @@ const commands = {
     // Ready unless the brief says what it waits for. Asked for in as many words, a brief that is not ready is refused;
     // otherwise it is filed as a draft, with the reason, so that nothing the manager wrote is lost.
     if (flags.ready && flags.draft) throw new CrewError('--ready and --draft do not go together.');
+    // Built in this chat with the owner: it is written out when it is handed in (`crew submit --task-file`).
+    if (flags.here) {
+      const url = gh(['issue', 'create', ...ctx.R, '--title', flags.title, '--label', ['task', ...(flags.priority ? ['priority'] : [])].join(','), '--body-file', '-'], { input: body }).trim();
+      return claimHere(ctx, cfg, { number: Number(url.split('/').pop()), title: flags.title, body, labels: [{ name: 'task' }], comments: [] }, flags);
+    }
     const problems = flags.ready ? briefProblems(body) : [];
     if (problems.length && !flags.force) throw new CrewError(`This brief is not ready for a worker:\n- ${problems.join('\n- ')}\nFix it, file it with --draft, or pass --force.`);
     if (flags.ready && !flags.force) refuseCriteria('This brief is not ready for a worker. Fix it, or file it with --draft', body, { repo: ctx.slug, job });
@@ -1904,12 +1989,13 @@ const commands = {
    * one task) and once after, with --ref and --thread, so a later tick can find that agent.
    */
   claim({ pos, flags }) {
-    const { ctx } = load(flags);
+    const { ctx, cfg } = load(flags);
     const n = number(pos[0], 'an issue number');
     const issue = viewIssue(ctx, n);
     const labels = labelNames(issue);
     if (issue.state !== 'OPEN' || !labels.includes('task')) throw new CrewError(`#${n} is not an open task.`);
     refuseStranger(issue);
+    if (flags.here) return claimHere(ctx, cfg, issue, flags);
     const attach = typeof flags.ref === 'string';
     refuseInProgress(n, labels, { attach, rework: Boolean(flags.rework) });
     // Tasks done together with this one (`also` on the start action). Their run markers stay on this one, the lead;
@@ -1942,17 +2028,7 @@ const commands = {
     let numbers = {};
     let took = {};
     if (fresh) {
-      const fields = groupTakes([issue, ...followers.map((f) => f.issue)].map((i) => parseFields(i.body, ctx.slug)));
-      numbers = givenNumbers(readMarkers(issue.comments, 'run'));
-      if (fields.takes.length || fields.badTakes.length) {
-        const book = readCountersIssue(ctx);
-        const counters = book ? parseCounters(book.body) : {};
-        const problems = takesProblems(fields, counters, numbers);
-        if (problems.length) throw new CrewError(`#${n} was not claimed: its numbers cannot be handed out. ${problems.join(' ')}`);
-        const given = handOut(counters, fields.takes, numbers);
-        if (Object.keys(given.took).length) gh(['issue', 'edit', String(book.number), ...ctx.R, '--body-file', '-'], { input: formatCounters(given.counters) });
-        ({ numbers, took } = given);
-      }
+      ({ numbers, took } = numbersFor(ctx, n, [issue, ...followers.map((f) => f.issue)]));
     }
     const role = flags.rework ? 'rework' : (kept?.role ?? 'worker');
     // A job's issue holds its reviewers' runs too, which say nothing about where its worker is.
@@ -1960,6 +2036,8 @@ const commands = {
     if (fresh && numbersText(numbers)) data.numbers = numbers;
     if (attach) data.ref = flags.ref;
     if (typeof flags.thread === 'string') data.thread = flags.thread;
+    // Work that goes back into the owner's chat stays the owner's.
+    if (flags.rework && isOwnersChat(workerNow(issue.comments))) data.here = true;
     if (also.length) data.also = also;
     if (flags['stack-on'] !== undefined) {
       if (!fresh) throw new CrewError('--stack-on goes with the first `crew claim` of a start only, the one that reserves the task.');
@@ -2726,7 +2804,10 @@ const commands = {
     const title = typeof flags.title === 'string' ? flags.title : null;
     if (title && cfg.titlePattern && !new RegExp(cfg.titlePattern).test(title)) throw new CrewError(`The title must match ${cfg.titlePattern}`);
     const body = readText(flags, 'body-file', false);
-    refuseTakenOver(ctx, n);
+    const comments = issueComments(ctx, n);
+    refuseTakenOver(ctx, n, comments);
+    const run = workerNow(comments);
+    const agreed = agreedTask(ctx, n, run, flags);
     const tasks = handedInTasks(ctx, n, alsoOf(flags, n), body);
     git(['fetch', '-q', 'origin', cfg.baseBranch], { cwd: ctx.root });
     refuseOutdated(ctx, cfg, n);
@@ -2739,6 +2820,8 @@ const commands = {
         throw new CrewError(`Not pushed. This repository is public, and your commits (their messages, the lines they add, or the branch name) contain something on this machine's list of private terms: ${hits.map((h) => `"${h}"`).join(', ')}.\nTake it out, in the history too (amend or recommit; nothing is pushed yet), then hand in again.`);
       }
     }
+    // Before the pull request, whose reviewer reads it.
+    if (agreed !== null) gh(['issue', 'edit', String(n), ...ctx.R, '--body-file', '-'], { input: agreed });
     git(['push', '-q', '-u', 'origin', 'HEAD'], { cwd: ctx.root });
 
     const [owner] = ctx.slug.split('/');
@@ -2762,6 +2845,7 @@ const commands = {
       if (!title || body === null) throw new CrewError('A new pull request needs --title and --body-file.');
       url = ghApi('POST', `repos/${ctx.slug}/pulls`, { title, head: branch, base: cfg.baseBranch, body: withClose(body) }).html_url;
     }
+    if (isOwnersChat(run)) noteOwnersChat(ctx, n, readRuns(comments).findLast((r) => r.role === 'worker' && r.here)?.at ?? run.at);
     notePullRequest(ctx, n, Number(url.split('/').pop()));
     for (const m of tasks) setState(ctx, m, 'in-review');
     handedIn(ctx.slug);
@@ -3001,11 +3085,11 @@ const commands = {
   /** Prints a role's instructions: `crew role engine|manager|worker|job|reviewer|after-merge|setup`. Agents read their role this way. */
   role({ pos, flags }) {
     const file = join(KIT, 'roles', `${pos[0]}.md`);
-    if (!pos[0] || !/^[a-z-]+$/.test(pos[0]) || !existsSync(file)) throw new CrewError('Usage: crew role engine | manager | worker | job | reviewer | after-merge | setup');
+    if (!pos[0] || !/^[a-z-]+$/.test(pos[0]) || !existsSync(file)) throw new CrewError('Usage: crew role builder | engine | manager | worker | job | reviewer | after-merge | setup');
     const text = readFileSync(file, 'utf8').trimEnd();
     if (pos[0] === 'engine') return print(`${TICK_VERSION}\n\n${text}`);
-    // The other roles get the playbooks' rules through their briefs; a manager's chat has no brief.
-    if (pos[0] !== 'manager') return print(text);
+    // The other roles get the playbooks' rules through their briefs; a chat with the owner has no brief.
+    if (!['manager', 'builder'].includes(pos[0])) return print(text);
     const caught = (fn) => {
       try {
         return fn();
@@ -3023,7 +3107,10 @@ const commands = {
       if (book instanceof CrewError) process.stderr.write(`crew: ${ctx.slug}'s playbook could not be read, so its rules are not shown. Read them with \`crew playbook\`.\n${book.message}\n`);
       else project = sections(book?.body ?? '');
     }
-    print(managerRoleText(text, sections(readMachinePlaybook()), project));
+    if (pos[0] === 'manager') return print(managerRoleText(text, sections(readMachinePlaybook()), project));
+    const facts = ctx instanceof CrewError ? ctx : caught(() => builderFacts(ctx, loadConfig(ctx)));
+    if (facts instanceof CrewError && !(ctx instanceof CrewError)) process.stderr.write(`crew: ${ctx.slug}'s settings could not be read, so its checks are not shown.\n${facts.message}\n`);
+    print(builderRoleText(text, facts instanceof CrewError ? null : facts, sections(readMachinePlaybook()), project));
   },
 
   /** Prints a template to write from, `crew template task|question|import`, or the workflow that watches a project, `watch`. */
@@ -3247,6 +3334,10 @@ Manager
                                          waits for, or a worker cannot do it as it is: then as a draft, and it says why
                                          --ready: refuse it then, and file nothing
                                          --job: work that ends in a reviewed report, not a pull request
+  task --here --title T --body-file F [--thread T]
+                                         this chat builds it itself, with the owner ("role builder"): filed as in progress, and
+                                         no worker starts on it. --thread: the chat, where T3 Code does not tell
+  claim <issue> --here [--thread T]      the same for a task that is on the board; again: this folder is that chat's
   import <file.json> [--update] [--draft] [--dry-run]
                                          many tasks at once, referring to each other by key; ready or a draft as "task"
   ready <issue...> [--force]             a draft becomes startable; refused while a criterion needs more than a worker
@@ -3333,6 +3424,8 @@ Worker and reviewer
   wait <task> [--on 45] --reason "..."        a rework that can only wait: give the place back; the same pull request goes on
                                               once the issue or pull request named is closed
   submit <task> [--also 13,14] --title T --body-file F   (again after rework: submit <task> [--also 13,14] --comment-file F)
+                                                         --task-file F, only from a chat with the owner ("task --here"): the
+                                                         task's text as it was agreed, which the reviewer holds the work to
   verdict <pr> --sha S --approve|--reject --body-file F
   report <job> --result done|failed --body-file F        hand a job in
   verdict --job <issue> --approve|--reject --body-file F
