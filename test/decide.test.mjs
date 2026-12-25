@@ -13,7 +13,7 @@ after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.CREW_HOME = join(dir, 'home');
 const { PRELOAD, logged, written } = await import('../testing/fake-github.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
-const { NEVER_DECIDED, neverNamed, undoOf, undoProblem, withUndo } = await import('../lib/decide.mjs');
+const { NEVER_DECIDED, neverNamed, undoOf, undoProblem, withUndo, yesOf } = await import('../lib/decide.mjs');
 const { DEFAULT_CONFIG, configProblems, decideAfter, marker, parseFields, setDependsOn } = await import('../lib/model.mjs');
 const { plan } = await import('../lib/plan.mjs');
 const { boardView } = await import('../lib/overview.mjs');
@@ -201,6 +201,25 @@ test('one a manager left to the owner is not planned again, and a paused project
 });
 
 // ---- the board -----------------------------------------------------------------------------------------------------
+
+test('a yes to a list answers only a question that names an option, can be undone and names nothing of the never-list', () => {
+  const yes = (recommended, more = '') => yesOf({ title: 'Which word?', body: `## Options\n\n1. **Theme**: a.\n2. **Look**: b.\n${more}\n## Recommended\n\n${recommended}\n\n## Can it be undone\n\nYes: change it back.\n` });
+  for (const text of ['Option 2, because it is short.', '**Option 1**, since.', 'Theme, because.', 'Option A.']) assert.equal(yes(text).yes, true, text);
+  for (const text of ['', 'None: your taste.', 'Option 1 or 2, both work.', 'Option <n>, because <one sentence>.', 'No option is better.', '<!-- Option 1 -->']) assert.equal(yes(text).yes, false, text);
+  // Options of which one name begins other words, or another option's name.
+  const among = (options, recommended) => yesOf({ title: 'Which?', body: `## Options\n\n${options.map((o, i) => `${i + 1}. **${o}**: x.`).join('\n')}\n\n## Recommended\n\n${recommended}\n\n## Can it be undone\n\nYes: change it back.\n` }).yes;
+  const cases = [
+    [['Yes', 'No'], ['No, because it is short.', 'Yes.', '**No**', 'No - it is short.', 'Option 2 (No), because it is short.', 'Yes, because there is no cost.'], ['None: it is your taste.', 'No option is better.', 'Nothing to recommend, both work.', 'Not sure, this is your call.', 'None.', 'Nothing.', 'No idea.', 'Yes, no.', 'Option 3.', 'Yes or no.']],
+    [['Theme', 'Look'], ['Theme, because.', 'Option 2, because it is short.', 'Look since it is short.', 'Option 1: Theme.'], ['Theme or Look, both work.', 'Theme or Look.', 'Theme/Look.', 'Theme, or else Look.', 'Themes.', 'Option 1 if you like short words, option 2 otherwise.', 'Option 1, unless you mind.', 'Option 1, option 2 is fine too.', 'Options 1 and 2.', 'Option 1, or Look.']],
+    [['Look', 'Look away'], ['Look away, because it is short.', 'Look, because it is short.'], ['Look at both.']],
+  ];
+  for (const [options, good, bad] of cases) {
+    for (const text of good) assert.equal(among(options, text), true, text);
+    for (const text of bad) assert.equal(among(options, text), false, text);
+  }
+  assert.match(yes('Option 1.', '3. **Buy it**: 20 euros.\n').why, /money/);
+  assert.equal(yesOf({ title: 'x', body: '' }).yes, false);
+});
 
 test('the board shows what crew decided before anything else, and when it will decide what is open', () => {
   const s = { ...snap({ asks: shown(20) }), repo: 'acme/tools' };

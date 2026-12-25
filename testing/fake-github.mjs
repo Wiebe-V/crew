@@ -198,6 +198,7 @@ function graphql(b, args, input) {
     if (b.limited) errors.push({ type: 'FORBIDDEN', path: ['repository', 'ref', 'target', 'statusCheckRollup', 'contexts', 'nodes', 0], message: 'Resource not accessible by personal access token' });
   } else if (op === 'AfterMergeHistory') repository.ref = { target: { history: { nodes: b.history ?? [{ oid: sha, messageHeadline: 'x', status: null }] } } };
   else if (op === 'RoundIssues') repository.issues = { nodes: b.issues.filter((i) => (i.state ?? 'OPEN') === 'OPEN' && i.labels.includes('manager-rounds')).map(node) };
+  else if (op === 'OpenQuestions') repository.issues = { nodes: b.issues.filter((i) => (i.state ?? 'OPEN') === 'OPEN' && i.labels.includes('needs-owner')).map(node).map((i) => ({ ...i, comments: { nodes: i.comments.nodes.map((c, k) => ({ ...c, databaseId: idOf(i.number, c, k) })) } })) };
   else if (op === 'SignIssues') repository.issues = { nodes: b.issues.filter((i) => (i.state ?? 'OPEN') === 'OPEN' && i.labels.includes('sign-of-life')).map(node) };
   else if (op === 'ReadySince') {
     for (const [, k, n] of query.matchAll(/\b([td])(\d+): issue/g)) {

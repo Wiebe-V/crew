@@ -175,7 +175,7 @@ To let a chat outside any project know that crew exists, run `crew install-skill
 
 [T3 Code](https://t3.codes) is not needed. With it you also get:
 
-- **Threads to look at.** The engine is a thread of its own, and so is each worker and reviewer it starts. Questions for you arrive as a thread.
+- **Threads to look at.** The engine is a thread of its own, and so is each worker and reviewer it starts. All open questions of a project are in one thread, "Questions for you", and its last message lists every one that is still open. "Yes to all" takes the recommended option of those that need no more than that; money, going live and what cannot be undone you always answer one by one.
 - **[A second machine](#a-second-machine)** for workers and reviewers.
 
 Install crew as above, with the skill, and say to your agent in any chat: "start a new crew project called demo, it should …". It runs `crew new` or `crew init`, which then say what is left, and sets up the engine thread as [`roles/setup.md`](roles/setup.md) describes. `crew run` can do the engine's work there too: see [Who runs a project](#who-runs-a-project).

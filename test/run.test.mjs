@@ -33,7 +33,7 @@ async function carry(action, { fails = () => null, says = {} } = {}) {
     if (why) throw typeof why === 'string' ? new CrewError(why) : why;
     return value;
   };
-  const usual = { start: { ref: 'agent-1', thread: 'thread-1' }, look: { state: 'working' }, message: { ref: 'run-2' }, stop: {}, stopStarted: {}, openThread: { thread: 'thread-1' }, ungroup: {}, settle: {}, load: '{"attic-box":null}' };
+  const usual = { start: { ref: 'agent-1', thread: 'thread-1' }, look: { state: 'working' }, message: { ref: 'run-2' }, stop: {}, stopStarted: {}, openThread: { thread: 'thread-1' }, questionChat: { thread: 'thread-1' }, ungroup: {}, settle: {}, load: '{"attic-box":null}' };
   const agents = Object.fromEntries(Object.keys(usual).map((name) => [name, (given) => answer(name, given, says[name] ?? usual[name])]));
   const done = await carryOut(Array.isArray(action) ? action : steps(action), {
     agents,
@@ -231,12 +231,15 @@ test('after-merge: reserve, brief, start, record; a failed start is recorded as 
 
 // ---- threads: questions, decisions, rounds --------------------------------------------------------------------------------
 
-test('ask-owner: reserve, brief, open, ungroup, record; the questions are handed back when no thread opens', async () => {
+test('ask-owner: reserve, brief, put in the chat, ungroup, record; the questions are handed back when that fails', async () => {
   const action = { do: 'ask-owner', questions: [{ issue: 30, title: 'a' }, { issue: 31, title: 'b' }] };
-  assert.deepEqual((await carry(action)).calls, ['asked 30 31', 'brief inbox --start', ['openThread', { title: 'Questions for you · tools', message: 'Read your brief.' }], ['ungroup', { threadId: 'thread-1' }], 'asked 30 31 --thread thread-1']);
-  assert.deepEqual(names((await carry(action, on('openThread', 'no'))).calls), ['asked 30 31', 'brief inbox --start', 'openThread', 'asked --clear 30 31']);
+  assert.deepEqual((await carry(action)).calls, ['asked 30 31', 'brief inbox --start', ['questionChat', { title: 'Questions for you · tools', message: 'Read your brief.' }], ['ungroup', { threadId: 'thread-1' }], 'asked 30 31 --thread thread-1']);
+  assert.deepEqual(names((await carry(action, on('questionChat', 'no'))).calls), ['asked 30 31', 'brief inbox --start', 'questionChat', 'asked --clear 30 31']);
+  // Those shown before are listed there again, and recorded as in that chat.
+  const more = await carry({ ...action, chats: ['t9'], also: [28, 29] });
+  assert.deepEqual([more.calls[2][1].chats, more.calls.at(-1)], [['t9'], 'asked 30 31 --thread thread-1 --also 28,29']);
   // A model of its own, when the settings have one for these chats.
-  const own = stepsOf(action, { ...env, models: { ...models, questions: { provider: 'q', model: 'm', effort: 'low' } } }).find((s) => s.agent === 'openThread');
+  const own = stepsOf(action, { ...env, models: { ...models, questions: { provider: 'q', model: 'm', effort: 'low' } } }).find((s) => s.agent === 'questionChat');
   assert.deepEqual(own.with.modelSelection, { instanceId: 'q', model: 'm', options: { effort: 'low' } });
   // One that stays in its group is asked all the same.
   assert.equal(names((await carry(action, on('ungroup', 'no'))).calls).at(-1), 'asked 30 31 --thread thread-1');
@@ -279,8 +282,8 @@ test('a reservation that is there already is not made again: its agent is found 
   assert.deepEqual(names((await carry({ do: 'review', pr: 40, issue: 12, title: 'x', reserved })).calls), ['brief reviewer 40 --start', 'start', 'review-start 40 --ref agent-1 --thread thread-1']);
   assert.deepEqual(names((await carry({ do: 'after-merge', sha: SHA, reserved })).calls)[0], `brief after-merge --sha ${SHA} --start`);
   // A thread has no key to be found by, so it is reserved anew and the call gets what it takes to look for it.
-  const { calls } = await carry({ do: 'ask-owner', questions: [{ issue: 30 }], lapsed: [reserved], known: ['t1'] });
-  assert.deepEqual([calls[0], calls[2][1]], ['asked 30', { title: 'Questions for you · tools', message: 'Read your brief.', lapsed: [reserved], known: ['t1'] }]);
+  const { calls } = await carry({ do: 'decide', questions: [{ issue: 30 }], lapsed: [reserved], known: ['t1'] });
+  assert.deepEqual([calls[0], calls[2][1]], ['decide start 30', { title: 'Deciding for you · tools', modelSelection: { instanceId: 'p', model: 'w', options: { effort: 'high' } }, message: 'Read your brief.', lapsed: [reserved], known: ['t1'] }]);
 });
 
 // ---- actions that start nothing -----------------------------------------------------------------------------------------

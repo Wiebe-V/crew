@@ -462,6 +462,10 @@ test('nothing is done about an agent on another machine', async () => {
   for (const [call, given] of Object.entries(calls)) await assert.rejects(async () => agents[call](given), isCrewError(/another machine/), call);
 });
 
+test('questions are never put in a chat here, since nobody could answer them', async () => {
+  await assert.rejects(agents.questionChat({ title: 'Questions for you · tools', message: 'x' }), isCrewError(/wait on the board/));
+});
+
 test('load gives this machine only, and ungroup does nothing', async () => {
   const load = { at: 'now', memoryAvailableGb: 4 };
   assert.deepEqual(JSON.parse(await claudeAgents({ ...options, measure: () => load }).load({ machines: [{ host: 'main machine' }] })), { 'main machine': load });

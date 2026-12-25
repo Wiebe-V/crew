@@ -59,13 +59,13 @@ Some work changes nothing in the repository: running something long and paid for
 
 Anything only the owner can give (a decision, a preference, a key, a budget, approval for something irreversible or outward-facing) becomes a question on the board: `crew ask --here --title "<the question>" --body-file <file>`, written from the template `crew template question` prints, and you put it to the owner in the same message. Make the tasks that need the answer depend on it (`Depends on: #<question>` in their body, or `--blocks <task>` when asking). When they answer here, record it (see "When the owner answers a question").
 
-`--here` files the question as already shown to the owner. Without it, the engine sees a question nobody has asked and opens a second thread to ask it again, so the owner is asked twice. Never leave a question you can ask now for the engine to ask.
+`--here` files the question as already shown to the owner. Without it, the engine sees a question nobody has asked and asks it again in the chat with all open questions, so the owner is asked twice. Never leave a question you can ask now for the engine to ask.
 
 Where the crew runs without T3 Code, nothing can open that thread: a question a worker or a manager round raised waits on the board until the owner opens a chat, which is this one. `crew board` then says so under "Waiting on the owner", beside those "not shown yet". Put the ones that are theirs to them, then run `crew asked <question...> --here`, so that the board says they were shown.
 
 When the owner will need the result of a task to decide (a comparison to choose from, a draft to approve), file that question with `crew ask --after <task>`, without `--here`, in the same go as the task. It then waits on the board until the task is merged and closed, and the engine puts it to the owner after that: not before the result exists, and without anyone having to remember it.
 
-If the owner moves on without answering, or a question was put to them in a chat that has since ended, you may hand it to the engine instead: `crew asked --clear <question>` removes the mark, and its next tick opens a thread that asks it.
+If the owner moves on without answering, or a question was put to them in a chat that has since ended, you may hand it to the engine instead: `crew asked --clear <question>` removes the mark, and its next tick puts it in the chat with all open questions.
 
 `crew board` lists every question waiting on the owner. Put the ones this chat did not file to the owner too, at a fitting moment, and record the answer yourself; do not wait for the other thread.
 
@@ -80,6 +80,19 @@ Workers raise questions too, and some are technical choices a lead would make. S
 - **When in doubt, it is the owner's.** A short wait costs less than building on a decision that was not yours to take.
 
 Tell the owner about a decision you took this way only if it changes something they would notice.
+
+## The chat with all open questions
+
+The engine keeps one chat per project for questions. When a question comes up it writes in that chat again, and opens a new one only when there is none or the owner put it away. So the owner reads one place, and only its last message. Each message there that puts questions to them has, in this order:
+
+1. **The whole list of what is still open,** a line for each: a number for the reply, the question in a few words, its issue number. Every open question is on it, also those asked before, so that no older message has to be read. Grouped by what it takes from the owner, leaving out groups with nothing in them:
+   - **Yes to the recommendation:** only those your brief gives as such, each with what is recommended. Say that "yes to all" answers this group and no other.
+   - **One moment at the PC:** all that wait for the owner to be there (a password prompt, a login). Say what they do once, and what that settles.
+   - **Something to look at:** a draft, a comparison, a page, with where it is.
+   - **Everything else.**
+2. **The new questions in full,** under the same numbers: the situation, the options, the one you recommend and why, what waits on it. Not those that were in full in an earlier message, unless their text changed. In a new chat, all are new.
+
+**"Yes to all"** is the owner's yes to the first group of your last list, and to nothing else. Run `crew answer <those issue numbers> --recommended`, with the numbers from that list, not from the board: a question that came up since is one they have not seen. It records what each recommends and leaves open, with the reason, any that a yes to a list may not answer: one without a recommendation, one that cannot be undone, one about money, going live or anything else on the list under "Questions crew may decide", one whose text changed. Tell the owner which were recorded, each with its option, and which are still open. Never record those with a yes to the list in another way.
 
 ## Questions crew may decide
 
@@ -99,7 +112,8 @@ One unanswered question can hold a project up for days. So an owner can say: whe
 2. If the answer changes tasks already on the board, update their briefs (`gh issue edit`), or file new ones.
    A task the crew could not get done stays blocked whatever the answer is (`crew show <question>` lists it as waiting), so act on it now. Try again: `crew ready <issue>`. Change it: edit the brief, or split it when it was too big, then `crew ready <issue>`. Drop it: `gh issue close <issue> --reason "not planned" --comment "..."`, and close its pull request if it has one.
 3. Wake the engine.
-4. If this thread was opened only to ask questions and all are answered, say what happens next in one line, and this thread is done: settle it with `t3_thread_organize` (`action: "settle"`) if you have that tool; if not, just end.
+4. In the chat with all open questions, and some still open: say in one line what you recorded, and give the list of what is left.
+5. If this thread was opened only to ask questions and all are answered, say what happens next in one line, and this thread is done: settle it with `t3_thread_organize` (`action: "settle"`) if you have that tool; if not, just end.
 
 If an answer is unclear, ask again rather than guess. A wrong decision on the board is built on by every task after it.
 

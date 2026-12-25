@@ -113,6 +113,7 @@ function world(kind, { far = false, sidebar = false, deaf = 0 } = {}) {
     }
     if (what === 'thread' && verb === 'show') return ok({ thread: { status: 'running', pendingRequestCount: 0 }, messages: [] });
     if (what === 'thread' && verb === 'list') return ok(threads);
+    if (what === 'thread' && verb === 'send') return ok({});
     if (what === 'environment' && verb === 'list') return ok([{ environmentId: 'env-1', status: 'reachable' }]);
     throw new Error(`Not a call of this test: ${args.join(' ')}`);
   };

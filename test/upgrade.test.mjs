@@ -38,6 +38,7 @@ function fakeVersion(broken = {}) {
     if (cmd === 'task') return ok({ issue: (on[args.includes('--job') ? 'job' : 'task'] = next++) });
     if (cmd === 'ask') return ok({ question: (on[args.includes('--undo') ? 'undoable' : 'question'] = next++) });
     if (cmd === 'decide') return ok({ left: Number(a) });
+    if (cmd === 'answer') return ok({ recorded: [{ question: Number(a) }] });
     if (cmd === 'asked') return ok({ onBoard: [Number(a)] });
     if (cmd === 'submit') return ok({ pr: `https://example.test/pull/${(on.pr = next++)}` });
     if (cmd === 'verdict' && a !== '--job') on.approved = true;
@@ -341,6 +342,7 @@ if (cmd === 'next') ok({ actions: get('approved') ? [{ do: 'merge', pr: 4 }] : g
 if (cmd === 'release') ok({ released: Number(a) });
 if (cmd === 'update-branch') ok({ updated: false });
 if (cmd === 'decide') ok({ left: Number(a) });
+if (cmd === 'answer') ok({ recorded: [{ question: Number(a) }] });
 if (cmd === 'asked') ok({ onBoard: [Number(a)] });
 if (cmd === 'wait') ok({ waiting: Number(a), state: 'blocked' });
 if (cmd === 'escalate') ok({ escalated: Number(a), state: 'blocked' });

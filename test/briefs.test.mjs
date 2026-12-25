@@ -6,7 +6,7 @@ import { KIT, engineThreadTitle, inboxBrief } from '../lib/briefs.mjs';
 test('the inbox brief has the manager sort questions before putting them to the owner', () => {
   const text = inboxBrief({ slug: 'o/r' }, [{ number: 7, title: 'Which colour?' }]);
   assert.match(text, /#7 Which colour\?/);
-  assert.match(text, /3\. Sort the questions first/);
+  assert.match(text, /3\. Sort the questions that are new in this chat/);
   assert.match(text, /put only the owner's questions to them/);
   assert.match(text, /If none are the owner's, say so in one line, and this thread is done: settle it/);
 });

@@ -537,19 +537,22 @@ test('for the program after-merge steps go on with their reservation, those of a
   assert.deepEqual(of(am('blocked', left)), action);
 });
 
-test('for the program a round and questions say after which reservations their thread may be open, apart from new ones', () => {
+test('for the program a round and a decision say after which reservations their thread may be open, apart from new ones', () => {
   const round = (rounds) => forProgram([{ do: 'round' }], { ...snap({}), rounds })[0].lapsed;
   const begun = (minutes) => ({ reserved: true, at: ago(minutes) });
   assert.equal(round({ runs: [], done: [] }), undefined);
   assert.deepEqual(round({ runs: [begun(80), begun(40)], done: [] }), [ago(80), ago(40)]);
   assert.equal(round({ runs: [begun(40), { begun: ago(40), thread: 't', at: ago(39) }], done: [] }), undefined);
   assert.deepEqual(round({ runs: [begun(80), begun(40)], done: [{ at: ago(60) }] }), [ago(40)]);
-  const ask = { do: 'ask-owner', questions: [{ issue: 5 }, { issue: 6 }, { issue: 7 }, { issue: 8 }] };
-  const asks = { 5: [begun(90), { thread: 'T5', at: ago(89) }, begun(41)], 6: [begun(40)], 8: [{ here: true, at: ago(9) }] };
-  assert.deepEqual(forProgram([ask], snap({ asks })), [
-    { do: 'ask-owner', questions: [{ issue: 5 }, { issue: 6 }], lapsed: [ago(41), ago(40)], known: ['T5'] },
-    { do: 'ask-owner', questions: [{ issue: 7 }, { issue: 8 }] },
+  const several = { do: 'decide', questions: [{ issue: 5 }, { issue: 6 }, { issue: 7 }] };
+  const decides = { 5: { starts: [begun(90), { thread: 'T5', at: ago(89) }, begun(41)] }, 6: { starts: [begun(40)] } };
+  assert.deepEqual(forProgram([several], { ...snap({}), decides }), [
+    { do: 'decide', questions: [{ issue: 5 }, { issue: 6 }], lapsed: [ago(41), ago(40)], known: ['T5'] },
+    { do: 'decide', questions: [{ issue: 7 }] },
   ]);
+  // There is one chat for questions, which is looked for each time: they are never taken apart.
+  const ask = { do: 'ask-owner', questions: [{ issue: 5 }, { issue: 6 }] };
+  assert.deepEqual(forProgram([ask], snap({ asks: { 5: [begun(41)] } })), [ask]);
   const decide = { do: 'decide', questions: [{ issue: 5 }] };
   const decided = (...starts) => forProgram([decide], { ...snap({}), decides: { 5: { starts } } });
   assert.deepEqual(decided(begun(30)), [{ ...decide, lapsed: [ago(30)], known: [] }]);
@@ -626,7 +629,7 @@ test('a blocked task with an open pull request is left alone', () => {
 
 test('new questions are put to the owner once', () => {
   const p = plan(snap({ issues: [question(5), question(6, true), question(7)] }), cfg());
-  assert.deepEqual(p.actions, [{ do: 'ask-owner', questions: [{ issue: 5, title: 'question 5' }, { issue: 7, title: 'question 7' }] }]);
+  assert.deepEqual(p.actions, [{ do: 'ask-owner', also: [6], questions: [{ issue: 5, title: 'question 5' }, { issue: 7, title: 'question 7' }] }]);
   assert.equal(p.queue.waitingOnOwner, 3);
 });
 
@@ -720,8 +723,12 @@ test('a question reserved by `crew asked` refuses a second reservation, and take
 test('a question reservation whose thread was never recorded is free after the time limit, and asked again', () => {
   const asks = { 5: [{ reserved: true, at: ago(ASK_RESERVATION_MINUTES + 1) }], 6: [{ reserved: true, at: ago(1) }], 7: [{ thread: 'th-7', at: ago(600) }] };
   assert.equal(questionHolder({ labels: ['needs-owner', 'asked'], asks: asks[5] }, T), null);
-  const p = plan(snap({ issues: [question(5, true), question(6, true), question(7, true)], asks }), cfg());
-  assert.deepEqual(p.actions, [{ do: 'ask-owner', questions: [{ issue: 5, title: 'question 5' }] }]);
+  const issues = [question(5, true), question(6, true), question(7, true)];
+  // Another turn may be opening the chat for #6 now, so #5 waits for that.
+  const waits = plan(snap({ issues, asks }), cfg());
+  assert.deepEqual([waits.actions, waits.heartbeat, waits.questionChats], [[], 'run', undefined]);
+  const p = plan(snap({ issues, asks: { ...asks, 6: [{ here: true, at: ago(1) }] } }), cfg());
+  assert.deepEqual(p.actions, [{ do: 'ask-owner', chats: ['th-7'], also: [6, 7], questions: [{ issue: 5, title: 'question 5' }] }]);
   assert.match(p.notes.join(' '), /no thread was recorded .* asked again: #5/);
 });
 
