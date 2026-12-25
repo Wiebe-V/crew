@@ -2,7 +2,7 @@
 // as, and that the App's key, its signed request and its token show up nowhere.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
+import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,12 +14,17 @@ after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged, written } = await import('../testing/fake-github.mjs');
+const { APP_NEEDS } = await import('../lib/app.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { marker } = await import('../lib/model.mjs');
+const { RULESET_NAME } = await import('../lib/setup.mjs');
 
 const TOKEN = 'ghs_42_madeuptokenofanhour';
 const SHA = 'b'.repeat(40);
-const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+const TOKEN_2 = 'ghs_43_madeuptokenofanhour';
+const newKey = () => generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+const { privateKey, publicKey } = newKey();
+const other = newKey();
 const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
 const user = (login) => ({ __typename: 'User', login });
 const bot = (login) => ({ __typename: 'Bot', login });
@@ -40,13 +45,18 @@ const board = (status, comments, more = []) => ({
 });
 
 // Stands in for GitHub's answer to the App's own requests, beside testing/fake-github.mjs for `gh`. What the App shows GitHub is logged, so that the
-// tests can look for it everywhere else.
+// tests can look for it everywhere else; what it asked is in a file beside that. The token names the App it is of.
 const preload = `
 import { appendFileSync } from 'node:fs';
 globalThis.fetch = async (url, opts) => {
-  appendFileSync(process.env.FAKE_SIGNED, opts.headers.Authorization.slice(7) + '\\n');
+  const jwt = opts.headers.Authorization.slice(7);
+  appendFileSync(process.env.FAKE_SIGNED, jwt + '\\n');
   if (process.env.FAKE_REFUSE) return { ok: false, status: 401, json: async () => ({ message: 'Bad credentials' }) };
-  return { ok: true, status: 201, json: async () => ({ token: '${TOKEN}' }) };
+  const id = JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url')).iss;
+  const path = url.replace('https://api.github.com', '');
+  appendFileSync(process.env.FAKE_SIGNED + '.asked', JSON.stringify({ id, path, body: opts.body }) + '\\n');
+  const said = path === '/app' ? { slug: id === '42' ? 'acme-crew' : 'acme-second' } : path.endsWith('/access_tokens') ? { token: 'ghs_' + id + '_madeuptokenofanhour' } : { permissions: ${JSON.stringify(APP_NEEDS)}, repository_selection: 'selected' };
+  return { ok: true, status: 200, json: async () => said };
 };
 `;
 const file = (name, text) => {
@@ -55,6 +65,9 @@ const file = (name, text) => {
 };
 const hook = file('preload.mjs', preload);
 const keyFile = file('app-key.pem', privateKey);
+const FIRST = { slug: 'acme-crew', id: 42, keyFile, projects: { 'acme/tools': { installation: 7 } } };
+/** The machine's other App, on a project of its own; `former` names the Apps that one had before. */
+const secondApp = (former) => ({ slug: 'acme-second', id: 43, keyFile: file('second.pem', other.privateKey), projects: { 'acme/shop': { installation: 8, ...(former ? { former } : {}) } } });
 const verdictFile = file('verdict.md', 'Every criterion holds.');
 const folder = join(dir, 'a project');
 mkdirSync(folder);
@@ -66,7 +79,7 @@ function machine(from, { app = true, env: more = {} } = {}) {
   const name = `machine ${(machines += 1)}`;
   const home = join(dir, name);
   mkdirSync(home);
-  if (app) writeFileSync(join(home, 'defaults.json'), JSON.stringify({ machine: { app: { slug: 'acme-crew', id: 42, keyFile, projects: { 'acme/tools': { installation: 7 } } } } }));
+  if (app) writeFileSync(join(home, 'defaults.json'), JSON.stringify({ machine: { app: app === true ? FIRST : app } }));
   const log = join(dir, `${name}.log`);
   const signed = join(dir, `${name}.signed`);
   const { GH_TOKEN: _own, GITHUB_TOKEN: _too, ...clean } = process.env;
@@ -79,7 +92,9 @@ function machine(from, { app = true, env: more = {} } = {}) {
   };
   const m = {
     calls,
+    home,
     signed: () => lines(signed),
+    asked: () => lines(`${signed}.asked`).map((l) => JSON.parse(l)),
     // Writes, as `<who> <what>`, in order.
     writes: () => calls().filter(written).map((x) => `${x.as} ${what(x)}`),
     run: (...args) =>
@@ -237,6 +252,90 @@ describe('a project with crew\'s own App, end to end', { concurrency: 3 }, () =>
   });
 });
 
+/** Whether a request was signed with the key `pem` is the public half of. */
+const signedWith = (jwt, pem) => {
+  const [head, body, signature] = jwt.split('.');
+  return createVerify('RSA-SHA256').update(`${head}.${body}`).verify(pem, signature, 'base64url');
+};
+
+describe('a machine with two Apps, each on a project of its own', { concurrency: 3 }, () => {
+  const SHOP = ['--repo', 'acme/shop'];
+  /** One board, which the stand-in for GitHub gives for either project. */
+  const either = () => board({ state: 'PENDING', creator: OWN }, [reviewer(OWN)]);
+  const token = (id, installation, repo) => ({ id: String(id), path: `/app/installations/${installation}/access_tokens`, body: JSON.stringify({ repositories: [repo] }) });
+
+  test('a command acts as the App of its project, with that one\'s key and installation, and no other', async () => {
+    const of = async (args) => {
+      const m = machine(either(), { app: [FIRST, secondApp()] });
+      okay(await m.run('next', ...args));
+      return { asked: m.asked(), jwts: m.signed(), as: new Set(m.calls().filter((x) => x.as !== 'login').map((x) => x.app)) };
+    };
+    const [tools, shop] = await Promise.all([of([]), of(SHOP)]);
+    assert.deepEqual([tools.asked, [...tools.as]], [[token(42, 7, 'tools')], ['42']]);
+    assert.deepEqual([shop.asked, [...shop.as]], [[token(43, 8, 'shop')], ['43']]);
+    assert.deepEqual([signedWith(tools.jwts[0], publicKey), signedWith(tools.jwts[0], other.publicKey)], [true, false]);
+    assert.deepEqual([signedWith(shop.jwts[0], publicKey), signedWith(shop.jwts[0], other.publicKey)], [false, true]);
+  });
+
+  test('crew overview reads each project as its own App and shows the limits of each', async () => {
+    const m = machine(either(), { app: [FIRST, secondApp()] });
+    mkdirSync(join(m.home, 'projects'));
+    for (const name of ['tools', 'shop']) writeFileSync(join(m.home, 'projects', `acme__${name}.json`), JSON.stringify({ repo: `acme/${name}` }));
+    const data = okay(await m.run('overview', '--json'));
+    assert.deepEqual(data.projects.map((p) => [p.repo, p.error]), [['acme/shop', null], ['acme/tools', null]]);
+    assert.deepEqual(data.limits.map((l) => l.of), ['login', 'acme-second on acme', 'acme-crew on acme']);
+    assert.deepEqual(m.asked(), [token(43, 8, 'shop'), token(42, 7, 'tools')]);
+    assert.deepEqual(m.signed().map((jwt, i) => signedWith(jwt, [other.publicKey, publicKey][i])), [true, true]);
+    // Every call names its repository, and is made as that one's App.
+    const about = (x) => (/acme\/shop|name=shop/.test(x.args.join(' ')) ? '43' : '42');
+    const asApp = m.calls().filter((x) => x.as !== 'login');
+    assert.deepEqual(asApp.filter((x) => x.app !== about(x)), []);
+    assert.deepEqual(new Set(asApp.map((x) => x.app)), new Set(['42', '43']));
+  });
+
+  test('a repository under two Apps stops every command, by the name of the repository', async () => {
+    const m = machine(either(), { app: [FIRST, { ...secondApp(), projects: { 'Acme/Tools': { installation: 8 } } }] });
+    for (const command of ['next', 'where']) {
+      const r = await m.run(command);
+      assert.equal(r.code, 1);
+      assert.match(r.err, /names acme\/tools under two Apps/);
+    }
+    assert.deepEqual(m.calls(), []);
+  });
+
+  test('on a project that moved, a task the former App started is still at work; where it is not named, nobody is', async () => {
+    const shop = { ...board({}, []), prs: [], issues: [issue(4, ['task', 'in-progress'], { comments: [said(OWN, 'NONE', 5, 'run', { role: 'worker', ref: 'w1', thread: 't1' })] })] };
+    const running = async (former) => okay(await machine(shop, { app: [FIRST, secondApp(former)] }).run('board', '--json', ...SHOP));
+    const [named, not] = await Promise.all([running(['acme-crew']), running()]);
+    // The worker's start, as the marker says it.
+    assert.deepEqual([named, not].map((b) => b.capacity.counts.recent.map((r) => r.role)), [['worker'], []]);
+  });
+
+  test('a review status by the former App merges nothing, whether it is named or not', async () => {
+    for (const former of [['acme-crew'], undefined]) {
+      const m = machine(board({ state: 'SUCCESS', creator: OWN }, []), { app: [FIRST, secondApp(former)] });
+      const [p, merge] = await Promise.all([m.run('next', ...SHOP), m.run('merge', '40', ...SHOP)]);
+      assert.deepEqual(okay(p).actions.map((a) => a.do), ['review']);
+      assert.equal(okay(merge).merged, false);
+    }
+  });
+
+  test('crew protect --app and crew doctor go by the id of the project\'s own App', async () => {
+    const rule = (id) => ({ id: 1, name: RULESET_NAME, enforcement: 'active', rules: [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'crew/review', integration_id: id }] } }] });
+    const shop = (id) => ({ ...board({}, []), prs: [], rulesets: [rule(id)] });
+    const at = (id) => machine(shop(id), { app: [FIRST, secondApp(['acme-crew'])] });
+    const moving = at(42);
+    assert.equal(okay(await moving.run('protect', '--app', ...SHOP)).reviewStatusFrom, 'GitHub App 43');
+    const sent = moving.calls().find((x) => x.args.includes('PUT'));
+    assert.match(sent.input, /"context":"crew\/review","integration_id":43/);
+    const [before, after] = await Promise.all([at(42).run('doctor', ...SHOP), at(43).run('doctor', ...SHOP)]);
+    const about = (r) => okay(r).problems.filter((p) => /review status/.test(p));
+    assert.deepEqual(about(before), ["GitHub takes the review status only from the GitHub App with id 42, and this project's is acme-second, id 43, so nothing merges. Run `crew protect --app`."]);
+    assert.deepEqual(about(after), []);
+    assert.deepEqual([okay(after).app.slug, okay(after).app.acts], ['acme-second', true]);
+  });
+});
+
 test('the private key, the signed request and the token are in no output, error, argument, comment or file', async () => {
   const leaky = machine(board({ state: 'PENDING', creator: OWN }, [reviewer(OWN), verdict(LOGIN, 'OWNER')]), { env: { FAKE_LEAK: '1' } });
   const failed = await leaky.run('merge', '40', '--timing');
@@ -248,13 +347,13 @@ test('the private key, the signed request and the token are in no output, error,
   for (const command of ['where', 'next', 'doctor']) assert.match((await pasted.run(command)).err, /holds the private key itself/);
 
   const filesIn = (path) => (statSync(path).isDirectory() ? readdirSync(path).flatMap((f) => filesIn(join(path, f))) : [path]);
-  const keyLines = privateKey.trim().split('\n').slice(1, -1);
+  const keyLines = [privateKey, other.privateKey].flatMap((k) => k.trim().split('\n').slice(1, -1));
   assert.ok(every.length > 10);
   for (const [i, { args, out, err, home, log, signed }] of every.entries()) {
     const jwts = existsSync(signed) ? readFileSync(signed, 'utf8').trim().split('\n') : [];
     const shown = [out, err, existsSync(log) ? readFileSync(log, 'utf8') : ''];
     // The pasted key is in that machine's settings by the test's own hand.
     const written = filesIn(home).filter((f) => i < settings || !f.endsWith('defaults.json')).map((f) => readFileSync(f, 'utf8'));
-    for (const text of [...shown, ...written]) for (const secret of [TOKEN, ...jwts, ...keyLines]) assert.equal(text.includes(secret), false, `crew ${args.join(' ')}`);
+    for (const text of [...shown, ...written]) for (const secret of [TOKEN, TOKEN_2, ...jwts, ...keyLines]) assert.equal(text.includes(secret), false, `crew ${args.join(' ')}`);
   }
 });

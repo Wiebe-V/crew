@@ -44,7 +44,7 @@ test('a key file is read whatever ends its line, and a file that holds something
 
 test('a trial of a new version finds the keys where they are', () => {
   const settings = { machine: { maxAgents: 3, workerKeys: { 'acme/tools': 'k.txt' } } };
-  assert.deepEqual(trialDefaults(settings, null, readWorkerKeys(settings.machine.workerKeys, 'x', dir)), { machine: { minFreeGb: 0, workerKeys: { 'acme/tools': forward(join(dir, 'k.txt')) } } });
+  assert.deepEqual(trialDefaults(settings, [], readWorkerKeys(settings.machine.workerKeys, 'x', dir)), { machine: { minFreeGb: 0, workerKeys: { 'acme/tools': forward(join(dir, 'k.txt')) } } });
 });
 
 // ---- every call through lib/sh.mjs -----------------------------------------------------------------------------------
@@ -65,7 +65,7 @@ test('with the key in use gh and git both get it, in their environment only; wit
   assert.deepEqual(seen.map((s) => s.env), [undefined, undefined, undefined, undefined]);
   seen.length = 0;
   // Also where crew's own App would make the call.
-  setIdentity(() => 'ghs_apps');
+  setIdentity(() => ({ token: 'ghs_apps', app: 'acme-crew' }));
   useWorkerKey(KEY);
   try {
     await both();

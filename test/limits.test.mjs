@@ -63,6 +63,15 @@ const caught = async (fn) => {
 const QUERY = ['api', 'graphql', '-f', 'query=query X { viewer { login } }'];
 const REST = ['api', '-i', 'repos/acme/tools/issues'];
 
+test('two Apps on one account have limits of their own, apart from each other and from the login', () => {
+  const { gate, kept } = machine(() => HOURLY_REST);
+  gate.settle({ limit: 'core', headers: {} }, null, REST, 'acme-crew');
+  assert.equal(Object.keys(kept).length, 0, 'saved anew, not changed in place');
+  assert.throws(() => gate.check(REST, 'acme-crew'), LimitError);
+  gate.check(REST, 'acme-second');
+  gate.check(REST);
+});
+
 test('the hourly limit: the reset is taken from GraphQL\'s own field, never from rate_limit, and nothing is asked before it', async () => {
   for (const how of ['sync', 'async']) {
     const m = machine(() => HOURLY_GRAPHQL);
