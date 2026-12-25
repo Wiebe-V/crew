@@ -11,12 +11,12 @@ import { pathToFileURL } from 'node:url';
 const dir = mkdtempSync(join(tmpdir(), 'crew-run-real-'));
 after(async () => {
   await cleanupsDoneIn(dir);
-  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  await removeWhenFree(dir);
 });
 process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
-const { cleanupsDoneIn } = await import('../testing/cleanups-done.mjs');
+const { cleanupsDoneIn, removeWhenFree } = await import('../testing/cleanups-done.mjs');
 const { LINKED, fakeT3 } = await import('../testing/fake-t3.mjs');
 const { hostTag } = await import('../lib/hosts.mjs');
 const { KIT } = await import('../lib/briefs.mjs');

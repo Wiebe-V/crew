@@ -11,7 +11,7 @@ const dir = mkdtempSync(join(tmpdir(), 'crew-cleanup-queue-'));
 const home = join(dir, 'home');
 process.env.CREW_HOME = home;
 const { PRELOAD } = await import('../testing/fake-github.mjs');
-const { cleanupsDoneIn } = await import('../testing/cleanups-done.mjs');
+const { cleanupsDoneIn, removeWhenFree } = await import('../testing/cleanups-done.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { doCleanups, keepsFailing, leaveDue } = await import('../lib/cleanup-queue.mjs');
 const { STEP_FAILS } = await import('../lib/plan.mjs');
@@ -19,7 +19,7 @@ const { tryLock } = await import('../lib/run-lock.mjs');
 const { CrewError } = await import('../lib/sh.mjs');
 after(async () => {
   await cleanupsDoneIn(dir);
-  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  await removeWhenFree(dir);
 });
 
 const signs = () => (existsSync(join(home, 'cleanups')) ? readdirSync(join(home, 'cleanups')).sort() : []);

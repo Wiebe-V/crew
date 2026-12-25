@@ -4,7 +4,7 @@
 // `t3` anywhere. Everything lives in a throwaway folder.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -14,7 +14,7 @@ const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'crew-no-t3-')));
 process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged, noT3 } = await import('../testing/fake-github.mjs');
-const { cleanupsDone } = await import('../testing/cleanups-done.mjs');
+const { cleanupsDone, removeWhenFree } = await import('../testing/cleanups-done.mjs');
 const { KIT, roundBrief, scheduleStep, wakeStep } = await import('../lib/briefs.mjs');
 const { DEFAULT_CONFIG, marker } = await import('../lib/model.mjs');
 const { decisionOf, hostsForProgram, opensChats, plan, questionHolder, runnerOf, standAside, wayOf } = await import('../lib/plan.mjs');
@@ -198,7 +198,7 @@ function machine({ issues = [], config = {}, record = {}, settings = {}, t3 = fa
 after(async () => {
   for (const m of made) await until(() => m.ended(), () => 'the agents to end');
   await cleanupsDone(made.map((m) => m.home));
-  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+  await removeWhenFree(dir);
 });
 
 describe('crew without T3 Code', { concurrency: 3 }, () => {

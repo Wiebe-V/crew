@@ -1,6 +1,6 @@
 // The cleanup a tick asks for is done by a process that outlives the tick (lib/cleanup-queue.mjs). A test that ran one waits
 // here for it before its folders go: Windows does not delete a folder a program works in.
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tryLock } from '../lib/run-lock.mjs';
 
@@ -18,5 +18,20 @@ export async function cleanupsDone(homes) {
   }
 }
 
-/** The same for every machine whose folder lies right in `dir`. */
+/**
+ * Deletes a test's folder once the processes in it are gone: the one that did the cleanups, or found nothing to do, works in
+ * the made-up home folder for a moment longer. `maxRetries` of `rmSync` is no help there: Node 20 gives up at once on a
+ * folder that is in use (EBUSY), where later versions try again.
+ */
+export async function removeWhenFree(dir) {
+  for (const from = Date.now(); ; await new Promise((resolve) => setTimeout(resolve, 200))) {
+    try {
+      return rmSync(dir, { recursive: true, force: true });
+    } catch (e) {
+      if (!['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY'].includes(e.code) || Date.now() - from > 60_000) throw e;
+    }
+  }
+}
+
+/** `cleanupsDone` for every machine whose folder lies right in `dir`. */
 export const cleanupsDoneIn = (dir) => cleanupsDone(readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => join(dir, e.name)));

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -12,12 +12,12 @@ import { after, describe, test } from 'node:test';
 const dir = mkdtempSync(join(tmpdir(), 'crew-run-cli-'));
 after(async () => {
   await cleanupsDoneIn(dir);
-  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  await removeWhenFree(dir);
 });
 process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged } = await import('../testing/fake-github.mjs');
-const { cleanupsDone, cleanupsDoneIn } = await import('../testing/cleanups-done.mjs');
+const { cleanupsDone, cleanupsDoneIn, removeWhenFree } = await import('../testing/cleanups-done.mjs');
 const { fakeT3 } = await import('../testing/fake-t3.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { marker } = await import('../lib/model.mjs');

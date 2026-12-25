@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -14,7 +14,7 @@ const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'crew-switch-')));
 process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged, noT3 } = await import('../testing/fake-github.mjs');
-const { cleanupsDone } = await import('../testing/cleanups-done.mjs');
+const { cleanupsDone, removeWhenFree } = await import('../testing/cleanups-done.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { readMarkers } = await import('../lib/model.mjs');
 const { isWrite } = await import('../lib/writes.mjs');
@@ -138,7 +138,7 @@ function project(issues) {
 after(async () => {
   for (const m of made) await m.idle();
   await cleanupsDone(made.map((m) => m.home));
-  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+  await removeWhenFree(dir);
 });
 
 /** The usual machine has a worker at work on task 12, played by the test, and goes off. */
