@@ -7,9 +7,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { whenFree } from '../testing/when-free.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'crew-stay-'));
-after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+// What a killed `crew run` had started may live a moment longer, with a folder in here as its working folder. Windows then
+// refuses to remove that one, and Node 20 gives up at the first refusal of a folder, whatever `maxRetries` says.
+after(() => whenFree(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 })));
 process.env.CREW_HOME = join(dir, 'home');
 
 const { PRELOAD, logged } = await import('../testing/fake-github.mjs');

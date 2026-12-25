@@ -66,8 +66,10 @@ const file = (name, text) => {
 const hook = file('preload.mjs', preload);
 const keyFile = file('app-key.pem', privateKey);
 const FIRST = { slug: 'acme-crew', id: 42, keyFile, projects: { 'acme/tools': { installation: 7 } } };
+// Written once: tests run side by side, and a command of one would find the key half written by another.
+const secondKeyFile = file('second.pem', other.privateKey);
 /** The machine's other App, on a project of its own; `former` names the Apps that one had before. */
-const secondApp = (former) => ({ slug: 'acme-second', id: 43, keyFile: file('second.pem', other.privateKey), projects: { 'acme/shop': { installation: 8, ...(former ? { former } : {}) } } });
+const secondApp = (former) => ({ slug: 'acme-second', id: 43, keyFile: secondKeyFile, projects: { 'acme/shop': { installation: 8, ...(former ? { former } : {}) } } });
 const verdictFile = file('verdict.md', 'Every criterion holds.');
 const folder = join(dir, 'a project');
 mkdirSync(folder);
