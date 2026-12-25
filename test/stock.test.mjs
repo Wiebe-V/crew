@@ -224,8 +224,9 @@ test('crew board shows a group as one, and names a draft that does not say what 
   assert.match(text, /#6 task 6$/m);
 });
 
-test('the README says what is new when the settings are left out', () => {
+test('the README says what holds when the settings are left out', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  assert.match(readme, /sets none of these keys, this earlier round is the only thing that changes/);
+  assert.match(readme, /^\| `minStock` \| twice `maxWorkers` \|/m);
+  assert.match(readme, /^\| `maxTasksPerArea` \| 1 \|/m);
   for (const key of ['minStock', 'stockRoundEveryMinutes', 'maxTasksPerArea', 'singleTaskAreas']) assert.match(readme, new RegExp(`^\\| \`${key}\` \\|`, 'm'));
 });
