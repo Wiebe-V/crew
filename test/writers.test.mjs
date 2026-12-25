@@ -107,7 +107,9 @@ test('the planner says why such an issue is no task, with the way out', () => {
     { number: 7, question: true, state: null, did: 'opened', who: 'eve' },
   ] };
   const p = plan(snap, DEFAULT_CONFIG);
-  assert.deepEqual(p.actions, []);
+  // A manager round looks at the one a stranger opened as a task, by its number alone. Nothing else happens for any of them.
+  assert.deepEqual(p.actions.map((x) => [x.do, x.outside]), [['round', [5]]]);
+  assert.deepEqual(plan({ ...snap, strangers: snap.strangers.slice(1) }, DEFAULT_CONFIG).actions, []);
   assert.deepEqual([p.running.workers, p.queue.startable, p.queue.waitingOnOwner], [0, 0, 0]);
   assert.match(p.notes[0], /^#5 is labelled task, but it was opened by eve, who has no write access here, so it is not a task and nothing starts for it\. If the work is wanted, the manager files a task in its own words that refers to #5 \(`crew task`\)/);
   assert.match(p.notes[1], /edited last by an app or a deleted account.*an agent started on it earlier may still be running/);
