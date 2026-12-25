@@ -156,11 +156,15 @@ describe('the sign of life and the watcher, end to end', { concurrency: 4 }, () 
 
   test('crew template watch fills the workflow in, with the App of the project', async () => {
     const defaults = { machine: { app: { slug: 'acme-crew', projects: { 'acme/tools': {} } } } };
-    const [plain, app] = await Promise.all([run(board(), ['template', 'watch']), run(board(), ['template', 'watch'], { defaults })]);
+    // Of several, only this project's, with the ones it had before.
+    const mine = { slug: 'acme-second', projects: { 'acme/tools': { former: ['acme-crew'] } } };
+    const several = { machine: { app: [{ slug: 'acme-crew', projects: { 'acme/shop': {} } }, mine] } };
+    const [plain, app, moved] = await Promise.all([run(board(), ['template', 'watch']), run(board(), ['template', 'watch'], { defaults }), run(board(), ['template', 'watch'], { defaults: several })]);
     assert.equal(plain.code, 0, plain.err);
     assert.match(plain.out, /^ +ref: [0-9a-f]{40} #/m);
     assert.match(plain.out, /CREW_DEFAULTS: '\{\}'/);
     assert.ok(app.out.includes(`CREW_DEFAULTS: '${JSON.stringify(defaults)}'`));
-    for (const r of [plain, app]) assert.doesNotMatch(r.out, /__[A-Z_]+__/);
+    assert.ok(moved.out.includes(`CREW_DEFAULTS: '${JSON.stringify({ machine: { app: mine } })}'`));
+    for (const r of [plain, app, moved]) assert.doesNotMatch(r.out, /__[A-Z_]+__/);
   });
 });
