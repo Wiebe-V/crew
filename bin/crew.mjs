@@ -40,7 +40,7 @@ import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
 import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, branchFor, briefCommand, builderFacts, builtInChat, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief, nextStep } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, cleanupIsOff, engineId, forgetSnapshot, giveBackPlace, giveBackTaken, keepFolderAsIs, listStates, machineApp, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, projectNames, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, usePlace, withoutTaken, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
+import { HOME, cleanupIsOff, engineId, forgetSnapshot, giveBackPlace, giveBackTaken, keepFolderAsIs, listStates, machineApps, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, projectNames, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, usePlace, withoutTaken, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
 import { readWorkerKey, runWithKey, useWorkerKey, withWorkerKey } from '../lib/worker-key.mjs';
 import { LOGIN, WORKERS, examineKey, loginNotes, workerFindings } from '../lib/key-rights.mjs';
 import { boardView, machineLines, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
@@ -985,7 +985,7 @@ function unpausedSign(ctx) {
 
 /**
  * The workflow that runs `crew watch` on GitHub for this project, from templates/watch.yml: it runs the crew printing it,
- * by its commit, and knows crew's own App where the project has one, since what that wrote is not believed otherwise.
+ * by its commit, and knows crew's own App where the project has one, and its former ones, since what that wrote is not believed otherwise.
  */
 function watchWorkflow(ctx) {
   const { version } = versionReport(KIT);
@@ -995,8 +995,8 @@ function watchWorkflow(ctx) {
   // A version's folder is no checkout; its tag says which commit it is.
   const commit = version ? remoteTags(from).find((t) => t.tag === version)?.sha : git(['rev-parse', 'HEAD'], { cwd: from });
   if (!commit) throw new CrewError(`Version ${version} of crew has no tag on ${crew}, so a workflow cannot name its commit.`);
-  const slug = projectApp(ctx.slug)?.slug;
-  const defaults = slug ? { machine: { app: { slug, projects: { [ctx.slug]: {} } } } } : {};
+  const app = projectApp(ctx.slug);
+  const defaults = app ? { machine: { app: { slug: app.slug, projects: { [ctx.slug]: app.former.length ? { former: app.former } : {} } } } } : {};
   const fill = { __CREW_REPO__: crew, __CREW_COMMIT__: commit, __CREW_VERSION__: version ?? 'not a version', __DEFAULTS__: JSON.stringify(defaults) };
   return readFileSync(join(KIT, 'templates', 'watch.yml'), 'utf8').replace(/__[A-Z_]+__/g, (k) => fill[k]).trimEnd();
 }
@@ -1327,8 +1327,8 @@ const commands = {
     const ask = (args) => sh('gh', args, { allowFail: true });
     const iso = (list) => list.map(({ resetAt, ...l }) => ({ ...l, ...(resetAt ? { resetAt: new Date(resetAt).toISOString() } : {}) }));
     const limits = [{ of: 'login', limits: iso(limitsLeft(ask)) }];
-    // crew's own GitHub App has limits of its own, one pair for each account it is installed on. Asked as the App, which
-    // the projects above signed in as.
+    // Each GitHub App of crew's own has limits of its own, one pair for each account it is installed on. Asked as the App,
+    // which the projects above signed in as.
     for (const { repo } of projects) {
       const app = projectApp(repo);
       const of = `${app?.slug} on ${repo.split('/')[0]}`;
@@ -3122,7 +3122,7 @@ const commands = {
   /** Where crew runs from and where it keeps this machine's own settings. */
   where() {
     // Checked before the settings are printed: a key pasted into them is refused here, not shown.
-    const app = machineApp();
+    const apps = machineApps().map((app) => ({ slug: app.slug, key: Boolean(app.keyFile), projects: Object.keys(app.projects) }));
     const workerKeys = machineWorkerKeys();
     print({
       kit: KIT,
@@ -3142,8 +3142,8 @@ const commands = {
       // What `crew run` starts agents with, and why (`machine.agentsWith`).
       agentsWith: wayReport(),
       agents: agentsOnMachine(),
-      // crew's own GitHub App, by name, and the projects it is set up for.
-      app: app && { slug: app.slug, key: Boolean(app.keyFile), projects: Object.keys(app.projects) },
+      // crew's own GitHub App, by name, and the projects it is set up for; a list when there are more.
+      app: apps.length > 1 ? apps : (apps[0] ?? null),
       // The projects whose workers have a GitHub key of their own, and the file it is in.
       workerKeys,
       documentation: HOMEPAGE || null,
@@ -3273,7 +3273,9 @@ const commands = {
     const app = projectApp(ctx.slug);
     const examined = app ? await examineApp(app, ctx.slug) : null;
     if (examined) problems.push(...examined.problems);
-    if (app?.keyFile && requiredReviewApp(ctx) !== app.id) problems.push("GitHub takes the review status from anyone who can write, not only from crew's own GitHub App. Run `crew protect --app`.");
+    const takesFrom = app?.keyFile ? requiredReviewApp(ctx) : null;
+    if (app?.keyFile && !takesFrom) problems.push("GitHub takes the review status from anyone who can write, not only from crew's own GitHub App. Run `crew protect --app`.");
+    else if (app?.keyFile && takesFrom !== app.id) problems.push(`GitHub takes the review status only from the GitHub App with id ${takesFrom}, and this project's is ${app.slug}, id ${app.id}, so nothing merges. Run \`crew protect --app\`.`);
     // What is not wrong, but costs something the owner should know of.
     const notes = cfg.missing ? [] : [checksNote(cfg), requiredChecksNote(cfg)].filter(Boolean);
     if (cleanupIsOff(ctx.slug)) notes.push('Cleaning up is off for this project on this machine (`machine.noCleanup` in its defaults.json): neither the program nor the engine thread removes the worktrees of finished work, so something else has to. `crew cleanup` by hand still does.');
@@ -3522,7 +3524,7 @@ try {
     if (slug && (asWorker || workerKeyFile(slug))) useWorkerKey(workerKeyOf(slug));
     // As crew's own GitHub App or as the login: lib/identity.mjs decides. `overview` signs in per project, and `next`
     // only for the one that runs the project.
-    else if (actsAsApp(name, given) && !['overview', 'next'].includes(name) && machineApp()) await signIn(name, given, repoContext(flags).slug);
+    else if (actsAsApp(name, given) && !['overview', 'next'].includes(name) && machineApps().length) await signIn(name, given, repoContext(flags).slug);
     if (!asWorker && actsForEngine(name, given)) await mustHold(repoContext(flags).slug);
     await commands[name](given);
   }

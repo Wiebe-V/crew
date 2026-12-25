@@ -423,7 +423,7 @@ export const PRELOAD = new URL('./preload.mjs', import.meta.url).href;
 /** The environment of a machine without T3 Code, whose home folder is `home`: agents, which get no T3CODE_CLI_PATH, find none there either. */
 export const noT3 = (home) => ({ FAKE_NO_T3: '1', HOME: home, USERPROFILE: home, T3CODE_HOME: `${home}/.t3`, T3CODE_CLI_PATH: `${home}/.t3/bin/t3.cmd` });
 
-/** The calls logged in a file: `[{ args, input, as }]`, `as` being 'worker' for one made with a fine-grained key, as the workers' is, and 'app' for one with another token. */
+/** The calls logged in a file: `[{ args, input, as }]`, `as` being 'worker' for one made with a fine-grained key, as the workers' is, and 'app' for one with another token. `app` is its id where the token names it (`ghs_<id>_...`). */
 export const logged = (file) => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -431,7 +431,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const input = args.includes('-') ? readFileSync(0, 'utf8') : '';
   const token = process.env.GH_TOKEN;
   const who = !token ? 'login' : token.startsWith('github_pat_') ? 'worker' : 'app';
-  if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ args, input, as: who })}\n`);
+  if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ args, input, as: who, app: /^ghs_(\d+)_/.exec(token ?? '')?.[1] })}\n`);
   // A write that is taken and not answered for a while.
   if (process.env.FAKE_GH_HANGS && input && args.join(' ').includes(process.env.FAKE_GH_HANGS)) await hang();
   const file = process.env.FAKE_BOARD;

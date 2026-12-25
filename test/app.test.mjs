@@ -11,7 +11,7 @@ const home = mkdtempSync(join(tmpdir(), 'crew-app-'));
 process.env.CREW_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
-const { APP_NEEDS, appFor, appJwt, examineApp, installationReport, installationToken, readApp } = await import('../lib/app.mjs');
+const { APP_NEEDS, appFor, appJwt, examineApp, installationReport, installationToken, readApps } = await import('../lib/app.mjs');
 const { actsAsApp, repoOf } = await import('../lib/identity.mjs');
 const { DEFAULT_CONFIG, marker, readMarkers, trusted, writtenOutside } = await import('../lib/model.mjs');
 const { ownReview, plan, statusesToSet, verdictWithoutStatus } = await import('../lib/plan.mjs');
@@ -28,33 +28,64 @@ const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 20
 const keyFile = join(home, 'app-key.pem').replace(/\\/g, '/');
 writeFileSync(keyFile, privateKey);
 const settings = { slug: APP, id: 42, keyFile: 'app-key.pem', projects: { 'Acme/Tools': { installation: 7 } } };
-const app = appFor(readApp(settings, 'defaults.json', home), 'acme/tools');
+/** Another App of the same machine, on a project the first one had before. */
+const second = { slug: 'acme-second', id: 43, keyFile: 'second.pem', projects: { 'acme/shop': { installation: 8, former: [APP] } } };
+const app = appFor(readApps(settings, 'defaults.json', home), 'acme/tools');
 
 // ---- settings ------------------------------------------------------------------------------------------------------
 
 test('the settings name the App, the installation per project and the key\'s file; other projects have no App', () => {
-  assert.equal(readApp(undefined, 'defaults.json', home), null);
-  assert.deepEqual(app, { slug: APP, id: 42, keyFile, installation: 7 });
-  assert.equal(appFor(readApp(settings, 'defaults.json', home), 'acme/other'), null);
-  assert.equal(appFor(null, 'acme/tools'), null);
+  assert.deepEqual(readApps(undefined, 'defaults.json', home), []);
+  assert.deepEqual(app, { slug: APP, id: 42, keyFile, installation: 7, former: [] });
+  assert.equal(appFor(readApps(settings, 'defaults.json', home), 'acme/other'), null);
+  assert.equal(appFor([], 'acme/tools'), null);
+  // A list of one says the same.
+  assert.deepEqual(readApps([settings], 'defaults.json', home), readApps(settings, 'defaults.json', home));
   // A machine without the key believes the App and does not act as it.
-  assert.equal(appFor(readApp({ slug: APP, projects: { 'acme/tools': {} } }, 'defaults.json', home), 'acme/tools').keyFile, null);
+  assert.equal(appFor(readApps({ slug: APP, projects: { 'acme/tools': {} } }, 'defaults.json', home), 'acme/tools').keyFile, null);
 });
 
 test('wrong settings are refused by name, and a key pasted into them is never repeated', () => {
   for (const [over, why] of [[{ id: 'x' }, /"id" must be/], [{ slug: 'a b' }, /"slug" must be/], [{ projects: { 'acme/tools': {} } }, /"installation" of acme\/tools/], [{ projects: { tools: {} } }, /every key of "projects"/], [{ key: 'x' }, /keys crew does not know: key/], [{ id: undefined }, /needs the App's "id"/]]) {
-    assert.throws(() => readApp({ ...settings, ...over }, 'defaults.json', home), (e) => e instanceof CrewError && why.test(e.message));
+    assert.throws(() => readApps({ ...settings, ...over }, 'defaults.json', home), (e) => e instanceof CrewError && why.test(e.message));
   }
-  assert.throws(() => readApp({ ...settings, keyFile: privateKey }, 'defaults.json', home), (e) => /holds the private key itself/.test(e.message) && !e.message.includes(privateKey.split('\n')[1]));
+  const line = privateKey.split('\n')[1];
+  // Whole, or without its first line; in either form of the setting.
+  for (const keyFile of [privateKey, privateKey.split('\n').slice(1).join('\n'), line]) {
+    for (const value of [{ ...settings, keyFile }, [settings, { ...second, keyFile }]]) {
+      assert.throws(() => readApps(value, 'defaults.json', home), (e) => /holds the private key itself/.test(e.message) && !e.message.includes(line));
+    }
+  }
+});
+
+test('a machine can have several Apps, each with its own key and projects', () => {
+  const apps = readApps([settings, second], 'defaults.json', home);
+  assert.deepEqual(appFor(apps, 'Acme/Tools'), app);
+  assert.deepEqual(appFor(apps, 'acme/shop'), { slug: 'acme-second', id: 43, keyFile: join(home, 'second.pem').replace(/\\/g, '/'), installation: 8, former: [APP] });
+  assert.equal(appFor(apps, 'acme/other'), null);
+});
+
+test('a repository under two Apps is refused by name, and so is a wrong App of several or a wrong former one', () => {
+  const refused = (value, why) => assert.throws(() => readApps(value, 'defaults.json', home), (e) => e instanceof CrewError && why.test(e.message));
+  refused([settings, { ...second, projects: { 'ACME/tools': { installation: 8 } } }], /names acme\/tools under two Apps/);
+  refused([settings, { ...second, id: 'x' }], /machine\.app\[1\] in defaults\.json: "id" must be/);
+  refused([settings, null], /machine\.app\[1\].*must be an object/);
+  for (const former of [APP, [7], ['a b']]) refused({ ...second, projects: { 'acme/shop': { installation: 8, former } } }, /"former" of acme\/shop must be a list/);
+  refused({ ...second, projects: { 'acme/shop': { installation: 8, former: ['Acme-Second'] } } }, /"former" of acme\/shop names the App it has now/);
 });
 
 test('a version being tried reads the App\'s settings from another folder, with the key still where it lies', () => {
-  const copied = trialDefaults({ machine: { maxAgents: 3, app: settings } }, readApp(settings, 'defaults.json', home));
+  const copied = trialDefaults({ machine: { maxAgents: 3, app: settings } }, readApps(settings, 'defaults.json', home));
   assert.equal(copied.machine.maxAgents, undefined);
-  assert.deepEqual(readApp(copied.machine.app, 'defaults.json', join(home, 'elsewhere')), readApp(settings, 'defaults.json', home));
-  assert.deepEqual(trialDefaults({ machine: { maxAgents: 3 } }, null), { machine: { minFreeGb: 0 } });
+  assert.deepEqual(readApps(copied.machine.app, 'defaults.json', join(home, 'elsewhere')), readApps(settings, 'defaults.json', home));
+  // Of several Apps, every key, and of one without a key still none.
+  const several = [settings, second, { slug: 'acme-third', projects: { 'acme/docs': {} } }];
+  const all = trialDefaults({ machine: { app: several } }, readApps(several, 'defaults.json', home)).machine.app;
+  assert.deepEqual(all.map((a) => a.keyFile), [keyFile, join(home, 'second.pem').replace(/\\/g, '/'), null]);
+  assert.deepEqual(readApps(all, 'defaults.json', join(home, 'elsewhere')), readApps(several, 'defaults.json', home));
+  assert.deepEqual(trialDefaults({ machine: { maxAgents: 3 } }, []), { machine: { minFreeGb: 0 } });
   // The trial looks for the cleanup at the end of a tick, also on a sandbox this machine does not clean up after.
-  assert.deepEqual(trialDefaults({ machine: { noCleanup: ['acme/sandbox'], cleanupOnStart: true } }, null), { machine: { cleanupOnStart: true, minFreeGb: 0 } });
+  assert.deepEqual(trialDefaults({ machine: { noCleanup: ['acme/sandbox'], cleanupOnStart: true } }, []), { machine: { cleanupOnStart: true, minFreeGb: 0 } });
 });
 
 // ---- signing in ----------------------------------------------------------------------------------------------------
@@ -100,7 +131,7 @@ test('a sign-in that fails says why, without the key or the signed request', asy
 
 test('a token reaches gh in its environment only, and is taken out of whatever gh prints', async () => {
   const token = 'ghs_madeup';
-  setIdentity((args) => (repoOf(args) === 'acme/tools' ? token : null));
+  setIdentity((args) => (repoOf(args) === 'acme/tools' ? { token, app: APP } : null));
   try {
     const seen = [];
     const run = (cmd, args, opts) => {
@@ -144,7 +175,7 @@ test('a call is about the repository it names; one that names none is the login\
 
 const bot = (login) => ({ __typename: 'Bot', login });
 const user = (login) => ({ __typename: 'User', login });
-const people = (slug = APP) => peopleOf('acme/tools', { app: slug, record: () => ({}), save: () => {}, ask: () => ({ code: 1, out: '', err: '(HTTP 404)' }) });
+const people = (slug = APP, former = []) => peopleOf('acme/tools', { app: slug, former, record: () => ({}), save: () => {}, ask: () => ({ code: 1, out: '', err: '(HTTP 404)' }) });
 const said = (author, text, authorAssociation = 'NONE', id = 'IC_1') => ({ id, body: text, createdAt: NOW, authorAssociation, author });
 const RUN = marker('run', { role: 'worker', ref: 'r1' });
 
@@ -161,6 +192,18 @@ test('a marker in a comment by crew\'s own App is read, one by another app or by
   // A marker cannot claim to be the App's.
   const forged = markComments([said(user('acme'), marker('run', { role: 'reviewer', byApp: true }), 'OWNER')], people());
   assert.equal(readMarkers(forged, 'run')[0].byApp, undefined);
+});
+
+test('on a project that moved, the former App is believed as having recorded there, and not as the App', () => {
+  const NEW = 'acme-second';
+  const [moved, silent] = [people(NEW, [APP]), people(NEW)];
+  const read = (who) => readMarkers(markComments([said(bot(APP), RUN)], who), 'run');
+  assert.deepEqual(read(moved), [{ at: NOW, role: 'worker', ref: 'r1' }], 'counts, without `byApp`');
+  assert.deepEqual(read(silent), []);
+  assert.equal(moved.outside({ author: bot(APP) }), null);
+  assert.deepEqual(silent.outside({ author: bot(APP) }), { did: 'opened', who: null });
+  // A person of its name is still not it.
+  assert.deepEqual(readMarkers(markComments([said(user(APP), RUN)], moved), 'run'), []);
 });
 
 test('an issue by crew\'s own App counts, unless someone without access edited it; one by another app does not', () => {
@@ -224,6 +267,20 @@ test('a passing status set with another identity lets no merge through when the 
   assert.deepEqual(tryMerge(prWith('SUCCESS', bot(APP))), { merged: true, calls: ['merge'] });
   assert.deepEqual(does(prWith('SUCCESS', bot(APP))), ['merge']);
   assert.deepEqual(tryMerge(prWith('SUCCESS', user('acme'), [], null)), { merged: true, calls: ['merge'] });
+});
+
+test('the review status of a former App lets nothing merge, and a review it recorded makes no verdict count', () => {
+  const NEW = 'acme-second';
+  for (const former of [[APP], []]) {
+    const marked = (list) => markComments(list.map(({ canWrite: _c, byApp: _b, ...c }) => c), people(NEW, former));
+    assert.deepEqual(tryMerge(prWith('SUCCESS', bot(APP), [], NEW)), { merged: false, calls: [] });
+    assert.deepEqual(does(prWith('SUCCESS', bot(APP), [], NEW)), ['review']);
+    const reviewed = prWith('PENDING', bot(NEW), marked([started, { ...approved, authorAssociation: 'OWNER' }]), NEW);
+    assert.equal(reviewed.verdicts.length, 1);
+    assert.equal(reviewed.reviewRuns.length, former.length, 'the run itself is known only where the App is named');
+    assert.deepEqual(statusesToSet([reviewed]), []);
+    assert.deepEqual(tryMerge(reviewed), { merged: false, calls: [] });
+  }
 });
 
 test('a verdict handed in becomes the App\'s status, when it answers a review the engine started', () => {
