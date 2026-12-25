@@ -16,7 +16,7 @@ import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, groupedWith, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, readRuns, recordAgain, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, groupTakes, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo, yesOf } from '../lib/decide.mjs';
-import { NOBODY_RUNS, RESTACK, RUNNERS, afterMergeHolder, claimedWith, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote, firstReservation, PLACES, lockMinutes, placeOf, planNoPlace, planNotHeld, sharesEngine, takenOver } from '../lib/plan.mjs';
+import { NOBODY_RUNS, RESTACK, RUNNERS, afterMergeHolder, claimedWith, closesTask, decisionOf, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote, firstReservation, PLACES, lockMinutes, placeOf, planNoPlace, planNotHeld, sharesEngine, takenOver } from '../lib/plan.mjs';
 import { actsForEngine, endSharing, holdEngine, holderOf, keepHeld, leaveEngine, lockReport, lockText, meIn, moveLine, mustHold, readLock, runsElsewhere, startedUnder } from '../lib/engine-lock.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
@@ -29,7 +29,7 @@ import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, noteComment, queueAfterMerge, wholeNote } from '../lib/after-merge.mjs';
 import { updateOnce } from '../lib/update-branch.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
-import { actionLines, actionText, carryOutTick, targetOf, tickText, whileHeld } from '../lib/run.mjs';
+import { actionLines, actionText, carryOutTick, targetOf, tellFailures, tickText, whileHeld } from '../lib/run.mjs';
 import { agentsHere, missingHere, runnerHere, wayHere, wayProblems, wayReport } from '../lib/way.mjs';
 import { logPath, openLog } from '../lib/run-log.mjs';
 import { EVERY, takeLock, takeTick, tickIsUp, tryTick, whoIsUp, withCounts } from '../lib/run-lock.mjs';
@@ -59,7 +59,7 @@ import { autostartOff, autostartOn, autostartState, entryOptions, runArgs } from
 import { lastSign, leaveSign, signsNow, watch } from '../lib/watch.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent', 'on-board', 'rules-dealt-with', 'at-boot', 'recommended']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent', 'on-board', 'rules-dealt-with', 'at-boot', 'round', 'recommended']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -716,7 +716,8 @@ async function runTick(flags) {
       const why = r.err.trim().replace(/^crew: /, '');
       throw limitSaid(why) ?? new CrewError(why || `crew ${args[0]} ended with code ${r.code}`);
     };
-    const { done, notes, ...ended } = await carryOutTick({
+    const doing = shared ? whileHeld({ crew, agents }, stillMine) : { crew, agents };
+    const { done, notes, tried, ...ended } = await carryOutTick({
       plan: async (loads, ends) => {
         if (loads !== undefined) await withCounts(() => saveLoads(readLoads(loads, machineHosts(), now())));
         return tick(ctx, {}, { program: true, ended: ends, engine: held && holderOf(held) });
@@ -724,16 +725,19 @@ async function runTick(flags) {
       usePlace: (key) => usePlace(slug, key),
       giveBackPlace: (place) => giveBackPlace(slug, place),
       repo: slug,
-      doing: shared ? whileHeld({ crew, agents }, stillMine) : { crew, agents },
+      doing,
       stop: async () => {
         if (aside()) return 'The project was given to the engine thread in the middle of this tick, so the rest is left to that.';
         return Date.now() - from > TICK_BEGIN_MS ? 'This tick took long, so the rest is left to the next, which begins at once.' : stillMine();
       },
       say: (actions) => tellParent({ again: null, actions: [...(moved ? [moved] : []), ...actions] }),
     });
+    const kept = await tellFailures({ tried, before: readProjectState(slug).failing, save: (failing) => writeState(slug, { failing }), crew: doing.crew, now: Date.now() });
+    // The round that is due for it starts at the next look, so that comes at once.
+    if (kept.told) handedIn(slug);
     pruneAnswers(slug);
     print({ repo: slug, done, ...(ended.until ? { comeBack: ended.until } : {}), notes });
-    await tellParent({ again: lookAgainAt(ended, cfg.heartbeatMinutes), actions: [...(moved ? [moved] : []), ...actionLines(done)], ask: ended.ask });
+    await tellParent({ again: lookAgainAt(ended, cfg.heartbeatMinutes), actions: [...(moved ? [moved] : []), ...actionLines(done), ...kept.lines], ask: ended.ask });
   } catch (e) {
     if (!(e instanceof LimitError)) throw e;
     // Refused before it could plan. That is no failure: there is nothing to do before the limit resets.
@@ -1785,15 +1789,17 @@ const commands = {
   /**
    * Leaves a note for the manager on an issue: `crew flag <issue> --note "..."`. The engine has no memory and no
    * chat with the owner, so this is how something odd it noticed reaches someone who can act on it.
-   * `crew flag playbook --note "..."` is for a note that belongs to no particular issue.
+   * `crew flag playbook --note "..."` is for a note that belongs to no particular issue. With --round a manager round comes
+   * for it at once (`notedSince` in lib/plan.mjs), for what stands still until someone looks.
    */
   flag({ pos, flags }) {
     const { ctx } = load(flags);
     if (typeof flags.note !== 'string') throw new CrewError('Say what needs a look: --note "..."');
     const n = pos[0] === 'playbook' ? ensurePlaybook(ctx).number : number(pos[0], 'an issue number, or "playbook"');
-    comment(ctx, n, `**Needs a look:** ${flags.note} ${marker('flag', { at: now() })}`);
+    // The label first: whoever could not set it tries again, and would otherwise leave the same note each time.
     attentionLabel(ctx);
     editLabels(ctx, n, { add: ['attention'] });
+    comment(ctx, n, `**Needs a look:** ${flags.note} ${marker('flag', { at: now(), ...(flags.round ? { round: true } : {}) })}`);
     print({ flagged: n });
   },
 
@@ -2033,8 +2039,8 @@ const commands = {
     if (!labels.includes('in-progress')) throw new CrewError(`#${n} is not in progress, so no worker holds a place for it: there is nothing to give back.`);
     refuseTakenOver(ctx, n, issue.comments);
     const open = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,isCrossRepository,closingIssuesReferences']);
-    const pr = open.find((p) => !p.isCrossRepository && (p.closingIssuesReferences ?? []).some((i) => i.number === n));
-    if (!pr) throw new CrewError(`#${n} has no open pull request that could wait. \`crew release ${n} --block --reason "..."\` gives a task without one back.`);
+    const pr = open.find((p) => closesTask({ fork: p.isCrossRepository, closes: (p.closingIssuesReferences ?? []).map((i) => i.number) }, n));
+    if (!pr) throw new CrewError(`#${n} has no open pull request that could wait (one that closes it). \`crew release ${n} --block --reason "..."\` gives a task without one back.`);
     // Checked before anything is written: a wait that can never end, or has ended, would leave the task lying.
     for (const m of on) {
       if (m === n || m === pr.number) throw new CrewError(`#${m} is this work itself; it cannot wait for that.`);
@@ -2391,19 +2397,22 @@ const commands = {
    * Manager rounds (lib/plan.mjs): an agent with the manager's role, started when workers stand idle while drafts or
    * blocked tasks wait, when little is left that can start side by side, or when the crew could not get a task done.
    * Recorded as markers on an issue of their own, so a second engine or machine starts no second.
-   *   start                         reserve a round (refused while one runs or is reserved)
+   *   start                         reserve a round (refused while one runs or is reserved); --outside 5,6: the issues
+   *                                 that are no task because of who opened them, which no later round comes for
    *   start --thread <id>           record the round's thread, completing the reservation made a moment ago
    *   done --note "<one line>"      the round reports what it did; it stops counting as an agent
    */
   async round({ pos, flags }) {
     const { ctx, cfg } = load(flags);
-    const usage = 'Usage: crew round start [--thread <id>] | done --note "<one line of what the round did>"';
+    const usage = 'Usage: crew round start [--outside 5,6] [--thread <id>] | done --note "<one line of what the round did>"';
     const sub = pos[0];
     if (sub === 'start') {
       if (cfg.managerRounds === false) throw new CrewError('Manager rounds are off for this project ("managerRounds": false in .crew/config.json).');
       const ref = typeof flags.ref === 'string' ? flags.ref : null;
       const thread = typeof flags.thread === 'string' ? flags.thread : null;
       const completing = Boolean(ref || thread);
+      const outside = flags.outside === undefined ? [] : typeof flags.outside === 'string' ? numberList(flags.outside) : null;
+      if (!outside || (flags.outside !== undefined && !outside.length)) throw new CrewError('--outside takes the numbers of issues, like --outside 5,6.');
       const issues = roundIssues(ctx);
       const { holder } = roundsNow(ctx, cfg, issues);
       const named = flags.host !== undefined ? hostOnBoard(flags, []) : {};
@@ -2412,7 +2421,7 @@ const commands = {
       const n = issues[0]?.number ?? createRoundIssue(ctx);
       const at = now();
       if (completing) comment(ctx, n, `Manager round started. ${marker('round', { begun: holder.at, ref, thread, at, ...startedUnder(ctx.slug), ...(holder.host ? { host: holder.host } : {}), ...named })}`);
-      else comment(ctx, n, `Manager round reserved: its thread is being opened. ${marker('round', { reserved: true, at, ...startedUnder(ctx.slug), ...named })}`);
+      else comment(ctx, n, `Manager round reserved: its thread is being opened. ${marker('round', { reserved: true, at, ...(outside.length ? { outside } : {}), ...startedUnder(ctx.slug), ...named })}`);
       if (!completing) recordPlaced(ctx.slug, 'round', at);
       return print({ round: completing ? 'started' : 'reserved', issue: n, at, ...(completing ? { thread, ref } : {}) });
     }
@@ -3290,8 +3299,10 @@ Engine
   after-merge open --sha S                    open a stopped line when the checks the playbook names ("Opens the line") are
                                               green on the head; what they do not cover is noted as owed
   after-merge start [--sha S] [--ref R --thread T]   reserve the after-merge steps of S (default: the head); record their agent
-  round start [--thread T]                    reserve a manager round (refused if one runs); record its thread
-  flag <issue|playbook> --note "..."          leave a note for the manager      unflag <issue...>
+  round start [--outside 5,6] [--thread T]    reserve a manager round (refused if one runs), naming its action's outside;
+                                              record its thread
+  flag <issue|playbook> --note "..." [--round]   leave a note for the manager (--round: a manager round comes for it at once)
+  unflag <issue...>                           clear it
   asked <question...> [--thread T [--also 5,6]]
                                               reserve questions to show the owner (refused if held); record the chat, and
                                               with --also those shown before that it lists again
