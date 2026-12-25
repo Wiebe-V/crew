@@ -164,6 +164,7 @@ For an owner whose usual machine is not always on: a second one, which is, takes
 3. **Claude Code's sign-in** (*owner*): `claude auth login`. It prints an address to open in a browser on any machine. `claude auth status` says whether it worked.
 4. **A GitHub key limited to the projects it serves** (*owner*): a fine-grained personal access token, as in "Add a second machine", for *Only select repositories*, with *Contents*, *Issues* and *Pull requests* to read and write, and *Actions* to read. *Commit statuses* to read and write as well, since this machine runs the engine, which marks reviews and after-merge steps. Sign in with it: `gh auth login --with-token`, then `gh auth setup-git`. The token never goes through a chat, a task or a file in a repository.
    - **Where crew has its own GitHub App for the project**, the stand-in must be able to act as it, or no review status it sets counts. The owner makes a **second private key** on the App's page for this machine alone, so that it can be taken away by itself, and puts it in `~/.crew/app-key.pem` there (`chmod 600`). Tell them what that means: the key reaches every repository the App is installed on, not only the ones served here. Give `defaults.json` the same `machine.app` as on the usual machine, with only the projects this machine serves. *Commit statuses* can then be left off the token.
+   - **Or give the stand-in an App of its own**, which keeps its key from reaching any other project. The owner makes a second App ("A GitHub identity of its own") and installs it on only the repositories this machine serves. GitHub takes the review status of a project from one App, so the usual machine must act as that App for these projects too: the owner makes two private keys on its page, one for each machine, and no key of the first App ever comes here. Here `machine.app` names only the second App; on the usual machine it is a list of both ("More than one App"). A project that already has the first App is moved as "Move a project to another App" says.
    - **A key for the workers** (see "A limited key for the workers") goes in this machine's own `defaults.json`, and is worth more here than anywhere: nobody watches these agents.
 5. **crew:** clone it and do "Once per machine" step 1. Run `npm config set prefix ~/.local` before it, since this user may not write where npm links commands for everyone. For a public repository copy `private-terms.txt` too, and add this machine's name, its address and its user to it, on both machines. Leave `machine.project` and `machine.hosts` out. Have it run the same version of crew as the usual machine (`crew version`; "Versions of crew" says how).
 6. **What it may take**, in `~/.crew/defaults.json`. The machine does other work, so ask the owner for the numbers and start low:
@@ -196,7 +197,7 @@ For an owner whose usual machine is not always on: a second one, which is, takes
 
 1. On the stand-in: `crew engine --place none` in each project's folder, which gives the engine back if it has it. Wait until `crew overview` there shows no agents, or stop them. Then `crew autostart off` and `systemctl --user stop crew-run`.
 2. On the usual machine: `crew engine --place only` in each project's folder. Only after step 1: it is refused while the stand-in holds the engine.
-3. The owner deletes the token on GitHub, and the App's second key if there is one, and ends that sign-in of Claude Code (`claude auth logout` on the machine).
+3. The owner deletes the token on GitHub, and the App's key that was on this machine if there is one, and ends that sign-in of Claude Code (`claude auth logout` on the machine).
 4. *Administrator:* `sudo loginctl disable-linger crew`, then remove the user with its home folder (`sudo deluser --remove-home crew`), once the owner has seen that nothing in it is wanted.
 
 What stays on GitHub is one ref per project, `refs/crew/engine`, that says the project is run by one machine. `gh api -X DELETE repos/<owner>/<repository>/git/refs/crew/engine` removes it, once `crew engine --place only` was run.
@@ -268,6 +269,41 @@ A project not listed goes on as before, so projects can move over one at a time.
 What changes then: the engine's commands and the reading of the board (`crew next`, `claim`, `review-start`, `merge`, `board` and the like) act as the App. What the manager writes for the owner, set-up, and everything a worker or reviewer runs stay with the login. `crew verdict` posts its comment only, and the engine sets the status on its next tick, after checking that the verdict answers a review it started itself and was given by someone with write access.
 
 If the key may have leaked, the owner deletes it on the App's page and makes a new one. Everything signed with the old one stops working within the hour.
+
+### More than one App
+
+One machine can act as a different App for different projects. `machine.app` is then a list, each App with its own `slug`, `id`, `keyFile` and `projects`:
+
+```json
+{
+  "machine": {
+    "app": [
+      { "slug": "<first>", "id": 123456, "keyFile": "app-key.pem", "projects": { "<owner>/<repository>": { "installation": 7890123 } } },
+      { "slug": "<second>", "id": 234567, "keyFile": "second-key.pem", "projects": { "<owner>/<another>": { "installation": 8901234, "former": ["<first>"] } } }
+    ]
+  }
+}
+```
+
+- **A project has one App.** A repository named under two is refused by every command, until it is under one.
+- **`former`** lists the slugs of the Apps that recorded on the project before. crew goes on believing what they wrote there, on that project only. It never acts as them there, and a review status they set does not count. Without it, everything a former App recorded stops counting: which agents are at work, how often a task failed, its questions to the owner.
+- **Each App has limits of its own**; `crew overview` shows them apart.
+- **A crew from before this form refuses the list, for every project on the machine**, not only the one you move. Agents run the version they were started with. So change to a list only once the machine is on a version that knows it and every agent started before that has ended (`crew overview`). The same holds for `crew upgrade --back` to such a version: put the single form back first.
+
+### Move a project to another App
+
+With nothing in review: a review the former App recorded makes no verdict count, so that commit would be reviewed again, and only after `reviewTimeoutMinutes`. A worker may go on: its start is still believed.
+
+1. **The new App:** the owner makes it with the same permissions, installs it on this repository, and puts a key of it on each machine that runs the project's engine, in a file of its own.
+2. **Hold the project:** `crew pause` in its folder, on every machine that can run its engine. Wait until `crew board` shows no reviewer at work and no approved pull request still to merge. Pull requests that wait for a reviewer may stay.
+3. **Change `defaults.json`, in one save:** take the project out of the first App's `projects`, and put it in the second's with its `installation` there and `"former": ["<first>"]`. Do the same on every machine that names the project, before you go on; one that holds no key leaves out `id`, `keyFile` and `installation`, but not `former`.
+4. **`crew doctor` in the project**, on each machine with a key. `app` names the new App. The one problem about it that may be left says that GitHub takes the review status only from the other App.
+5. **`crew board`:** it shows the same work as before, read as the new App.
+6. **`crew protect --app`**, once, on one of them. GitHub now takes the review status from the new App only. Run `crew doctor` again: that problem is gone.
+7. **`crew resume`** on every machine you paused. If the project has the workflow of "Hear it when the crew stands still", print it anew with `crew template watch` and land it: it names the Apps it believes.
+8. When something has been reviewed and merged, the owner takes this repository out of the first App's installation. Leave `former` where it is: old records stay on the board.
+
+**To go back**, do the same the other way round: the first App installed on the repository again, the project paused with nothing in review, then the project under the first App with `"former": ["<second>"]`, and `crew protect --app`. Before that last step GitHub merges nothing here, since it still wants the second App's status.
 
 ## A limited key for the workers
 

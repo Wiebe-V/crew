@@ -104,8 +104,11 @@ describe('the sign of life and the watcher, end to end', { concurrency: 4 }, () 
   test("a sign by crew's own App counts where the machine knows the App, and is an error where it does not", async () => {
     const b = board(ready(), signIssue(5, { author: bot('acme-crew') }));
     const defaults = { machine: { app: { slug: 'acme-crew', projects: { 'acme/tools': {} } } } };
-    const [knows, not] = await Promise.all([run(b, ['watch'], { defaults }), run(b, ['watch', '--tell'])]);
+    // Also where the project has another App by now, and names this one as a former one.
+    const moved = { machine: { app: { slug: 'acme-second', projects: { 'acme/tools': { former: ['acme-crew'] } } } } };
+    const [knows, knew, not] = await Promise.all([run(b, ['watch'], { defaults }), run(b, ['watch'], { defaults: moved }), run(b, ['watch', '--tell'])]);
     assert.equal(knows.json().standsStill, false);
+    assert.equal(knew.json().standsStill, false);
     assert.equal(not.code, 1);
     assert.match(not.err, /written by the GitHub App "acme-crew"/);
     assert.deepEqual(not.writes, []);
