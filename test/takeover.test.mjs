@@ -140,7 +140,7 @@ describe('what a stand-in leaves to the usual machine', () => {
 
   test('the review of tied work waits too, unless it is by reading', () => {
     const snap = (more) => board([task(12, 'in-review', { mainMachine: true, ...more })], standIn(5), { prs: [pull(40, 12)] });
-    assert.deepEqual([does(snap()), does(snap({ review: 'read' }))], [[], ['review 40']]);
+    assert.deepEqual([does(snap({ review: 'run' })), does(snap())], [[], ['review 40']]);
   });
 });
 

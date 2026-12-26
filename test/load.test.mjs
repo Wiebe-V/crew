@@ -192,7 +192,7 @@ test('a task for the main machine waits there while that is full; its review goe
   const full = { hosts: [host({ load: free(30) })], here: free(2) };
   assert.deepEqual(at({ issues: [task(1, 'ready', { mainMachine: true }), task(2)], ...full }), ['start:2@box']);
   const review = (over) => ({ issues: [task(1, 'in-review', { mainMachine: true, ...over })], prs: [pr(10, 1)], ...full });
-  assert.deepEqual(at(review()), []);
+  assert.deepEqual(at(review(), { review: 'run' }), []);
   assert.deepEqual(at(review({ review: 'read' })), ['review:10@box']);
   assert.deepEqual(at(review(), { review: 'read' }), ['review:10@box']);
   assert.deepEqual(at(review({ review: 'run' }), { review: 'read' }), []);

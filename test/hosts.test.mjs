@@ -138,10 +138,10 @@ test('a full, expired or down host, and a role or project it does not serve, lea
   assert.deepEqual(board(host({ projects: { 'Acme/Tools': { projectId: 'p', roles: ALL } } })), there);
 });
 
-test('a job, its review, after-merge steps and a task marked for the main machine stay here', () => {
+test('a job, its review, after-merge steps, a task marked for the main machine and a review of it that runs things stay here', () => {
   const report = { reports: [{ result: 'done', at: ago(5) }], verdicts: [], reviewRuns: [], reviewCleared: [] };
   const issues = [task(1, 'ready', { job: true }), task(2, 'in-review', { job: true }), task(3, 'ready', { mainMachine: true }), task(4, 'in-review', { mainMachine: true }), task(5, 'ready')];
-  const p = plan(snap({ issues, jobs: { 2: report }, prs: [pr(40, 4)], afterMerge: { sha: 'a'.repeat(40), state: 'queued', at: ago(5) } }), cfg());
+  const p = plan(snap({ issues, jobs: { 2: report }, prs: [pr(40, 4)], afterMerge: { sha: 'a'.repeat(40), state: 'queued', at: ago(5) } }), cfg({ review: 'run' }));
   assert.deepEqual(where(p), ['review:2', 'review:40', 'after-merge:', 'start:1', 'start:3', 'start:5@box']);
   // One marked task keeps its whole group here.
   assert.deepEqual(started({ issues: [task(1, 'ready', { together: [2] }), task(2, 'ready', { mainMachine: true })] }), ['start:1']);
