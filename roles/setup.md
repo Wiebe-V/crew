@@ -149,6 +149,8 @@ These settings never go into a repository. A wrong one is refused by name on the
 
 **Try it with one reviewer**, as in the example, before adding other roles. `crew host` shows the machine, its load once the engine has read it, and why the last agents went there; at the next review `crew next` gives it that `host`. Watch it end in a verdict on the pull request. Then set the roles and limits the owner wants.
 
+**A machine that comes and goes**, such as a laptop, needs nothing more. When it gives no answer for 20 minutes without a break, what its agents had starts again elsewhere, from what they pushed; `"awayAfterMinutes": 30` beside `hosts` sets another time (15 or more). It is used again by itself once it answers. Before the owner closes it or takes it along, `crew host leave <name>` keeps new work off it and says what still runs there, and `crew host back <name>` undoes that. Its crew must be of a version that knows this (`crew version` there), or an agent that wakes up after its work was given away is not refused when it hands in.
+
 To stop using a machine, set `until` to today, wait until `crew host` shows no agents on it, and then take it out of the list. Taken out sooner, its agents can no longer be reached.
 
 ## A stand-in machine
@@ -215,9 +217,9 @@ Useful with one machine too. The owner says what each may carry at most, and cre
 - `needGb` is what an agent is expected to take, in GB, while it has just started and does not show in the free memory yet: `{ "worker": 2, "reviewer": 1.5, "round": 0.8 }` unless you set it. Raise it for a project whose checks are heavy.
 - `mainFirst: true` prefers this machine when others have as much room. Without it this machine comes last.
 
-An agent goes to the machine with the most memory to spare above its reserve. crew measures this machine itself; the engine reads the others with `t3_environment_read` when there is something to start, at most once each per tick. A reading holds for five minutes, for every project here. Without one, the numbers alone decide: the hosts in the order they are listed, then this machine.
+An agent goes to the machine with the most memory to spare above its reserve. crew measures this machine itself; the engine reads the others with `t3_environment_read` when there is something to start or agents of the project are at work there, at most once each per tick. A reading holds for five minutes, for every project here. Without one, the numbers alone decide: the hosts in the order they are listed, then this machine.
 
-`crew host` shows each machine in three lines: its load, what runs there, and why the last agents went there. Ask the owner which numbers they want; when unsure, start low and look at `crew host` when it is busy.
+`crew host` shows each machine in a few lines: its load, what runs there, why the last agents went there, and when another one was last heard. Ask the owner which numbers they want; when unsure, start low and look at `crew host` when it is busy.
 
 ## A GitHub identity of its own
 

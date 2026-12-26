@@ -151,6 +151,7 @@ Memory on this machine and what agents cost change from day to day, so the owner
 
 - "two agents at most", "one worker", "no more than ten tasks a day": `crew limit --agents 2`, `--workers 1`, `--reviewers N`, `--starts-per-day 10`. Several flags can go in one call. `crew limit --clear` removes them all; `crew limit` alone prints the limits in force.
 - "stop starting work here": `crew pause --reason "<their reason, in a few words>"`. Agents already running finish, and work a reviewer already passed still merges. `crew resume` lifts it.
+- "I am closing the laptop", or taking along another machine that agents run on: `crew host leave <name>`, and tell them what it says still runs there. Closed sooner, that work starts again elsewhere after about half an hour, from what was pushed. `crew host back <name>` when they have it on again; `crew host` lists the machines.
 
 Then wake the engine, so it holds from this tick. These limits live on this machine only and can only tighten the project's own. When the owner wants a limit to hold for good, or on every machine, it belongs in the project's `.crew/config.json` (`maxWorkers`, `maxReviewers`, `maxAgents`, `maxStartsPerDay`): file a task for that.
 

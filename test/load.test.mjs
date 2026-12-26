@@ -13,7 +13,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 const { DEFAULT_CONFIG } = await import('../lib/model.mjs');
 const { EQUAL_GB, HOST_DOWN_MINUTES, HOST_REST_MINUTES, LOAD_FRESH_MINUTES, LOW_DISK_GB, SETTLE_MINUTES, hostIsDown, mostRoom, othersRunning, placeKey, plan, reserveOf, roomOf, soonTaken, withoutPlaces } = await import('../lib/plan.mjs');
-const { NEED_GB, readCarry, readLoads } = await import('../lib/load.mjs');
+const { HOST_AWAY_MINUTES, NEED_GB, readCarry, readLoads } = await import('../lib/load.mjs');
 const { KIT } = await import('../lib/briefs.mjs');
 const { giveBackPlace, giveBackTaken, machineLoad, measureHere, readState, recordPlaced, recordRunning, saveLoads, usePlace } = await import('../lib/state.mjs');
 const { machineLines, overviewText } = await import('../lib/overview.mjs');
@@ -307,9 +307,10 @@ test('priority work goes first, then reworks, reviews and new tasks', () => {
 // ---- settings, and what the engine passes on ----------------------------------------------------------------------------------
 
 test('the settings of this machine are checked by name, and have defaults', () => {
-  assert.deepEqual(readCarry(undefined), { maxWorkers: null, maxReviewers: null, minFreeGb: null, needGb: NEED_GB, mainFirst: false });
-  assert.deepEqual(readCarry({ maxWorkers: 3, minFreeGb: 0, needGb: { worker: 4 }, mainFirst: true }), { maxWorkers: 3, maxReviewers: null, minFreeGb: 0, needGb: { ...NEED_GB, worker: 4 }, mainFirst: true });
-  for (const [name, value] of [['maxWorkers', 1.5], ['maxReviewers', 'two'], ['minFreeGb', -1], ['needGb', { builder: 2 }], ['needGb', { worker: 'much' }], ['mainFirst', 'yes']]) {
+  assert.deepEqual(readCarry(undefined), { maxWorkers: null, maxReviewers: null, minFreeGb: null, needGb: NEED_GB, mainFirst: false, awayAfterMinutes: HOST_AWAY_MINUTES });
+  assert.deepEqual(readCarry({ maxWorkers: 3, minFreeGb: 0, needGb: { worker: 4 }, mainFirst: true }), { maxWorkers: 3, maxReviewers: null, minFreeGb: 0, needGb: { ...NEED_GB, worker: 4 }, mainFirst: true, awayAfterMinutes: HOST_AWAY_MINUTES });
+  assert.equal(readCarry({ awayAfterMinutes: 45 }).awayAfterMinutes, 45);
+  for (const [name, value] of [['maxWorkers', 1.5], ['maxReviewers', 'two'], ['minFreeGb', -1], ['needGb', { builder: 2 }], ['needGb', { worker: 'much' }], ['mainFirst', 'yes'], ['awayAfterMinutes', 14], ['awayAfterMinutes', 'soon'], ['awayAfterMinutes', 20.5]]) {
     assert.throws(() => readCarry({ [name]: value }, 'the file'), (e) => e.message.startsWith(`machine.${name} in the file must be`), name);
   }
 });
@@ -318,8 +319,9 @@ test('--load takes what t3_environment_read gave, whole or its machine, and refu
   const hosts = [host()];
   const machine = { memoryAvailableGb: 10, memoryTotalGb: 48, cpuCount: 8, cpuUsedPercent: 40, diskFreeGb: null, pressure: { memory: 'none', disk: 'severe' }, more: 'x' };
   const reading = { at: NOW, memoryAvailableGb: 10, memoryTotalGb: 48, cpuCount: 8, cpuUsedPercent: 40, pressure: { memory: 'none', disk: 'severe' } };
-  assert.deepEqual(readLoads(JSON.stringify({ Box: machine, 'main machine': { label: 'x', machine } }), hosts, NOW), [{ host: hosts[0], reading }, { host: null, reading }]);
-  assert.deepEqual(readLoads('{"box": null}', hosts, NOW), [{ host: hosts[0], reading: null }]);
+  assert.deepEqual(readLoads(JSON.stringify({ Box: machine, 'main machine': { label: 'x', machine } }), hosts, NOW), [{ host: hosts[0], reading, answers: true }, { host: null, reading, answers: true }]);
+  assert.deepEqual(readLoads('{"box": null}', hosts, NOW), [{ host: hosts[0], reading: null, answers: false }]);
+  for (const answers of [true, null]) assert.deepEqual(readLoads(JSON.stringify({ box: { answers } }), hosts, NOW), [{ host: hosts[0], reading: null, answers }]);
   for (const [text, says] of [['{box: {}}', /--load takes JSON.*standard input/], ['[]', /--load takes JSON/], ['{"bax": null}', /No host is called "bax"/], ['{"box": {"memory": 4}}', /no memoryAvailableGb for "box"/]]) assert.throws(() => readLoads(text, hosts, NOW), says);
 });
 
