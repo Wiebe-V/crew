@@ -71,7 +71,7 @@ test('the recorded board, once the fix is closed: each goes on as a rework of it
     const p = plan(recorded({ fixed: true, base }), cfg({ maxWorkers: 5 }));
     const reworks = of(p, 'rework');
     assert.deepEqual(reworks.map((r) => [r.issue, r.pr, r.reason, r.thread]), WAITING.map((n) => [n, n + 40, 'waited', `T${n}`]));
-    assert.match(reworks[0].detail, /waited for #45, which is closed: merge main, run the checks and hand in/);
+    assert.match(reworks[0].detail, /waited for #45, which is closed: merge main and hand in/);
     assert.ok(!of(p, 'start').some((a) => WAITING.includes(a.issue)), 'none starts anew');
     // Each is a worker at work, so no more go on at once than the project allows workers.
     assert.deepEqual(of(plan(recorded({ fixed: true, base }), cfg({ maxWorkers: 2 })), 'rework').map((r) => r.issue), WAITING.slice(0, 2));

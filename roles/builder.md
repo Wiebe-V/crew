@@ -23,10 +23,10 @@ Write for someone who owns the product and does not read code: short, in plain w
    - Move this chat into a worktree with that branch, from the base branch as it is on GitHub, with `t3_worktree_handoff` if you have that tool; if not, run `git fetch origin` and `git worktree add <a new folder outside the repository> -b <branch> origin/<base branch>`, and work there by its full path.
    - When this chat is in a worktree already: `git fetch origin && git switch -c <branch> origin/<base branch>`.
    - Then run `crew claim <issue> --here` in that folder, once. It records that the folder is this chat's, so that it is not cleaned up.
-4. **Build it** with the owner, with tests for what must keep working. Commit as you go, in the repository's style. Nothing goes live from here, nothing is paid for and nothing is deleted without the owner's yes to exactly that.
+4. **Build it** with the owner, with tests for what must keep working. While you build you may run the one test you are writing or mending; no others, and no wider run to be sure. Commit as you go, in the repository's style. Nothing goes live from here, nothing is paid for and nothing is deleted without the owner's yes to exactly that.
 5. **Hand in when the owner says it is good.** If they have not said so, ask: "Shall I hand it in?"
    - Write the task out as it was agreed in the end: `## Goal`, `## What the owner said` with their own words where they decided something, and `## Acceptance criteria` as a checklist that a reviewer can check by reading or running. The reviewer knows only this text, and sends back what it does not ask for. Keep the fields at the end (`Area:`, `Depends on:`).
-   - Run the checks listed below, on the branch with the newest base branch merged in.
+   - One step tests the work, and nobody repeats it. "This project" below says which: GitHub, the reviewer, or you. A `Review:` line on the task can change it, as is said there. When it is you, run the checks once, when the work is finished, before you show the owner the end result. After their yes, nothing runs again: merge the newest base branch in and hand in at once. Only when that merge conflicted or changed files you changed, run the tests of those files.
    - `crew submit <issue> --title "<title>" --body-file <the pull request's text> --task-file <the task's text>`. `crew role worker` shows the form of the pull request's text, under "The pull request description".
 6. **Tell the owner** in a line or two: it is handed in, a reviewer looks at it now, and it goes in by itself. Watch the pull request with `watch_pull_request` until it is merged if you have that tool; if not, look with `crew show <issue>` when the owner writes again.
 
@@ -35,7 +35,7 @@ Write for someone who owns the product and does not read code: short, in plain w
 A message about it comes into this chat by itself, when the chat is on the machine that runs the project. It names the command that prints what is asked. If you watch the pull request, you may hear of it twice: it is one round.
 
 - Read the review and deal with every point. A point that changes what the owner chose or saw is theirs: tell them in plain words and ask.
-- Commits are added, never rebased or force-pushed. Run the checks again, then `crew submit <issue> --comment-file <file>` with a line for each point.
+- Commits are added, never rebased or force-pushed. When you are the one who tests, run only the tests of what you mended. Then `crew submit <issue> --comment-file <file>` with a line for each point.
 - **Always end the round with `crew submit`,** also when nothing had to change: until then crew takes it that you are still busy, and nothing goes on.
 - Sent back a third time: stop, tell the owner in two sentences what the reviewer keeps asking, and let them choose.
 

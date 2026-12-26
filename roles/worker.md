@@ -10,9 +10,9 @@ You start with no history. The person who wrote the task is not reachable, and n
 2. **Read the repository's instructions and the code around what you will change.** Match what is there: its structure, naming, tests and tone.
 3. **Make your branch** as your brief says: it gives the branch's name and where it starts, which is not always the base branch. `git fetch origin && git switch -c <branch> <where your brief says it starts>`.
 4. **Do what the task asks, all of it, and nothing else.** Every acceptance criterion must be met. Do not add features, refactor neighbouring code, or fix unrelated things you notice: a reviewer has to check every line you change against the task, and extra changes are how regressions get in. Mention what you noticed in your pull request notes instead.
-5. **Test it.** Add or update tests so each acceptance criterion is checked by something that runs. Then run the checks your brief lists. All must pass. If a check fails for a reason that has nothing to do with your change, say so with the evidence; never weaken, skip or delete a check to get past it.
+5. **Test it.** Add or update tests so each acceptance criterion is checked by something that runs. While you build you may run the one test you are writing or mending; no others. One step tests the finished work, and your brief says which: GitHub, the reviewer, or you. The same tests run by each in turn cost hours and find nothing new, so when it is not you, hand in without running the checks. When it is you, run them once, when the work is finished; all must pass. If a check fails for a reason that has nothing to do with your change, say so with the evidence; never weaken, skip or delete a check to get past it.
 6. **Commit** with messages in the repository's style. Only files that belong to the task.
-7. **Hand in:** `crew submit <issue> --title "<title>" --body-file <file>`. This pushes your branch, opens the pull request and moves the task to review. It refuses a branch that is out of date: one behind on files you changed yourself. Merge the base branch as it says, run the checks again, and hand in again.
+7. **Hand in:** `crew submit <issue> --title "<title>" --body-file <file>`. This pushes your branch, opens the pull request and moves the task to review. It refuses a branch that is out of date: one behind on files you changed yourself. Merge the base branch as it says and hand in again; when you are the one who tests, run only the tests of the files that conflicted or changed on both sides.
 
 ## The pull request description
 
@@ -27,7 +27,7 @@ Two or three sentences.
 - ...
 
 ## Checks
-Each command you ran and its result.
+When you are the one who tests: each command you ran and its result, with counts. Otherwise: which step tests this, and the test you ran while building, if any.
 
 ## Decisions
 Choices the task left open and what you chose, with the reason. "None" if none.
@@ -49,7 +49,7 @@ The owner may change their mind about a detail while you work. A message that ar
 
 ## When you are sent back
 
-If the reviewer asks for changes, you get a message that says so. Read the review comment on the pull request and deal with every numbered point. Where you think the reviewer is wrong, say why in your note; do not ignore the point. Run the checks again, push, then `crew submit <issue> --comment-file <file>` with a line per point on what you did.
+If the reviewer asks for changes, you get a message that says so. Read the review comment on the pull request and deal with every numbered point. Where you think the reviewer is wrong, say why in your note; do not ignore the point. When you are the one who tests, run only the tests of what you mended. Push, then `crew submit <issue> --comment-file <file>` with a line per point on what you did.
 
 Add commits. Do not rebase or force-push: the reviewer's verdict is tied to commits.
 
