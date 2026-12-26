@@ -35,7 +35,9 @@ function fakeVersion(broken = {}) {
     const [cmd, a, b] = args;
     if (broken[cmd]) return broken[cmd](args, on);
     const ok = (v) => ({ code: 0, out: typeof v === 'string' ? v : JSON.stringify(v), err: '' });
-    if (cmd === 'task' && args.includes('--here')) return ok({ claimed: (on.chat = next++), here: true });
+    if (cmd === 'task' && args.includes('--here')) return ok({ claimed: (on[args.includes('--mission') ? 'mission' : 'chat'] = next++), here: true, ...(args.includes('--mission') ? { mission: true } : {}) });
+    if (cmd === 'note') return ok({ noted: Number(a), round: 1 });
+    if (cmd === 'show') return ok('Showed: That a note can be added.');
     if (cmd === 'task') return ok({ issue: (on[args.includes('--job') ? 'job' : 'task'] = next++) });
     if (cmd === 'ask') return ok({ question: (on[args.includes('--undo') ? 'undoable' : 'question'] = next++) });
     if (cmd === 'decide') return ok({ left: Number(a) });
@@ -49,7 +51,7 @@ function fakeVersion(broken = {}) {
     if (cmd === 'wait') return ok({ waiting: Number(a), state: 'blocked' });
     if (cmd === 'escalate') return ok({ escalated: Number(a), state: 'blocked' });
     if (cmd === 'next') return ok({ actions: on.approved ? [{ do: 'merge', pr: on.pr }] : on.pr ? [{ do: 'review', pr: on.pr }] : [{ do: 'start', issue: on.task }] });
-    if (cmd === 'role') return ok(a === 'builder' ? 'run crew task --here' : 'run crew next');
+    if (cmd === 'role') return ok({ builder: 'run crew task --here', mission: 'run crew note' }[a] ?? 'run crew next');
     if (cmd === 'run' || cmd === 'run-round') return ok('- crew cleanup');
     if (cmd === 'run-ask') return ok({ seen: {}, handIns: [] });
     if (cmd === 'wake') return ok({ runBy: 'thread', tickPrompt: 'Crew tick.' });
@@ -97,7 +99,7 @@ test('a version that works passes its trial: a plan, a brief of each kind, a sta
   assert.equal(r.calls.some((c) => c.args[0] === 'merge'), false, 'a trial merges nothing');
   // Tidied before, for what an earlier trial left, and after, with everything this one made.
   assert.deepEqual(r.closed[0], []);
-  assert.deepEqual(r.closed[1].sort(), [r.on.task, r.on.job, r.on.question, r.on.undoable, r.on.chat, r.on.pr].sort());
+  assert.deepEqual(r.closed[1].sort(), [r.on.task, r.on.job, r.on.question, r.on.undoable, r.on.chat, r.on.mission, r.on.pr].sort());
 });
 
 test('a version whose planner is broken fails its trial, and what the trial made is closed', async () => {
@@ -334,7 +336,7 @@ const set = (k, n) => (writeFileSync(file(k), String(n)), n);
 const ok = (v) => { process.stdout.write(typeof v === 'string' ? v : JSON.stringify(v)); process.exit(0); };
 const [cmd, a] = args;
 const me = fileURLToPath(import.meta.url).replace(/\\\\/g, '/');
-if (cmd === 'task') args.includes('--here') ? ok({ claimed: set('chat', 9), here: true }) : ok({ issue: args.includes('--job') ? set('job', 2) : set('task', 1) });
+if (cmd === 'task') args.includes('--here') ? ok({ claimed: args.includes('--mission') ? set('mission', 10) : set('chat', 9), here: true, mission: args.includes('--mission') }) : ok({ issue: args.includes('--job') ? set('job', 2) : set('task', 1) });
 if (cmd === 'ask') ok({ question: set('question', 3) });
 if (cmd === 'submit') ok({ pr: 'https://example.test/pull/' + set('pr', 4) });
 if (cmd === 'review-start') ok({ sha: 'a'.repeat(40) });
@@ -347,7 +349,9 @@ if (cmd === 'answer') ok({ recorded: [{ question: Number(a) }] });
 if (cmd === 'asked') ok({ onBoard: [Number(a)] });
 if (cmd === 'wait') ok({ waiting: Number(a), state: 'blocked' });
 if (cmd === 'escalate') ok({ escalated: Number(a), state: 'blocked' });
-if (cmd === 'role') ok(args[1] === 'builder' ? 'crew task --here' : 'crew next');
+if (cmd === 'role') ok({ builder: 'crew task --here', mission: 'crew note' }[args[1]] ?? 'crew next');
+if (cmd === 'note') ok({ noted: Number(a), round: 1 });
+if (cmd === 'show') ok('That a note can be added.');
 if (cmd === 'run' || cmd === 'run-round') ok('- crew cleanup');
 if (cmd === 'run-ask') ok({ seen: {}, handIns: [] });
 if (cmd === 'wake') ok(process.env.FAKE_NO_T3 ? { runBy: 'program' } : { runBy: 'thread', tickPrompt: 'Crew tick.' });

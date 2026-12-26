@@ -116,7 +116,7 @@ test('the message an agent is started with names no tool', () => {
 });
 
 test('the roles of agents that may run outside T3 Code say what to do without each tool they name', () => {
-  for (const role of ['manager', 'builder', 'worker', 'reviewer', 'after-merge', 'job']) {
+  for (const role of ['manager', 'builder', 'mission', 'worker', 'reviewer', 'after-merge', 'job']) {
     assert.deepEqual(stuck(readFileSync(`${briefs.KIT}/roles/${role}.md`, 'utf8')), [], role);
   }
 });
