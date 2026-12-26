@@ -9,7 +9,7 @@ import { atWork, judge, lastMove, lastSign, stillMessage, toTell } from '../lib/
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
-const cfg = (over = {}) => ({ ...DEFAULT_CONFIG, minStock: 0, managerRounds: false, ...over });
+const cfg = (over = {}) => ({ ...DEFAULT_CONFIG, minStock: 0, maxTasksPerWorker: 1, managerRounds: false, ...over });
 const task = (number, state, over = {}) => ({ number, title: `task ${number}`, kind: 'task', state, labels: ['task', state], deps: [], area: [], priority: false, updatedAt: ago(5), ...over });
 const question = (number) => ({ number, title: `question ${number}`, kind: 'question', state: null, labels: ['needs-owner', 'asked'], deps: [], area: [] });
 const worker = (minutes, over = {}) => [{ role: 'worker', at: ago(minutes), ref: 'a', thread: 't', ...over }];

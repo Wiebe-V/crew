@@ -10,7 +10,8 @@ import { chainsOf, plan, roundBasis } from '../lib/plan.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
-const cfg = (over = {}) => ({ ...DEFAULT_CONFIG, ...over });
+// Without bundles (test/plan.test.mjs), which would put together what is counted here one by one.
+const cfg = (over = {}) => ({ ...DEFAULT_CONFIG, maxTasksPerWorker: 1, ...over });
 
 const task = (number, state, over = {}) => ({ number, title: `task ${number}`, kind: 'task', state, labels: ['task', ...(state === 'draft' ? [] : [state])], deps: [], area: [], priority: false, createdAt: ago(1000), updatedAt: ago(5), ...over });
 const question = (number) => ({ number, title: `question ${number}`, kind: 'question', state: null, labels: ['needs-owner', 'asked'], deps: [], area: [] });
@@ -172,9 +173,9 @@ test('a group is one worker, so it takes one place in an area', () => {
 
 test('crew doctor reports a setting that is not valid, and its default holds until it is fixed', () => {
   assert.deepEqual(configProblems(cfg()), []);
-  assert.deepEqual(configProblems({ minStock: 0, stockRoundEveryMinutes: 0, maxTasksPerArea: 3, singleTaskAreas: ['migrations'] }), []);
-  const bad = { minStock: -1, stockRoundEveryMinutes: 'often', maxTasksPerArea: 0, singleTaskAreas: 'migrations' };
-  assert.equal(configProblems(bad).length, 4);
+  assert.deepEqual(configProblems({ minStock: 0, stockRoundEveryMinutes: 0, maxTasksPerArea: 3, singleTaskAreas: ['migrations'], maxTasksPerWorker: 1 }), []);
+  const bad = { minStock: -1, stockRoundEveryMinutes: 'often', maxTasksPerArea: 0, singleTaskAreas: 'migrations', maxTasksPerWorker: 0 };
+  assert.equal(configProblems(bad).length, 5);
   for (const key of Object.keys(bad)) assert.match(configProblems(bad).join('\n'), new RegExp(`"${key}" in \\.crew/config\\.json is `));
   assert.equal(minStockOf(bad, 3), 6);
   assert.equal(areaLimits(bad)('api'), 1);
@@ -228,5 +229,5 @@ test('the README says what holds when the settings are left out', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   assert.match(readme, /^\| `minStock` \| twice `maxWorkers` \|/m);
   assert.match(readme, /^\| `maxTasksPerArea` \| 1 \|/m);
-  for (const key of ['minStock', 'stockRoundEveryMinutes', 'maxTasksPerArea', 'singleTaskAreas']) assert.match(readme, new RegExp(`^\\| \`${key}\` \\|`, 'm'));
+  for (const key of ['minStock', 'stockRoundEveryMinutes', 'maxTasksPerArea', 'singleTaskAreas', 'maxTasksPerWorker']) assert.match(readme, new RegExp(`^\\| \`${key}\` \\|`, 'm'));
 });

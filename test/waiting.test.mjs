@@ -21,7 +21,7 @@ const { brokenChecks, plan } = await import('../lib/plan.mjs');
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
-const cfg = (over = {}) => ({ ...DEFAULT_CONFIG, minStock: 0, requiredChecks: ['audit', 'unit'], maxWorkers: 4, maxReviewers: 1, ...over });
+const cfg = (over = {}) => ({ ...DEFAULT_CONFIG, minStock: 0, maxTasksPerWorker: 1, requiredChecks: ['audit', 'unit'], maxWorkers: 4, maxReviewers: 1, ...over });
 const task = (number, state, over = {}) => ({ number, title: `task ${number}`, kind: 'task', state, labels: ['task', state], deps: [], area: [], priority: false, updatedAt: ago(5), ...over });
 const results = (audit, at, unit = 'green') => [{ name: 'audit', state: audit, at: ago(at) }, { name: 'unit', state: unit, at: ago(at) }];
 const pr = (number, issue, over = {}) => ({ number, issue, issues: [issue], title: `pr ${number}`, branch: `t/${issue}-x`, sha: `sha${number}`, isDraft: false, mergeable: 'MERGEABLE', checks: results('green', 60), review: null, reviewRuns: [], verdicts: [], ...over });
