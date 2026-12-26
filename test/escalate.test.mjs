@@ -175,6 +175,17 @@ test('the brief of a round lists a task given up first, with its reason, and say
   }
 });
 
+test('a round starts a failed job again itself, and the roles say an approval is for the result', () => {
+  const snap = busy();
+  const text = roundBrief({ slug: 'acme/tools' }, snap, plan(snap, cfg()).stock);
+  assert.match(text, /a run that failed is no reason to ask the owner/);
+  assert.doesNotMatch(text, /always for a job that failed/);
+  const role = (name) => readFileSync(`${KIT}/roles/${name}.md`, 'utf8');
+  assert.match(role('job'), /An approval is for the result, not for one attempt/);
+  assert.match(role('job'), /## When a step fails/);
+  assert.match(role('manager'), /A job that failed is started again without asking the owner/);
+});
+
 test('the engine writes no question: its role gives one command for a task that is given up', () => {
   const role = readFileSync(`${KIT}/roles/engine.md`, 'utf8');
   const part = role.slice(role.indexOf('### `escalate`'), role.indexOf('### `ask-owner`'));

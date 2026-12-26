@@ -118,7 +118,26 @@ test('an approved job whose report says done is closed, also while paused', () =
   assert.deepEqual(kinds(paused), ['close:1']);
 });
 
-test('an approved report of a failed job goes to the owner, not to done', () => {
+test('a job that keeps failing is a manager\'s to start again, and the owner\'s at every maxAttempts-th failure', () => {
+  const failed = (count, more = {}) => {
+    const reports = Array.from({ length: count }, (_, i) => report('failed', ago(10 * (count - i))));
+    return record({ reports, verdicts: reports.map((r) => ({ result: 'approve', report: r.at, at: ago(1) })), ...more });
+  };
+  const reason = (rec, over = {}) => plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: rec } }), cfg({ maxAttempts: 3, ...over })).actions[0].reason;
+  const asks = (n, over) => /ask the owner before it runs again/.test(reason(failed(n), over));
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map((n) => asks(n)), [false, false, true, false, false, true]);
+  assert.match(reason(failed(1)), /This is failure 1: a manager finds the cause and starts it again\. The owner is asked after 2 more\./);
+  assert.equal(asks(1, { maxAttempts: 1 }), true);
+  // Without rounds no manager comes, and crew asks the owner itself.
+  assert.doesNotMatch(reason(failed(1), { managerRounds: false }), /manager/);
+  // A report that was sent back, or that said done, is no failure that counts.
+  const two = failed(3);
+  two.verdicts[0].result = 'reject';
+  two.reports[1].result = 'done';
+  assert.match(reason(two), /This is failure 1:/);
+});
+
+test('an approved report of a failed job is given up for a manager to look at, not closed', () => {
   const confirmed = record({ reports: [report('failed')], verdicts: [{ result: 'approve', report: REPORT, at: ago(5) }] });
   const p = plan(snap({ issues: [job(1, 'in-review')], jobs: { 1: confirmed } }), cfg());
   assert.deepEqual(kinds(p), ['escalate:1']);
