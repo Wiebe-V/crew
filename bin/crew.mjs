@@ -550,7 +550,7 @@ function refuseOutdated(ctx, cfg, n) {
   }
   if (!files.length) return;
   throw new CrewError(
-    `Not handed in, and nothing was pushed: your branch is out of date. Since it last took in ${cfg.baseBranch}, files you changed were changed there too: ${someFiles(files)}.\nRun \`git merge ${base}\`, resolve any conflicts, run the project's checks again and commit. Then run the same \`crew submit\` again. Do not rebase or force-push a branch that was handed in before.`,
+    `Not handed in, and nothing was pushed: your branch is out of date. Since it last took in ${cfg.baseBranch}, files you changed were changed there too: ${someFiles(files)}.\nRun \`git merge ${base}\`, resolve any conflicts and commit. Where you are the one who tests, run the tests of those files again, and nothing else. Then run the same \`crew submit\` again. Do not rebase or force-push a branch that was handed in before.`,
   );
 }
 
@@ -2141,7 +2141,7 @@ const commands = {
     for (const m of on) {
       if (m === n || m === pr.number) throw new CrewError(`#${m} is this work itself; it cannot wait for that.`);
       const target = viewIssue(ctx, m);
-      if (target.state !== 'OPEN') throw new CrewError(`#${m} is closed already, so there is nothing to wait for. Merge the base branch into yours, run the checks again and hand in.`);
+      if (target.state !== 'OPEN') throw new CrewError(`#${m} is closed already, so there is nothing to wait for. Merge the base branch into yours and hand in.`);
       if (parseFields(target.body, ctx.slug).deps.some((d) => d === n || d === pr.number)) throw new CrewError(`#${m} itself depends on #${n}, so the two would wait for each other for ever.`);
     }
     if (on.length) gh(['issue', 'edit', String(n), ...ctx.R, '--body-file', '-'], { input: setDependsOn(issue.body ?? '', [...parseFields(issue.body, ctx.slug).deps, ...on]) });

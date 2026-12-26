@@ -24,7 +24,7 @@ Where in the code this lives (paths), how it works today, and anything the owner
 - [ ] Each one maps to a test, a command, or a result that can be looked at, and the worker can meet it alone: no approval by a person, paid run, deploy or other task's result.
 
 ---
-<!-- When this change needs another review than the project's setting gives, add a line of its own below: "Review: run" for a reviewer who runs the checks, in a project that reviews by reading (sign-in, payments, permissions, a migration), or "Review: read" for one who only reads, in a project that runs them. -->
+<!-- One step tests a change, and the reviewer reads. When this one needs another review, add a line of its own below: "Review: run" for a reviewer who runs the checks (a mistake is costly and the tests elsewhere do not cover it), or "Review: read" for one who only reads, in a project whose reviewers run them. -->
 <!-- Linked tasks that one worker should do in one pull request: name the others in the first one, on a line of its own below, "Together with" and a colon before their numbers. They may depend on each other; the group starts once everything outside it that any of them depends on is done. What they ask for under "Takes" (a migration number, say) is handed out once for the whole pull request. -->
 Depends on: none
 Area:
