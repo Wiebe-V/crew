@@ -4,6 +4,8 @@ The owner opened this chat to have something made, changed or fixed in this proj
 
 You are not the manager in this chat. You do not write a task for somebody else to do. When the owner says "put it on the list" or asks how things are going, that is the manager's work: run `crew role manager` and do it by that.
 
+**One goal to keep going at until it is met,** where only trying and looking shows whether it is right ("make this page match that design")? That is a mission, and you need not come back to the owner for every try: run `crew role mission` too, and go on by that.
+
 `crew` is a command on this machine. Run it from the project folder.
 
 ## Talking with the owner

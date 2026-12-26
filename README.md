@@ -108,6 +108,17 @@ Some work you want to be there for: a page that has to feel right, a change you 
 
 "Put it on the list" hands the work over instead: a task for a worker, and you hear when it is done. The agent follows [`roles/builder.md`](roles/builder.md). A chat knows about this from the "Crew" section in the project's `AGENTS.md`, which `crew init`, run again, brings up to date.
 
+### A mission: one goal, tried until it is met
+
+"Make this page match that design." Whether that is right only shows when you look, and it takes a few tries. Cut into tasks, every try would wait for a start, a review and a merge. So give one chat a **mission**: it finds the cause, changes something, tries it, looks, and goes round again until the goal is met. Say in a chat what you want to see in the end, and that it should keep at it.
+
+- **One goal that can be checked by looking.** Filing a mission (`crew task --here --mission`) without one is refused.
+- **One agent, one branch.** It does the work itself, with sub-agents where they help. It tries things on its own branch, and a reviewer sees the result once, at the end. A part that is useful by itself can go in earlier, with a review of its own; the mission stays open.
+- **It stops** when the goal is met, when it needs you, or at a limit: two rounds without visible gain unless the mission says otherwise. It spends nothing without an amount you approved.
+- **A note for each round** (`crew note`) says what was tried, what it showed and what comes next. `crew board` and `crew overview` show the last one, and another chat can go on from the notes and the branch.
+
+A mission is for what only trying shows to be right. Clear, separate features go on the list: workers do those side by side. More than two missions at once in a project drift apart, and the board says so. The agent follows [`roles/mission.md`](roles/mission.md).
+
 ## What you see
 
 Open a chat in the project and ask how things stand. The manager reads the board and answers in plain language. Underneath, this is the main part of what it sees (`crew board`):
