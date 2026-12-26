@@ -510,6 +510,8 @@ test('for the program work goes on where it was reserved, whatever machine the p
   assert.equal(forProgram([releaseOf(11)], { ...snap({ runs: { 1: [there] }, machine: { hosts: [box], paused: { at: ago(1) } } }), repo: 'acme/tools' }).length, 0);
   // The settings name that machine for other projects only: nothing can be started there.
   assert.deepEqual(of(releaseOf(11), { runs: { 1: [there] } }, { hosts: [{ ...box, projects: {} }] }), releaseOf(11));
+  // It was told to leave: a worker that did start there is given up with it.
+  assert.deepEqual(of(releaseOf(11), { runs: { 1: [there] } }, { hosts: [{ ...box, left: ago(5) }] }), { ...releaseOf(11), lost: true });
 
   const review = { do: 'review', issue: 1, pr: 10, sha: 'sha10' };
   const placed = { ...review, host: 'other', target: { environmentId: 'env-other', projectId: 'x' } };

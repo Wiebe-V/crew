@@ -325,7 +325,7 @@ describe('crew run with another machine', { concurrency: 4 }, () => {
     const { said: told, failed } = await m.look({ FAKE_T3_SAYS: JSON.stringify({ ...room, t3_thread_read: { error: why } }), FAKE_T3_AWAY: why });
     assert.equal(failed, null);
     const all = nothingNamed(m);
-    for (const reason of ['Released: could not start an agent', 'Released: the worker stopped without a pull request']) assert.ok(all.includes(reason), all);
+    for (const reason of ['Released: could not start an agent', 'Released: the machine of its worker did not answer']) assert.ok(all.includes(reason), all);
     for (const what of ['start #12 .*: start an agent', 'check #13 .*: look at the agent', 'rework #41 .*: send a message']) assert.match(told.actions.join('\n'), new RegExp(`^FAILED: ${what}`, 'm'));
     // Not on the machine that failed: that is left out, and the plan made again.
     for (const title of ['#12 Add the field', '#14 Add the menu']) assert.ok(inputs(m).some((a) => a.title === title && (a.project || a.thread) && !a.environment && !a.thread?.environment), told.actions.join('\n'));
