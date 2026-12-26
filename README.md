@@ -240,7 +240,7 @@ Some work ends in a result, not in a change to the code: running something long 
 | Key | Default | Meaning |
 |---|---|---|
 | `checks` | from `package.json` | Commands that check the work. One step runs them and nobody repeats it: GitHub where there are `requiredChecks`, else the worker, or the reviewer where `review` says so |
-| `requiredChecks` | `[]` | Names of CI checks on GitHub that must be green before review and merge. With any, GitHub is the step that tests, and workers and reviewers run no checks, so between them they have to run what `checks` names. Without any, the worker is; `crew doctor` says so |
+| `requiredChecks` | `[]` | Names of CI checks on GitHub that must be green before review and merge. With any, GitHub is the step that tests, and workers and reviewers run no checks, so between them they have to run what `checks` names. Without any, the worker is, or the reviewer where `review` is `run`; `crew doctor` says so |
 | `baseBranch` | `main` | The branch tasks start from and merge into. `crew init` fills in the repository's default branch |
 | `maxWorkers` / `maxReviewers` | 3 / 2 | How many run at once |
 | `maxAgents` | none | How many agents run at once in total: workers, reviewers, the after-merge agent and a manager round together. When it is reached, a free slot goes to after-merge steps first, then the work of priority tasks, then a rework, a review, a manager round for a task the crew could not get done, a new task and any other manager round, in that order; only work that mends a check failing everywhere goes before all of these. A rework counts as a worker, also when it goes back to the thread that wrote the change. Merges never wait for it |

@@ -43,7 +43,8 @@ test('one step tests: GitHub, else the worker, else a reviewer who was asked to'
 test('exactly one of the briefs tells its reader to test, and the others not to', () => {
   for (const [cfg, tester] of [[github, 'github'], [read, 'worker'], [base, 'reviewer']]) {
     const builders = [workerBrief(ctx, cfg, snap, task), builderFacts(ctx, cfg)];
-    for (const text of builders) {
+    // What a `Review:` line on the task would change comes after it, and has a test of its own.
+    for (const text of builders.map((b) => b.split('Only when the task you build')[0])) {
       assert.equal(TESTS.test(text), tester === 'worker', tester);
       assert.equal(NO_CHECKS.test(text), tester !== 'worker', tester);
       assert.equal(/- npm test/.test(text), tester === 'worker', tester);
@@ -54,6 +55,19 @@ test('exactly one of the briefs tells its reader to test, and the others not to'
   }
   assert.match(workerBrief(ctx, github, snap, task), /GitHub tests this work, on the pull request: `test`\./);
   assert.match(reviewerBrief(ctx, github, snap, pr, task), /do not ask for results/);
+});
+
+test('a chat that builds is told who tests when its task has a `Review:` line, as `testerOf` says', () => {
+  for (const cfg of [github, read, base]) {
+    for (const review of ['run', 'read']) {
+      const tester = testerOf(cfg, [{ ...task, review }]);
+      const [usual, ...lines] = builderFacts(ctx, cfg).split('Only when the task you build has the line ');
+      const holds = lines.find((l) => l.startsWith(`\`Review: ${review}\``)) ?? usual;
+      assert.equal(TESTS.test(holds), tester === 'worker', `${testerOf(cfg)} ${review}`);
+      assert.equal(NO_CHECKS.test(holds), tester !== 'worker', `${testerOf(cfg)} ${review}`);
+      assert.equal(TESTS.test(reviewerBrief(ctx, cfg, snap, pr, { ...task, review })), tester === 'reviewer');
+    }
+  }
 });
 
 test('a worker who tests does it once: not again to hand in, and after a rejection only what it mends', () => {
