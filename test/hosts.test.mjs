@@ -272,6 +272,19 @@ test('unrelated tasks are bundled only once the free places on hosts are filled 
   assert.deepEqual(bundles({ roles: ['reviewer'] }), [[1, 2, 3, 4]]);
 });
 
+test('work tied to the main machine is not counted as filling a place on a host when tasks are bundled', () => {
+  const starts = (issues, { max = 2, main = {} } = {}) => plan(snap({ issues, hosts: [host({}, { maxWorkers: max })], machine: main }), cfg({ maxWorkers: 1, maxTasksPerWorker: 6 })).actions.filter((a) => a.do === 'start').map((a) => [a.host ?? 'here', a.issue, ...(a.also ?? [])]);
+  // The two tied ones go together, as there is one place for them, unless they are jobs.
+  for (const [tied, along] of [[{ mainMachine: true }, [4]], [{ job: true }, []]]) {
+    const two = [...ready(1, 2), task(3, 'ready', tied), task(4, 'ready', tied)];
+    assert.deepEqual(starts(two), [['box', 1], ['box', 2], ['here', 3, ...along]], JSON.stringify(tied));
+    assert.deepEqual(starts(two.slice(0, 3), { max: 1, main: { mainFirst: true } }), [['here', 1], ['box', 2]], JSON.stringify(tied));
+  }
+  // A stand-in cannot start tied work at all, so there it fills no place here either.
+  const main = { engine: { place: 'stand-in' } };
+  assert.deepEqual(starts([...ready(1, 2), task(3, 'ready', { mainMachine: true })], { max: 1, main }), [['box', 1], ['here', 2]]);
+});
+
 test('the daily cap, a pause and a limit set with crew limit hold for all machines together', () => {
   const issues = [task(9, 'in-progress'), ...ready(1, 2, 3)];
   const runs = { 9: [worker(9, TAG)] };

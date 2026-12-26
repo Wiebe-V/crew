@@ -2343,6 +2343,13 @@ test('what needs a worker or a review of its own is never bundled by rule', () =
   assert.ok(bundled(many(1, 3, { priority: true }), {}, stop).every((b) => b.length === 1));
 });
 
+test('a task left out of "Together with" is named in a note, also for a task that joined a bundle', () => {
+  const left = (issues) => plan(snap({ issues }), cfg({ maxWorkers: 1, maxTasksPerWorker: 6 })).notes.filter((n) => n.includes('Together with'));
+  assert.deepEqual(left([task(1, 'ready'), task(2, 'ready', { together: [5] }), task(5, 'draft')]), ['Task #2 names #5 in "Together with", but it is draft; #2 starts without it.']);
+  // Nothing is said of one that is in the bundle.
+  assert.deepEqual(left([task(1, 'ready'), task(2, 'ready', { together: [5] }), task(5, 'ready')]), []);
+});
+
 test('priority tasks go together, and long briefs are not piled up', () => {
   assert.deepEqual(bundled([task(1, 'ready'), ...many(2, 3, { priority: true })]), [[2, 3]]);
   assert.deepEqual(bundled([task(1, 'ready', { body: 'x'.repeat(20_000) }), task(2, 'ready', { body: 'x'.repeat(20_000) }), task(3, 'ready', { body: 'x' })]), [[1, 3]]);
