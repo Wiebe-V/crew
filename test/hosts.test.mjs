@@ -23,7 +23,8 @@ const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
 const REPO = 'acme/tools';
 const ctx = { slug: REPO, public: false };
-const cfg = (over = {}) => ({ ...DEFAULT_CONFIG, ...over });
+// Without bundles (test/plan.test.mjs), which would put together what is counted here one by one.
+const cfg = (over = {}) => ({ ...DEFAULT_CONFIG, maxTasksPerWorker: 1, ...over });
 
 const TAG = 'aaaaaaaaaaaa';
 const MODEL = { provider: 'agent-there', model: 'big', effort: 'high' };
@@ -259,6 +260,16 @@ test('what runs on a host counts there, and not against the limits here', () => 
   const { workers, reviewers, agents, maxAgents } = p.running.hosts[0];
   assert.deepEqual({ workers, reviewers, agents, maxAgents }, { workers: 1, reviewers: 1, agents: 2, maxAgents: 3 });
   assert.deepEqual(where(p), ['start:4@box', 'start:5']);
+});
+
+test('unrelated tasks are bundled only once the free places on hosts are filled too', () => {
+  const bundles = (project, config = {}) => plan(snap({ issues: ready(1, 2, 3, 4), hosts: [host({}, project)] }), cfg({ maxWorkers: 1, maxTasksPerWorker: 6, ...config })).actions.filter((a) => a.do === 'start').map((a) => [a.issue, ...(a.also ?? [])]);
+  // One place here and three there: a task for each.
+  assert.deepEqual(bundles({ maxWorkers: 3 }), [[1], [2], [3], [4]]);
+  // One here and one there: the first worker leaves one for the second.
+  assert.deepEqual(bundles({ maxWorkers: 1 }), [[1, 2, 3], [4]]);
+  // A host that takes no workers has no place to fill.
+  assert.deepEqual(bundles({ roles: ['reviewer'] }), [[1, 2, 3, 4]]);
 });
 
 test('the daily cap, a pause and a limit set with crew limit hold for all machines together', () => {

@@ -7,7 +7,8 @@ import { ASK_RESERVATION_MINUTES, afterMergeHolder, choreDue, currentReviewRun, 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
 // No manager round for a low stock (test/stock.test.mjs): these small boards would all plan one next to what is tested.
-const cfg = (over = {}) => ({ ...DEFAULT_CONFIG, minStock: 0, ...over });
+// Nor bundles, which have tests of their own at the end of this file.
+const cfg = (over = {}) => ({ ...DEFAULT_CONFIG, minStock: 0, maxTasksPerWorker: 1, ...over });
 
 function task(number, state, over = {}) {
   return {
@@ -2297,4 +2298,52 @@ test('the thread of an agent that ended leaves the sidebar once the board has it
   assert.deepEqual(leave([thread('a', { settled: true }), thread('b', { pinned: true })]), []);
   // Refused a while ago: asked again, but not in every tick.
   assert.deepEqual(leave([thread('a', { tried: ago(SETTLE_AGAIN_MINUTES - 1) }), thread('b', { tried: ago(SETTLE_AGAIN_MINUTES) })]), ['b']);
+});
+
+// ---- bundles: crew puts ready tasks together by itself ------------------------------------------------------------------
+
+const bundled = (issues, over = {}, more = {}) => plan(snap({ issues, ...more }), { ...DEFAULT_CONFIG, minStock: 0, maxWorkers: 1, ...over }).actions.filter((a) => a.do === 'start').map((a) => [a.issue, ...(a.also ?? [])]);
+const many = (from, to, over = {}) => Array.from({ length: to - from + 1 }, (_, i) => task(from + i, 'ready', over));
+
+test('one worker is given up to maxTasksPerWorker ready tasks, six unless it is set', () => {
+  assert.deepEqual(bundled(many(1, 8)), [[1, 2, 3, 4, 5, 6]]);
+  assert.deepEqual(bundled(many(1, 8), { maxTasksPerWorker: 3 }), [[1, 2, 3]]);
+  assert.deepEqual(bundled(many(1, 8), { maxTasksPerWorker: 1 }), [[1]]);
+  assert.deepEqual(bundled(many(1, 14), { maxWorkers: 3 }), [[1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12], [13, 14]]);
+});
+
+test('bundling unrelated tasks leaves no place for a worker empty', () => {
+  assert.deepEqual(bundled(many(1, 3), { maxWorkers: 3 }), [[1], [2], [3]]);
+  assert.deepEqual(bundled(many(1, 4), { maxWorkers: 3 }), [[1, 2], [3], [4]]);
+  // Two in one area are work for one place.
+  assert.deepEqual(bundled([task(1, 'ready'), task(2, 'ready', { area: ['web'] }), task(3, 'ready', { area: ['web'] })], { maxWorkers: 2 }), [[1], [2, 3]]);
+});
+
+test('tasks in the same area join first, then those that wait only for the bundle', () => {
+  const issues = [task(1, 'ready', { area: ['web'] }), task(2, 'ready'), task(3, 'ready', { area: ['web'] }), task(4, 'ready', { deps: [3] }), task(5, 'ready', { deps: [4, 9] }), question(9)];
+  assert.deepEqual(bundled(issues, { maxTasksPerWorker: 3 }), [[1, 3, 4]]);
+  assert.deepEqual(bundled(issues), [[1, 3, 4, 2]]);
+  const p = plan(snap({ issues }), { ...DEFAULT_CONFIG, minStock: 0, maxWorkers: 1 });
+  assert.deepEqual([p.queue.startable, p.queue.waitingOnDependencies], [0, 1]);
+  // Not into an area where another worker is busy.
+  assert.deepEqual(bundled([task(1, 'ready'), task(2, 'ready', { area: ['api'] }), task(7, 'in-progress', { area: ['api'] })], { maxWorkers: 2 }, { runs: { 7: [{ role: 'worker', at: ago(5), ref: 'a' }] } }), [[1]]);
+});
+
+test('what needs a worker or a review of its own is never bundled by rule', () => {
+  for (const over of [{ job: true }, { review: 'run' }, { priority: true }, { mainMachine: true }]) {
+    assert.ok(bundled([task(1, 'ready'), task(2, 'ready', over), task(3, 'ready')]).every((b) => !b.includes(2) || b.length === 1), JSON.stringify(over));
+  }
+  assert.deepEqual(bundled(many(1, 3), {}, { releases: { 1: 1 } }), [[1]]);
+  assert.deepEqual(bundled(many(1, 3), {}, { releases: { 2: 1 } }), [[1, 3]]);
+  // One that starts on the branch of a pull request in review, as lead and as one that would join.
+  const stacked = [task(1, 'in-review'), task(2, 'ready', { deps: [1], area: ['web'] }), task(3, 'ready', { area: ['web'] })];
+  assert.ok(bundled(stacked, { stackOnReview: true }, { prs: [pr(10, 1)] }).every((b) => b.length === 1));
+  // While the line is stopped, the repair goes alone.
+  const stop = { afterMerge: am('broken', { stopped: { sha: HEAD, at: ago(5), note: 'x' } }) };
+  assert.ok(bundled(many(1, 3, { priority: true }), {}, stop).every((b) => b.length === 1));
+});
+
+test('priority tasks go together, and long briefs are not piled up', () => {
+  assert.deepEqual(bundled([task(1, 'ready'), ...many(2, 3, { priority: true })]), [[2, 3]]);
+  assert.deepEqual(bundled([task(1, 'ready', { body: 'x'.repeat(20_000) }), task(2, 'ready', { body: 'x'.repeat(20_000) }), task(3, 'ready', { body: 'x' })]), [[1, 3]]);
 });
