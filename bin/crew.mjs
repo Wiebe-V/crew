@@ -16,7 +16,7 @@ import { timingReport } from '../lib/timing.mjs';
 import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, builderRoleText, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, groupedWith, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, readRuns, recordAgain, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, groupTakes, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo, yesOf } from '../lib/decide.mjs';
-import { NOBODY_RUNS, RESTACK, RUNNERS, afterMergeHolder, claimedWith, closesTask, decisionOf, isOwnersChat, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote, firstReservation, PLACES, lockMinutes, placeOf, planNoPlace, planNotHeld, sharesEngine, takenOver } from '../lib/plan.mjs';
+import { NOBODY_RUNS, RESTACK, RUNNERS, afterMergeHolder, claimedWith, closesTask, decisionOf, isOwnersChat, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote, firstReservation, PLACES, lockMinutes, placeOf, planNoPlace, planNotHeld, sharesEngine, takenOver, hostIsAway, wasReplaced } from '../lib/plan.mjs';
 import { actsForEngine, endSharing, holdEngine, holderOf, keepHeld, leaveEngine, lockReport, lockText, meIn, moveLine, mustHold, readLock, runsElsewhere, startedUnder } from '../lib/engine-lock.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
@@ -40,7 +40,7 @@ import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
 import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, branchFor, briefCommand, builderFacts, builtInChat, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief, nextStep } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
-import { HOME, cleanupIsOff, engineId, forgetSnapshot, giveBackPlace, giveBackTaken, keepFolderAsIs, listStates, machineApps, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, projectApp, projectNames, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, saveLoads, usePlace, withoutTaken, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
+import { HOME, cleanupIsOff, engineId, forgetLost, forgetSnapshot, giveBackPlace, giveBackTaken, keepFolderAsIs, listStates, machineApps, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, leaveHost, noteLost, projectApp, projectNames, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, runningCounts, saveLoads, usePlace, withoutTaken, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
 import { readWorkerKey, runWithKey, useWorkerKey, withWorkerKey } from '../lib/worker-key.mjs';
 import { LOGIN, WORKERS, examineKey, loginNotes, workerFindings } from '../lib/key-rights.mjs';
 import { boardView, machineLines, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
@@ -60,7 +60,7 @@ import { autostartOff, autostartOn, autostartState, entryOptions, runArgs } from
 import { lastSign, leaveSign, signsNow, watch } from '../lib/watch.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent', 'on-board', 'rules-dealt-with', 'at-boot', 'round', 'recommended', 'due']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent', 'on-board', 'rules-dealt-with', 'at-boot', 'round', 'recommended', 'due', 'lost']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -195,11 +195,35 @@ async function lockSeen({ slug }) {
   }
 }
 
+/** The markers of `kind` that gave an agent up because its machine did not answer. */
+const lostIn = (comments, kind) => readMarkers(comments, kind).filter((m) => m.lost);
+
+/** Refuses the verdict of a reviewer that was given up with its machine (`wasReplaced` in lib/plan.mjs): another has the review. */
+function refuseReplacedReviewer(ctx, comments, mine) {
+  const its = (ctx.root && folderNote(ctx.slug, ctx.root)?.runs.filter((r) => r.role === 'reviewer' && mine(r))) || [];
+  const runs = readRuns(comments).filter((r) => r.role === 'reviewer');
+  if (!wasReplaced({ runs, lost: lostIn(comments, 'review-cleared'), mine: its.at(-1) ?? null, thread: chatNow({}) })) return;
+  throw new CrewError('No verdict was recorded: this review is no longer yours. The machine you run on did not answer for too long, so another reviewer has it. Do not try again and post nothing: stop here, and say that another reviewer has the review now.');
+}
+
+/**
+ * Pushes the branch a worker hands in. GitHub refuses that when the branch there has commits this one has not: an agent whose
+ * work was given to this one may have woken up and pushed. Then the worker is told to look at them, never to push over them.
+ */
+function pushBranch(ctx, branch) {
+  try {
+    git(['push', '-q', '-u', 'origin', 'HEAD'], { cwd: ctx.root });
+  } catch (e) {
+    if (!(e instanceof CrewError) || !/non-fast-forward|fetch first/.test(e.message)) throw e;
+    throw new CrewError(`Not handed in: \`${branch}\` on GitHub has commits that yours has not. Another agent pushed them, likely one that had this task before you and whose machine was away. Run \`git fetch origin\`, read them (\`git log -p HEAD..origin/${branch}\`), merge \`origin/${branch}\` into your branch, undo in a commit of your own what should not be in it, and hand in again. Never push with force: name in your hand-in what came from there.`);
+  }
+}
+
 /** Refuses a hand-in of task `n` by an agent whose work was started anew on another machine (`takenOver` in lib/plan.mjs). */
 function refuseTakenOver(ctx, n, comments = issueComments(ctx, n)) {
   const its = (ctx.root && folderNote(ctx.slug, ctx.root)?.runs.filter((r) => ['worker', 'rework'].includes(r.role) && r.issue === n)) || [];
   const me = sharesEngine(readProjectState(ctx.slug)) ? engineId(ctx.slug) : null;
-  const why = takenOver({ runs: readMarkers(comments, 'run'), stopped: readMarkers(comments, 'stopped'), mine: its.at(-1) ?? null, me });
+  const why = takenOver({ runs: readMarkers(comments, 'run'), stopped: readMarkers(comments, 'stopped'), lost: lostIn(comments, 'release'), mine: its.at(-1) ?? null, me, thread: chatNow({}) });
   if (why) throw new CrewError(`Not handed in, and nothing was pushed or changed: #${n} is no longer yours, since ${why}. Your commits stay in your folder. Do not push them and do not try again: stop here and end with \`RESULT: blocked=another worker has the task now\`.`);
 }
 
@@ -390,8 +414,21 @@ function agentsOnMachine() {
   };
   const main = show({ name: MAIN, agents: load.agents, maxAgents, workers: load.workers ?? 0, maxWorkers: here.maxWorkers, reviewers: load.reviewers ?? 0, maxReviewers: here.maxReviewers }, here, null);
   // The other machines agents may run on, each with what all projects together last counted there.
-  const elsewhere = hosts.map((h) => show({ name: h.name, inDate: hostInDate(h, at), until: h.until ?? null, down: hostIsDown(h, at), downSince: hostIsDown(h, at) ? h.down : null, downWhy: hostIsDown(h, at) ? h.downWhy : null, agents: load.hosts?.[h.environmentId] ?? 0, maxAgents: h.maxAgents, projects: Object.keys(h.projects) }, h, h.environmentId));
+  const elsewhere = hosts.map((h) => show({ name: h.name, inDate: hostInDate(h, at), until: h.until ?? null, down: hostIsDown(h, at), downSince: hostIsDown(h, at) ? h.down : null, downWhy: hostIsDown(h, at) ? h.downWhy : null, lastHeard: h.heard, silentSince: h.silence?.from ?? null, away: hostIsAway(h, at, here.awayAfterMinutes), leavingSince: h.left, agents: load.hosts?.[h.environmentId] ?? 0, maxAgents: h.maxAgents, projects: Object.keys(h.projects) }, h, h.environmentId));
   return { maxAgents, running: load.agents, main, projects: rows.sort((a, b) => a.repo.localeCompare(b.repo)), ...(hosts.length ? { hosts: elsewhere } : {}) };
+}
+
+/**
+ * What still runs on a host that is told to leave, for whoever wants to close it. Each project's own last count, also one
+ * that is old: elsewhere such a count holds no place, but an agent that may be at work there is to be named here.
+ */
+function stillOn(host) {
+  const running = runningCounts().map((r) => ({ repo: r.repo, agents: r.running?.hosts?.[host.environmentId] ?? 0, countedAt: r.running?.at ?? null })).filter((r) => r.agents > 0);
+  const total = running.reduce((sum, r) => sum + r.agents, 0);
+  const says = total
+    ? `Nothing new starts on ${host.name}. ${total} agent(s) were still at work there when their projects last counted, and may finish: \`crew host\` shows when none are left. Closed sooner, what they pushed is kept and the rest is done again elsewhere.`
+    : `Nothing new starts on ${host.name}, and no agent runs there: it can be closed.`;
+  return { name: host.name, mayClose: total === 0, running, says: `${says} \`crew host back ${host.name}\` has it used again.` };
 }
 
 /**
@@ -735,7 +772,7 @@ async function dryTick(ctx) {
     if (runnerHere(ctx.slug) !== 'thread') snap.machine.hosts = hostsForProgram(snap.machine.hosts, wayHere().way);
     const p = plan(snap, cfg);
     print(tickText({ repo: ctx.slug, at: snap.now, p: { ...p, actions: withHostMessages(p.actions, ctx, snap, snap.machine.hosts) }, models: cfg.models, statuses }));
-    return { again: Date.now() + nextLookMinutes(cfg.heartbeatMinutes, p.waitsForPlace) * 60_000, actions: p.actions.map(actionText) };
+    return { again: Date.now() + nextLookMinutes(cfg.heartbeatMinutes, p.waitsForPlace, p.lookWithin) * 60_000, actions: p.actions.map(actionText) };
   } catch (e) {
     if (!(e instanceof LimitError)) throw e;
     const p = planRefused({ repo: ctx.slug, limit: e.limit, until: e.until, why: e.message });
@@ -949,7 +986,7 @@ async function tick(ctx, always, { program = false, ended = [], engine = null } 
     }
   }
   // What was only for that record. The machines to read come first: they are read before any action is done.
-  const { placing: _placing, taking: _taking, wake: _wake, atWork, waitsForPlace, agentsAway, loadWanted, ...shown } = p;
+  const { placing: _placing, taking: _taking, wake: _wake, atWork, waitsForPlace, agentsAway, lookWithin, lookAgain, loadWanted, ...shown } = p;
   const { counts: _counts, ...running } = p.running;
   const book = sections(snap.playbook?.body ?? '');
   return {
@@ -957,7 +994,8 @@ async function tick(ctx, always, { program = false, ended = [], engine = null } 
     ...(loadWanted ? { loadWanted } : {}),
     ...shown,
     // `ask`: what this look saw, and when, to ask between two looks what was handed in since (`questions` in lib/stay.mjs).
-    ...(program ? { atWork, waitsForPlace, ask: agentsAway ? { seen: snap.seen, from: Date.parse(snap.now) } : null } : {}),
+    ...(!program && lookAgain ? { lookAgain } : {}),
+    ...(program ? { atWork, waitsForPlace, lookWithin, ask: agentsAway ? { seen: snap.seen, from: Date.parse(snap.now) } : null } : {}),
     running,
     actions: withHostMessages(program ? forProgram(p.actions, snap, cfg.models) : p.actions, ctx, snap, snap.machine.hosts, engine?.id),
     signOfLife,
@@ -2098,7 +2136,10 @@ const commands = {
 
   /**
    * Takes a task back from a worker that is gone. It returns to `ready`, or to `blocked` with --block. With
-   * --no-worker it frees a reservation that never got a worker, which does not count towards `maxAttempts`.
+   * --no-worker it frees a reservation that never got a worker, which does not count towards `maxAttempts`. Nor does it with
+   * --lost: its worker's machine is away. The marker then names the run that was given up, so that what that worker hands
+   * in after all is refused (`takenOver` in lib/plan.mjs), and the worker is stopped once it can be reached. With --rework
+   * as well, the task stays in progress: its pull request is open, and another worker goes on with the same rework.
    */
   release({ pos, flags }) {
     const { ctx } = load(flags);
@@ -2106,12 +2147,20 @@ const commands = {
     const reason = typeof flags.reason === 'string' ? flags.reason : 'No reason given.';
     // With --also, the tasks done together with it: a group is given up as a whole.
     const also = alsoOf(flags, n);
+    const lost = flags.lost ? workerNow(issueComments(ctx, n)) : null;
+    if (flags.lost && (!lost || flags.block)) throw new CrewError(lost ? 'Give either --block or --lost, not both.' : `No worker is recorded on #${n}, so none was lost.`);
+    const stays = Boolean(lost && flags.rework);
+    // Known here before the board says so: cut off in between, the worst is an agent that is stopped for nothing new.
+    if (lost) noteLost(ctx.slug, lost);
     for (const m of [n, ...also]) {
-      setState(ctx, m, flags.block ? 'blocked' : 'ready');
-      const data = { at: now(), blocked: Boolean(flags.block), ...(flags['no-worker'] ? { noWorker: true } : {}) };
-      comment(ctx, m, `${flags.block ? 'Blocked' : 'Released'}: ${reason} ${marker('release', data)}`);
+      const data = { at: now(), blocked: Boolean(flags.block), ...(flags['no-worker'] || lost ? { noWorker: true } : {}), ...(lost ? { lost: lost.at } : {}) };
+      const say = () => comment(ctx, m, `${flags.block ? 'Blocked' : stays ? 'Given to another worker' : 'Released'}: ${reason} ${marker('release', data)}`);
+      // The marker first: a task that is ready without it could start again while the lost worker may still hand in.
+      if (lost) say();
+      if (!stays) setState(ctx, m, flags.block ? 'blocked' : 'ready');
+      if (!lost) say();
     }
-    print({ released: n, ...(also.length ? { also } : {}), state: flags.block ? 'blocked' : 'ready' });
+    print({ released: n, ...(also.length ? { also } : {}), ...(lost ? { lost: true } : {}), state: flags.block ? 'blocked' : stays ? 'in-progress' : 'ready' });
   },
 
   /**
@@ -2220,7 +2269,7 @@ const commands = {
   },
 
   /**
-   * The engine has stopped the agents of a cancelled task: `crew stopped <issue> [--also 13,14] [--draft]`. The task
+   * The engine has stopped the agents of a cancelled task: `crew stopped <issue> [--also 13,14] [--left <refs>] [--draft]`. The task
    * goes back to `ready`, or to a draft if the request asked for it. Its open pull request is closed with a comment
    * that says why; the branch is kept, since the next worker may want what is on it.
    */
@@ -2234,11 +2283,14 @@ const commands = {
     const done = stopped[stopped.length - 1];
     if (!request || (done && Date.parse(done.at) >= Date.parse(request.at))) throw new CrewError(`No cancel request is waiting on #${n}. \`crew cancel ${n} --reason "..."\` makes one.`);
     const state = request.draft || flags.draft ? 'draft' : 'ready';
+    const lost = typeof flags.left === 'string' ? flags.left.split(',') : [];
     const tasks = [n, ...also];
     const prefix = `${cfg.branchPrefix}${n}-`;
     const open = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,headRefName,isCrossRepository,closingIssuesReferences']);
     // A stranger's pull request is never the crew's to close, even when it names the task.
     const prs = open.filter((p) => !p.isCrossRepository && ((p.closingIssuesReferences ?? []).some((i) => tasks.includes(i.number)) || p.headRefName.startsWith(prefix)));
+    // The agents that could not be stopped, since their machine does not answer: they are once it does.
+    for (const r of lost.length ? [issue.comments, ...prs.map((p) => issueComments(ctx, p.number))].flatMap(readRuns) : []) if (lost.includes(r.ref)) noteLost(ctx.slug, r);
     for (const p of prs) {
       comment(ctx, p.number, `Closed: task #${n} was cancelled, so this work is not wanted as it is. ${request.reason || 'No reason given.'}\n\nThe branch \`${p.headRefName}\` is kept.`);
       // No --delete-branch: the branch stays, and that flag reaches into local worktrees (AGENTS.md rule 7).
@@ -2246,7 +2298,7 @@ const commands = {
     }
     for (const m of tasks) setState(ctx, m, state);
     const words = state === 'draft' ? 'back to a draft' : 'back to ready; a new worker starts from the brief as it is now';
-    comment(ctx, n, `Stopped: ${words}.${prs.length ? ` Closed ${prs.map((p) => `#${p.number}`).join(', ')}.` : ''} ${marker('stopped', { at: now(), state })}`);
+    comment(ctx, n, `Stopped: ${words}.${prs.length ? ` Closed ${prs.map((p) => `#${p.number}`).join(', ')}.` : ''} ${marker('stopped', { at: now(), state, ...(lost.length ? { lost: true } : {}) })}`);
     for (const m of also) comment(ctx, m, `Stopped together with #${n}: ${words}.`);
     print({ stopped: n, ...(also.length ? { also } : {}), state, closed: prs.map((p) => p.number) });
   },
@@ -2334,17 +2386,26 @@ const commands = {
     print({ reviewing: pr.number, sha, reserved: !ref, at });
   },
 
-  /** A reviewer died without a verdict: clear the pending mark so the next tick starts another. */
+  /**
+   * A reviewer died without a verdict: clear the pending mark so the next tick starts another. With --lost, its machine is
+   * away: the marker says so, so that a verdict it gives after all is refused, and it is stopped once it can be reached.
+   */
   async 'review-clear'({ pos, flags }) {
     const { ctx, cfg } = load(flags);
     const jobN = jobFlag(flags);
     if (jobN != null) {
-      openJob(ctx, jobN);
-      comment(ctx, jobN, `The review did not finish; another will start. ${marker('review-cleared', { at: now() })}`);
+      const lost = flags.lost ? openJob(ctx, jobN).job.reviewRuns.at(-1) : (openJob(ctx, jobN), null);
+      noteLost(ctx.slug, lost);
+      comment(ctx, jobN, `The review did not finish; another will start. ${marker('review-cleared', { at: now(), ...(lost ? { lost: lost.at } : {}) })}`);
       return print({ cleared: jobN, job: true });
     }
     const prN = number(pos[0], 'a pull request number');
     const { pr } = findPr(await fetchAround(ctx, cfg, { pr: prN }), prN);
+    const lost = flags.lost ? pr.reviewRuns.filter((r) => r.sha === pr.sha).at(-1) : null;
+    if (lost) {
+      noteLost(ctx.slug, lost);
+      comment(ctx, prN, `The machine of its reviewer did not answer; another reviewer will start. ${marker('review-cleared', { at: now(), lost: lost.at })}`);
+    }
     ghApi('POST', `repos/${ctx.slug}/statuses/${pr.sha}`, { state: 'error', context: REVIEW_CONTEXT, description: 'The review did not finish; another will start' });
     print({ cleared: pr.number });
   },
@@ -2498,11 +2559,21 @@ const commands = {
    *                                 --unsorted 7,8: those filed by hand that it is given to sort
    *   start --thread <id>           record the round's thread, completing the reservation made a moment ago
    *   done --note "<one line>"      the round reports what it did; it stops counting as an agent
+   *   lost                          its machine is away: it counts as never started, so what it was due for is due still
    */
   async round({ pos, flags }) {
     const { ctx, cfg } = load(flags);
-    const usage = 'Usage: crew round start [--outside 5,6] [--unsorted 7,8] [--thread <id>] | done --note "<one line of what the round did>"';
+    const usage = 'Usage: crew round start [--outside 5,6] [--unsorted 7,8] [--thread <id>] | done --note "<one line of what the round did>" | lost';
     const sub = pos[0];
+    if (sub === 'lost') {
+      const issues = roundIssues(ctx);
+      const { holder } = roundsNow(ctx, cfg, issues);
+      if (!holder) throw new CrewError('No manager round runs or is reserved, so none was lost.');
+      noteLost(ctx.slug, holder);
+      const at = now();
+      comment(ctx, issues[0].number, `The machine of this manager round did not answer, so another one is started. ${marker('round-lost', { begun: holder.at, at })}`);
+      return print({ round: 'lost', issue: issues[0].number, at });
+    }
     if (sub === 'start') {
       if (cfg.managerRounds === false) throw new CrewError('Manager rounds are off for this project ("managerRounds": false in .crew/config.json).');
       const ref = typeof flags.ref === 'string' ? flags.ref : null;
@@ -2532,7 +2603,12 @@ const commands = {
       const note = typeof flags.note === 'string' ? flags.note.replace(/\s+/g, ' ').trim() : '';
       if (!note) throw new CrewError('Say in one line what the round did: --note "..."');
       const issues = roundIssues(ctx);
-      if (!issues.length || !readRounds(issues.flatMap((i) => i.comments ?? [])).runs.length) throw new CrewError('No manager round was started on this project, so there is none to end.');
+      if (!issues.length || !readMarkers(issues.flatMap((i) => i.comments ?? []), 'round').length) throw new CrewError('No manager round was started on this project, so there is none to end.');
+      // Its word would end the round that took its place. No folder says whose a round is, only its thread.
+      const comments = issues.flatMap((i) => i.comments ?? []);
+      if (wasReplaced({ runs: readMarkers(comments, 'round'), lost: readMarkers(comments, 'round-lost'), thread: chatNow({}) })) {
+        throw new CrewError('Not recorded: the machine you run on did not answer for too long, so another manager round has this work now. Do not try again and change nothing more on the board: stop here.');
+      }
       // What the board holds now, read anew: the next round is planned only once something in it changed.
       const basis = roundBasis(await loadSnapshot(ctx, cfg, { fresh: true }));
       const at = now();
@@ -2589,14 +2665,25 @@ const commands = {
    *   crew host down <name> [--reason "..."]   it did not answer: the planner leaves it out (HOST_DOWN_MINUTES) until a
    *                             later tick can read its load
    *   crew host up <name>       it answers again
+   *   crew host leave <name>    it is about to go: nothing new starts there until `back`, also while it answers. Says what
+   *                             still runs there, as each project last counted it
+   *   crew host back <name>     it may be used again
+   *   crew host stopped <id>    the engine stopped an agent there that had been given up (`stop-lost` in a plan of the
+   *                             project it is run in)
    */
   async host({ pos, flags }) {
     const [sub, ...rest] = pos;
-    if (sub !== undefined && sub !== 'down' && sub !== 'up') throw new CrewError('Usage: crew host | crew host down <name> [--reason "..."] | crew host up <name>');
+    if (sub !== undefined && !['down', 'up', 'leave', 'back', 'stopped'].includes(sub)) throw new CrewError('Usage: crew host | crew host down <name> [--reason "..."] | crew host up <name> | crew host leave <name> | crew host back <name> | crew host stopped <id>');
+    if (sub === 'stopped') {
+      if (!rest[0]) throw new CrewError('Usage: crew host stopped <the key of the stop-lost action>');
+      return print({ stopped: rest[0], known: forgetLost(repoContext(flags).slug, rest[0]) });
+    }
     const reason = typeof flags.reason === 'string' ? flags.reason.replace(/\s+/g, ' ').trim() : null;
-    if (sub) await withCounts(() => markHost(hostNamed(machineHosts(), rest.join(' ')), sub === 'down' ? now() : null, reason));
+    const named = sub ? hostNamed(machineHosts(), rest.join(' ')) : null;
+    if (sub === 'leave' || sub === 'back') await withCounts(() => leaveHost(named, sub === 'leave' ? now() : null));
+    else if (sub) await withCounts(() => markHost(named, sub === 'down' ? now() : null, reason));
     const { main, hosts = [] } = agentsOnMachine();
-    print({ main, hosts });
+    print({ ...(sub === 'leave' ? { leaving: stillOn(named) } : {}), main, hosts });
   },
 
   /**
@@ -2847,7 +2934,7 @@ const commands = {
     }
     // Before the pull request, whose reviewer reads it.
     if (agreed !== null) gh(['issue', 'edit', String(n), ...ctx.R, '--body-file', '-'], { input: agreed });
-    git(['push', '-q', '-u', 'origin', 'HEAD'], { cwd: ctx.root });
+    pushBranch(ctx, branch);
 
     const [owner] = ctx.slug.split('/');
     const [existing] = asker(ctx.slug).ask(`repos/${ctx.slug}/pulls?state=open&head=${owner}:${encodeURIComponent(branch)}`, { pick: shape.pulls });
@@ -2923,6 +3010,7 @@ const commands = {
       // counts only when its author has write access.
       const { labels, report } = openJob(ctx, jobN);
       if (!labels.includes('in-review') || !report) throw new CrewError(`Job #${jobN} has no report waiting for review.`);
+      refuseReplacedReviewer(ctx, issueComments(ctx, jobN), (r) => r.job && r.issue === jobN);
       const body = readText(flags).trim();
       const result = flags.approve ? 'approve' : 'reject';
       comment(ctx, jobN, jobVerdictComment(result, report, body, now()));
@@ -2932,6 +3020,7 @@ const commands = {
     if (typeof flags.sha !== 'string') throw new CrewError('Pass --sha <the commit you reviewed>.');
     const prN = number(pos[0], 'a pull request number');
     const { pr } = findPr(await fetchAround(ctx, cfg, { pr: prN }), prN);
+    refuseReplacedReviewer(ctx, issueComments(ctx, prN), (r) => r.pr === prN);
     if (!pr.sha.startsWith(flags.sha) || flags.sha.length < 7) {
       throw new CrewError(`The pull request changed while you reviewed: its head is now ${pr.sha}, you reviewed ${flags.sha}. Review the new commits, then give your verdict for ${pr.sha}.`);
     }
@@ -3447,7 +3536,11 @@ Engine
                                               that prints the brief
   claim <issue> [--also 13,14] [--stack-on <pr>] [--ref R --thread T] [--rework --reason R] [--host <name>]
                                               --host (also on review-start and round start): the agent is on that machine
-  release <issue> --reason "..." [--block] [--no-worker] [--also 13,14]
+  release <issue> --reason "..." [--block] [--no-worker] [--also 13,14] [--lost [--rework]]
+                                              --lost (also on review-clear): its agent's machine is away. No failed attempt,
+                                              and what that agent hands in after all is refused; --rework: its pull request
+                                              is open, and another worker goes on with the same rework
+  round lost                                  the same for a manager round
   escalate <issue> --reason "..." [--also 13,14] [--question]
                                               block a task the crew cannot get done; a manager round looks at it next, or
                                               (--question) crew asks the owner itself
@@ -3472,7 +3565,9 @@ Engine
                                               with --also those shown before that it lists again
   asked <question...> --on-board              no chat can be opened for them: they wait on the board, as not shown
   decide start <question...> [--thread T]     reserve questions the owner left unanswered too long; record the thread
-  stopped <issue> [--also 13,14]              the agents of a cancelled task are stopped: put it back, close its pull request
+  stopped <issue> [--also 13,14] [--left <refs>]
+                                              the agents of a cancelled task are stopped: put it back, close its pull request;
+                                              --left: those that could not be, since their machine is away
   steered <issue>                             the new directions were sent (the manager: drop them)
   engine [--thread T --schedule S --project P]
   engine --run-by thread|program [--rules-dealt-with]
@@ -3487,9 +3582,12 @@ Engine
                                               lock on GitHub; "engine" says which, since when and until when. only (unless
                                               set): no second machine; none: this one never runs the project.
                                               --after-merge yes: this stand-in can run the after-merge steps too
-  host [down <name> --reason "..." | up <name>]
-                                              the machines agents run on: load, agents, why the last ones went there;
-                                              leave one out until its load can be read again, or not
+  host [down <name> --reason "..." | up <name> | leave <name> | back <name>]
+                                              the machines agents run on: load, agents, why the last ones went there, when
+                                              each was last heard; down: leave one out until its load can be read again;
+                                              leave: you are about to close it or take it along, so nothing new starts there
+                                              until back, and it says what still runs
+  host stopped <id>                           an agent there that was given up is stopped (stop-lost)
 
 Worker and reviewer
   wait <task> [--on 45] --reason "..."        a rework that can only wait: give the place back; the same pull request goes on

@@ -681,7 +681,7 @@ test('check on one that waits for a person: it is stopped, replaced and noted; n
 
 test('check that gets no answer: on a host the agent counts as gone and the host is down; here it is left', async () => {
   const away = await carry({ ...worker, host: 'attic-box', environmentId: 'env-1' }, on('look', 'no answer'));
-  assert.deepEqual([names(away.calls), away.again], [['look', 'release 12 --also 13 --reason the worker stopped without a pull request', 'host down attic-box --reason an agent there could not be looked at: no answer'], false]);
+  assert.deepEqual([names(away.calls), away.again], [['look', 'release 12 --also 13 --lost --reason the machine of its worker did not answer', 'host down attic-box --reason an agent there could not be looked at: no answer'], true]);
   assert.deepEqual(names((await carry(worker, on('look', 'no answer'))).calls), ['look']);
 });
 

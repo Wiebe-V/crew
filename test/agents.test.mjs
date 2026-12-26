@@ -683,6 +683,14 @@ test('load: each other machine by a helper, all at the same time; a wrong form, 
   assert.deepEqual(JSON.parse(await mac.agents().load({ machines: [{ host: 'main machine' }] })), { 'main machine': good });
 });
 
+test('load: a helper that fails says nothing of a machine that is there, nor does a T3 Code that gives no answer', async () => {
+  const machines = [{ host: 'box', environmentId: FAR }];
+  const load = async (link, on) => JSON.parse(await server({ link, on, says: () => 'I could not do that.' }).agents().load({ machines })).box;
+  assert.deepEqual(await load(['reachable']), { answers: true });
+  assert.equal(await load(['unreachable']), null);
+  assert.deepEqual(await load(['reachable'], (args) => (args[0] === 'environment' ? refused('Something else.') : null)), { answers: null });
+});
+
 // ---- in the sidebar -----------------------------------------------------------------------------------------------------
 
 /**
