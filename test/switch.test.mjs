@@ -103,6 +103,7 @@ function project(issues) {
       const env = { ...inherited, [pathName]: `${bin}${delimiter}${inherited[pathName]}`, ...noT3(user), CREW_HOME: home, FAKE_BOARD: file, FAKE_LIVE: '1', FAKE_LOG: log, FAKE_CLAUDE_LOG: launches, FAKE_CLAUDE_SESSIONS: sessions, NODE_OPTIONS: `--import=${PRELOAD}` };
       const crew = (args, cwd = checkout) => new Promise((resolve) => execFile(process.execPath, [`${KIT}/bin/crew.mjs`, ...args, '--repo', 'acme/tools'], { cwd, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err })));
       const agents = () => (existsSync(join(home, 'agents')) ? readdirSync(join(home, 'agents')).filter((id) => existsSync(join(home, 'agents', id, 'agent.json'))).map((id) => JSON.parse(readFileSync(join(home, 'agents', id, 'agent.json'), 'utf8'))) : []);
+      const ticks = [];
       const m = {
         checkout,
         home,
@@ -115,11 +116,17 @@ function project(issues) {
         /** One tick, as what it did in a line for each. */
         tick: async () => {
           const r = await m.json('run', '--once');
+          ticks.push(r);
           return r.done.flatMap((d) => (d.failed ? [`FAILED ${d.action}: ${d.failed.map((f) => f.why).join('; ')}`] : [d.action]));
         },
         launched: () => logged(launches).filter((l) => l.args[0] === '-p').length,
         idle: () => until(() => agents().every((a) => ['ended', 'stopped', 'failed'].includes(a.state)), () => JSON.stringify(agents())),
         writes: () => logged(log).filter((c) => isWrite(c.args, c.input)),
+        /** What there is to go by when a test fails: what each tick gave, the log, and how each agent ended and what it said went wrong. */
+        account: () => {
+          const errors = (id) => (existsSync(join(home, 'agents', id, 'errors.txt')) ? readFileSync(join(home, 'agents', id, 'errors.txt'), 'utf8') : '');
+          return [...ticks.map((t) => `tick: ${JSON.stringify(t)}`), `run.log: ${m.log()}`, ...agents().map((a) => `agent ${a.title}: ${a.state}${a.why ? `, ${a.why}` : ''}\n${errors(a.id)}`)].join('\n');
+        },
         log: () => (existsSync(join(home, 'run.log')) ? readFileSync(join(home, 'run.log'), 'utf8') : ''),
         /** The folder of an agent of this machine, as crew makes one: the worker in it is played by the test. */
         worktree: (name) => {
@@ -168,13 +175,14 @@ async function goesOff({ pushes }) {
   return { p, usual, standIn, w };
 }
 
-/** Ticks until the task has merged, letting each agent hand in between two. */
+/** Ticks until the task has merged, letting each agent hand in between two. When it does not merge, it says what happened. */
 async function toTheEnd(p, m) {
   const did = [];
   for (let i = 0; i < 8 && p.task(12).state === 'OPEN'; i += 1) {
     did.push(...(await m.tick()));
     await m.idle();
   }
+  assert.equal(p.task(12).state, 'CLOSED', `The task did not merge.\n${m.account()}\npull requests: ${JSON.stringify(p.board().prs)}\ntask: ${JSON.stringify(p.task(12))}`);
   return did;
 }
 
