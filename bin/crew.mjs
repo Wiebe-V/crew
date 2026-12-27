@@ -13,14 +13,14 @@ import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, JOB_RESULTS, LABELS, MISSION_NOTE_MAX, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, builderRoleText, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, groupedWith, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, keepMission, missionNote, missionProblems, missionText, partText, readMissionNotes, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readJob, readMarkers, readRequests, readRounds, readRuns, recordAgain, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, HUNTS_BODY, HUNTS_COLOR, HUNTS_DESCRIPTION, HUNTS_LABEL, HUNTS_TITLE, HUNT_DROPPED_HEADING, HUNT_FOUND_DESCRIPTION, HUNT_FOUND_LABEL, JOB_RESULTS, LABELS, MISSION_NOTE_MAX, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, builderRoleText, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, groupedWith, huntsOn, idleText, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, keepMission, missionNote, missionProblems, missionText, partText, readMissionNotes, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readHunts, readJob, readMarkers, readRequests, readRounds, readRuns, recordAgain, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, groupTakes, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo, yesOf } from '../lib/decide.mjs';
-import { NOBODY_RUNS, RESTACK, RUNNERS, afterMergeHolder, claimedWith, closesTask, decisionOf, inOtherChat, isOwnersChat, lineOpening, jobReviewHolder, limitsInForce, mayReserve, othersRunning, ownReview, plan, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote, firstReservation, PLACES, lockMinutes, placeOf, planNoPlace, planNotHeld, sharesEngine, takenOver, hostIsAway, wasReplaced } from '../lib/plan.mjs';
+import { NOBODY_RUNS, RESTACK, RUNNERS, afterMergeHolder, claimedWith, closesTask, decisionOf, inOtherChat, isOwnersChat, lineOpening, jobReviewHolder, limitsInForce, mayReserve, huntState, othersRunning, ownReview, partToHunt, plan, seenAs, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote, firstReservation, PLACES, lockMinutes, placeOf, planNoPlace, planNotHeld, sharesEngine, takenOver, hostIsAway, wasReplaced } from '../lib/plan.mjs';
 import { actsForEngine, endSharing, holdEngine, holderOf, keepHeld, leaveEngine, lockReport, lockText, meIn, moveLine, mustHold, readLock, runsElsewhere, startedUnder } from '../lib/engine-lock.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
-import { NEWEST_COMMENTS, afterMergeHistory, afterMergeNow, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, dropLeftover, editLabels, fetchAround, fetchSnapshot, isUnplaced, headHolds, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
+import { NEWEST_COMMENTS, afterMergeHistory, afterMergeNow, afterMergeSteps, boardLists, comment, commitStatuses, currentBranch, decisionRecord, dropLeftover, editLabels, fetchAround, fetchSnapshot, isUnplaced, headHolds, huntFindings, loadConfigFresh, loadSnapshot, sinceGood, sinceLastRun, issueComments, labelledNow, listedNow, loadChores, loadConfig, mainCheckout, openTasks, ownIssueNumbers, pickPlaybook, pullNow, rememberFolder, repoContext, setState, slugOfRemote, tasksOn } from '../lib/snapshot.mjs';
 import { authorsOf, markedIssue, markedLists, peopleOf } from '../lib/writers.mjs';
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { BEYOND_WORKER, CRITERIA_ADVICE, criteriaProblems, filedAs } from '../lib/criteria.mjs';
@@ -38,7 +38,7 @@ import { leaveWake, takeWake } from '../lib/wake.mjs';
 import { handInsSince } from '../lib/handed-in.mjs';
 import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
-import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, branchFor, briefCommand, builderFacts, builtInChat, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief, nextStep } from '../lib/briefs.mjs';
+import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, branchFor, briefCommand, builderFacts, builtInChat, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, hunterBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief, nextStep } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, cleanupIsOff, engineId, forgetLost, forgetSnapshot, giveBackPlace, giveBackTaken, keepFolderAsIs, listStates, machineApps, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, leaveHost, noteLost, projectApp, projectNames, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, runningCounts, saveLoads, usePlace, withoutTaken, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
 import { readWorkerKey, runWithKey, useWorkerKey, withWorkerKey } from '../lib/worker-key.mjs';
@@ -46,11 +46,12 @@ import { LOGIN, WORKERS, examineKey, loginNotes, workerFindings } from '../lib/k
 import { boardView, machineLines, overviewText, projectRow, unreadableRow } from '../lib/overview.mjs';
 import { STATUSES, createBoard, ids, linkRepo, missingOptions, moveCard, parseProjectRef, readProject, syncBeforePlan, syncRepo, tokenScopes, withNote } from '../lib/project.mjs';
 import { escalationKey, escalationQuestion } from '../lib/escalate.mjs';
-import { entryStates, fileEntries, keyOf, planImport, planUpdates } from '../lib/import.mjs';
+import { entryStates, fileEntries, keyOf, planImport, planUpdates, withKey } from '../lib/import.mjs';
 import { DIRTY, LOOKS_AT_ONCE, decide, fetchBesideOthers, leftoversFolder, parseWorktrees, samePath, takenUp, taskOfBranch } from '../lib/cleanup.mjs';
 import { CLEANUP_LIMIT_MS, doCleanups, keepsFailing, leaveDue, startCleanups } from '../lib/cleanup-queue.mjs';
 import { readWorktreeFacts } from '../lib/cleanup-reads.mjs';
-import { folderNote, forgetGone, inCrewFolder, noteFolder, noteOwnersChat, notePullRequest, noteRun } from '../lib/folders.mjs';
+import { filesIn, isAbout, namesPlace, partsOf } from '../lib/hunts.mjs';
+import { folderNote, folderOfRun, forgetGone, inCrewFolder, noteFolder, noteOwnersChat, notePullRequest, noteRun } from '../lib/folders.mjs';
 import { isRead, numbersOf, runText } from '../lib/run-ends.mjs';
 import { dropSaved, gitKnows, moveToTrash, saveInOwnFolder, startEmptying, untoldMoves } from '../lib/trash.mjs';
 import { RULESET_NAME, commitProjectFiles, createProject, ensureLabels, ensurePlaybook, isProtected, openPlaybooks, protect, requiredReviewApp, waitUntil } from '../lib/setup.mjs';
@@ -60,7 +61,7 @@ import { autostartOff, autostartOn, autostartState, entryOptions, runArgs } from
 import { lastSign, leaveSign, signsNow, watch } from '../lib/watch.mjs';
 import { checkoutFor, compareTags, installVersion, moveBack, moveTo, newestTag, nextTag, readPointer, remoteTags, versionReport, versionToRun } from '../lib/versions.mjs';
 
-const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent', 'on-board', 'rules-dealt-with', 'at-boot', 'round', 'recommended', 'due', 'lost', 'mission', 'take-over']);
+const BOOLEAN = new Set(['machine', 'dry-run', 'update', 'json', 'approve', 'reject', 'rework', 'ready', 'priority', 'block', 'force', 'help', 'no-protect', 'clear', 'default', 'draft', 'here', 'no-worker', 'top', 'timing', 'start', 'back', 'try', 'app', 'no-app', 'agrees', 'wait', 'once', 'question', 'agent', 'on-board', 'rules-dealt-with', 'at-boot', 'round', 'recommended', 'due', 'lost', 'mission', 'take-over', 'idle', 'nothing', 'gave-way']);
 
 function parseArgs(argv) {
   const pos = [];
@@ -139,10 +140,13 @@ function refuseStranger(issue) {
 }
 
 /**
- * The branch of task `n` that a worker of another machine left on GitHub (lib/plan.mjs, `startedElsewhere`), or null. Asked only
- * for a task that was started under another machine before.
+ * The branch of task `n` that an earlier worker left on GitHub: one of another machine (lib/plan.mjs, `startedElsewhere`), or one
+ * that gave way to other work ("idle work" there). `{ pushed, gaveWay }`, `pushed` null without one. Asked only for a task that
+ * had such a worker.
  */
-const leftBranch = (ctx, cfg, n, runs = []) => (runs.some((r) => r.by !== runs.at(-1).by) ? pushedBranch(ctx, cfg, n) : null);
+function leftBranch(ctx, cfg, n, { runs = [], gaveWay = false }) {
+  return { pushed: gaveWay || runs.some((r) => r.by !== runs.at(-1).by) ? pushedBranch(ctx, cfg, n) : null, gaveWay };
+}
 
 /** The branch of task `n` on GitHub, or null. */
 function pushedBranch(ctx, cfg, n) {
@@ -766,12 +770,17 @@ const jobFlag = (flags) => (flags.job === undefined ? null : number(flags.job ==
  * The open issues that keep the record of manager rounds (lib/plan.mjs), oldest first, with their comments. Two
  * engines may each have made one; the planner reads them all, and new markers go on the oldest.
  */
-function roundIssues(ctx) {
+const roundIssues = (ctx) => recordIssues(ctx, 'RoundIssues', ROUNDS_LABEL);
+
+/** The open issues that keep the record of hunts, the same way. */
+const huntIssues = (ctx) => recordIssues(ctx, 'HuntIssues', HUNTS_LABEL);
+
+function recordIssues(ctx, op, label) {
   // By GraphQL, not `gh issue list --label`, which goes through GitHub's search and can miss an issue made seconds ago:
   // the call that records a round's thread comes right after the one that made the issue. The newest comments, as the
   // planner reads them (lib/snapshot.mjs).
   const [owner, name] = ctx.slug.split('/');
-  const query = `query RoundIssues($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issues(states: OPEN, first: 20, labels: ${JSON.stringify([ROUNDS_LABEL])}) { nodes { number ${NEWEST_COMMENTS} } } } }`;
+  const query = `query ${op}($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issues(states: OPEN, first: 20, labels: ${JSON.stringify([label])}) { nodes { number ${NEWEST_COMMENTS} } } } }`;
   const data = ghJson(['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`]);
   const nodes = data?.data?.repository?.issues?.nodes;
   if (!nodes) throw new CrewError(`GitHub did not return the issues of ${ctx.slug}.`);
@@ -801,6 +810,73 @@ function createRoundIssue(ctx) {
   gh(['label', 'create', ROUNDS_LABEL, ...ctx.R, '--color', ROUNDS_COLOR, '--description', ROUNDS_DESCRIPTION, '--force']);
   const url = gh(['issue', 'create', ...ctx.R, '--title', ROUNDS_TITLE, '--label', ROUNDS_LABEL, '--body-file', '-'], { input: ROUNDS_BODY }).trim();
   return Number(url.split('/').pop());
+}
+
+/** Makes the issue that keeps the record of hunts, and its label. Returns its number. */
+function createHuntIssue(ctx) {
+  gh(['label', 'create', HUNTS_LABEL, ...ctx.R, '--color', HUNTS_COLOR, '--description', HUNTS_DESCRIPTION, '--force']);
+  return Number(gh(['issue', 'create', ...ctx.R, '--title', HUNTS_TITLE, '--label', HUNTS_LABEL, '--body-file', '-'], { input: HUNTS_BODY }).trim().split('/').pop());
+}
+
+/** The record of hunts now: `{ issue, runs, done }`, `issue` null when none was ever started. */
+function huntRecord(ctx) {
+  const issues = huntIssues(ctx);
+  return { issue: issues[0]?.number ?? null, ...readHunts(issues.flatMap((i) => i.comments ?? [])) };
+}
+
+/** The part of the repository the next hunt reads, on the base branch as it is now: `{ name, paths, sha, seen }`. */
+function nextPart(ctx, cfg, hunts) {
+  const sha = headOf(ctx, cfg);
+  const part = partToHunt(partsOf(filesIn(ghJson(['api', `repos/${ctx.slug}/git/trees/${sha}?recursive=1`]))), hunts);
+  if (!part) throw new CrewError(`There is nothing to read on ${cfg.baseBranch}: no file there holds code.`);
+  return { name: part.name, paths: part.paths, sha, seen: part.files.map(seenAs) };
+}
+
+/** Files what a hunt found, with its label. `labels` are the others. Returns the number. */
+function fileFound(ctx, title, body, labels) {
+  gh(['label', 'create', HUNT_FOUND_LABEL, ...ctx.R, '--color', HUNTS_COLOR, '--description', HUNT_FOUND_DESCRIPTION, '--force']);
+  return Number(gh(['issue', 'create', ...ctx.R, '--title', title, '--label', [...labels, HUNT_FOUND_LABEL].join(','), '--body-file', '-'], { input: body }).trim().split('/').pop());
+}
+
+/**
+ * Puts what a stopped worker of idle work had on its branch on GitHub: its commits, and what it had changed and not committed. A
+ * new file only where nobody outside can read the repository: nobody chose to publish it, and it may be scratch. Returns
+ * `{ kept }`, the branch, or `{ note }`, why nothing could be kept; the task is given back either way.
+ */
+function keepWork(ctx, cfg, n, at) {
+  const folder = folderOfRun(ctx.slug, n, at);
+  if (!folder) return { note: 'The folder of its worker is not known here, so only what it had pushed is kept.' };
+  try {
+    const branch = currentBranch(folder);
+    if (!branch.startsWith(`${cfg.branchPrefix}${n}-`)) return { note: 'Its worker had not begun a branch, so there is nothing to keep.' };
+    // In the middle of a merge what is there is no work of its own.
+    if (!git(['ls-files', '--unmerged'], { cwd: folder })) {
+      git(['add', ctx.public ? '--update' : '--all'], { cwd: folder });
+      if (git(['diff', '--cached', '--name-only'], { cwd: folder })) git(['commit', '-q', '-m', `Keep unfinished work on #${n}`], { cwd: folder });
+    }
+    if (ctx.public) {
+      const base = `origin/${cfg.baseBranch}`;
+      const text = `${git(['log', '--format=%B', `${base}..HEAD`], { cwd: folder })}\n${git(['diff', `${base}...HEAD`], { cwd: folder })}`;
+      if (findPrivate(text, privateTerms()).length) return { note: 'What its worker had holds a private term, so it was not pushed. It is in its folder on the machine that ran it.' };
+    }
+    git(['push', '-q', '-u', 'origin', 'HEAD'], { cwd: folder });
+    return { kept: branch };
+  } catch (e) {
+    if (!(e instanceof CrewError) || e instanceof LimitError) throw e;
+    return { note: 'Not all its worker had could be put on its branch; the rest is in its folder on the machine that ran it.' };
+  }
+}
+
+/** Gives a task back whose worker was stopped to make room for other work (`crew release --gave-way`). */
+function gaveWay(ctx, cfg, { n, also, run, comments, reason }) {
+  const rework = run.role === 'rework';
+  const state = rework ? 'in-review' : 'ready';
+  const { kept = null, note = null } = rework ? {} : keepWork(ctx, cfg, n, readRuns(comments).findLast((r) => r.role === 'worker' && !r.ref)?.at);
+  const words = [`Gave way: ${reason}.`, rework ? 'The rework goes on later, where it was.' : 'It starts again once nothing else is waiting.', kept && `What there was is on the branch \`${kept}\`.`, note].filter(Boolean).join(' ');
+  // The marker first: cut off before the label, the planner sees that this worker was given up and puts the task back itself.
+  for (const m of [n, ...also]) comment(ctx, m, `${words} ${marker('release', { at: now(), blocked: false, noWorker: true, gaveWay: true, lost: run.at })}`);
+  for (const m of [...also, n]) setState(ctx, m, state);
+  print({ released: n, ...(also.length ? { also } : {}), gaveWay: true, state, ...(kept ? { kept } : {}), ...(note ? { note } : {}) });
 }
 
 /** The review statuses this machine sets for verdicts handed in: none without crew's own App and its key. */
@@ -1579,8 +1655,8 @@ const commands = {
     const role = pos[0];
     // A brief about one task or one pull request reads only those, the playbook and the counters; that of the
     // after-merge steps the last two; the inbox and a manager round read the board.
-    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|outdated|checks|waited|restack|stack-merged] | rework --job <issue> | inbox | decide <question...> | after-merge [--sha S] | round; with --start, the short message that starts the agent instead of its brief';
-    if (!['worker', 'reviewer', 'rework', 'inbox', 'decide', 'after-merge', 'round'].includes(role)) throw new CrewError(usage);
+    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|outdated|checks|waited|restack|stack-merged] | rework --job <issue> | inbox | decide <question...> | after-merge [--sha S] | round | hunter; with --start, the short message that starts the agent instead of its brief';
+    if (!['worker', 'reviewer', 'rework', 'inbox', 'decide', 'after-merge', 'round', 'hunter'].includes(role)) throw new CrewError(usage);
     const jobN = jobFlag(flags);
     const onJob = jobN != null && (role === 'reviewer' || role === 'rework');
     const n = ['worker', 'reviewer', 'rework'].includes(role) && !onJob ? number(pos[1], 'an issue or pull request number') : null;
@@ -1590,7 +1666,7 @@ const commands = {
         ? fetchAround(ctx, cfg, { issues: [n, ...(flags.also === undefined ? [] : alsoOf(flags, n))] })
         : n != null
           ? fetchAround(ctx, cfg, { pr: n, checks: role !== 'rework' })
-          : role === 'after-merge'
+          : ['after-merge', 'hunter'].includes(role)
             ? fetchAround(ctx, cfg)
             : loadSnapshot(ctx, cfg));
     // The flags the brief was asked with go into the command its start message names.
@@ -1620,6 +1696,14 @@ const commands = {
       return give(starts.afterMerge(ctx, cfg, sha), afterMergeBrief(ctx, cfg, snap, sha, steps, sinceLastRun(afterMergeHistory(ctx, cfg.baseBranch), sha)), { sha, run: { role, sha } });
     }
     if (role === 'round') return give(starts.round(ctx), roundBrief(ctx, snap, plan(snap, cfg).stock));
+    if (role === 'hunter') {
+      // The hunt that is reserved or running; without one, what the next would read, to look at.
+      const hunts = huntRecord(ctx);
+      const { holder } = huntState(hunts, Date.now(), Infinity);
+      const part = holder?.sha ? { name: holder.part, paths: holder.paths, sha: holder.sha } : nextPart(ctx, cfg, hunts);
+      const told = hunts.done.filter((d) => d.told && isAbout(d.told, part.paths)).map((d) => d.told);
+      return give(starts.hunter(ctx), hunterBrief(ctx, cfg, snap, part, await huntFindings(ctx), told), { run: holder ? { role, issue: hunts.issue, run: holder.at } : null });
+    }
     if (role === 'inbox') {
       // A question that waits for work is not the owner's yet; the tick after that work closes asks it.
       const open = snap.issues.filter((i) => i.labels.includes('needs-owner') && !waitsForWork(i, snap));
@@ -1651,7 +1735,12 @@ const commands = {
     // The numbers handed out to the task are in its claim comment. The engine asks for a worker's brief right after
     // `crew claim`, while GitHub's listings by label may not show the task under any label yet, so the snapshot can
     // miss that comment: read the task's own comments instead.
-    const withOwnRuns = (task) => ({ ...snap, runs: { ...snap.runs, [task.number]: readMarkers(issueComments(ctx, task.number), 'run') } });
+    let gaveWay = false;
+    const withOwnRuns = (task) => {
+      const comments = issueComments(ctx, task.number);
+      gaveWay = readMarkers(comments, 'release').some((m) => m.gaveWay);
+      return { ...snap, runs: { ...snap.runs, [task.number]: readMarkers(comments, 'run') } };
+    };
     if (role === 'worker') {
       const task = snap.issues.find((i) => i.number === n && i.kind === 'task');
       if (!task) throw notATask(snap, n);
@@ -1672,7 +1761,7 @@ const commands = {
         if (!t) throw notATask({ strangers: [...(snap.strangers ?? []), ...(around?.strangers ?? [])] }, m);
         return t;
       });
-      return give(starts.worker(ctx, task, others), workerBrief(ctx, cfg, own, task, others, { pushed: leftBranch(ctx, cfg, n, own.runs[n]) }), { run: { role, issue: n, run: reserved(own.runs[n], role) } });
+      return give(starts.worker(ctx, task, others), workerBrief(ctx, cfg, own, task, others, leftBranch(ctx, cfg, n, { runs: own.runs[n], gaveWay })), { run: { role, issue: n, run: reserved(own.runs[n], role) } });
     }
     const { pr, task, others } = findPr(snap, n);
     // Its run markers say whether it was started on the branch of another pull request (lib/plan.mjs, "stacking").
@@ -1727,7 +1816,11 @@ const commands = {
     }
     for (const f of ['mission', 'part-of']) if (flags[f] !== undefined && !flags.here) throw new CrewError(`--${f} goes with --here: only a chat takes on a mission. \`crew task --here --${f}${f === 'mission' ? '' : ' <mission>'} ...\` files it for this one.`);
     if (flags.mission && flags['part-of'] !== undefined) throw new CrewError('--mission and --part-of do not go together: a part of a mission is a task of its own, and ends with its pull request.');
-    let body = readText(flags);
+    if (flags.idle) {
+      const wrong = ['job', 'priority', 'here'].filter((f) => flags[f] !== undefined);
+      if (wrong.length) throw new CrewError(`--idle does not go with ${wrong.map((f) => `--${f}`).join(', ')}: idle work is a change to the code that waits until nothing else does, and can be stopped at any moment.`);
+    }
+    let body = flags.idle ? idleText(readText(flags)) : readText(flags);
     // `--depends 1,2` or `--depends "#1, owner/name#34"`: read as a `Depends on:` line, with bare numbers allowed.
     if (typeof flags.depends === 'string') body = setDependsOn(body, parseFields(`Depends on: ${flags.depends.replace(/(^|[\s,])(\d+)/g, '$1#$2')}`, ctx.slug).deps);
     // A job's limits are checked even on a draft, and --force does not skip them: what must not happen is decided
@@ -1761,7 +1854,7 @@ const commands = {
     const labels = ['task', ...(job ? ['job'] : []), ...(filed.ready ? ['ready'] : []), ...(flags.priority ? ['priority'] : [])];
     const url = gh(['issue', 'create', ...ctx.R, '--title', flags.title, '--label', labels.join(','), '--body-file', '-'], { input: body }).trim();
     const issue = Number(url.split('/').pop());
-    print({ issue, url, state: filed.ready ? 'ready' : 'draft', ...(job ? { job: true } : {}), ...(filed.ready ? {} : { why: filed.why, next: draftNext(issue, body, filed.why) }) });
+    print({ issue, url, state: filed.ready ? 'ready' : 'draft', ...(job ? { job: true } : {}), ...(!job && !flags.priority && parseFields(body).idle ? { idle: true } : {}), ...(filed.ready ? {} : { why: filed.why, next: draftNext(issue, body, filed.why) }) });
   },
 
   /**
@@ -1845,6 +1938,7 @@ const commands = {
   ready({ pos, flags }) {
     const { ctx } = load(flags);
     const done = [];
+    const idle = [];
     for (const raw of pos) {
       const n = number(raw, 'an issue number');
       const issue = viewIssue(ctx, n);
@@ -1862,10 +1956,14 @@ const commands = {
         if (!isUnplaced(labelNames(issue))) throw new CrewError(`#${n} is not a task (${labelNames(issue).join(', ')}), so it cannot be made ready.`);
         editLabels(ctx, n, { add: ['task'] });
       }
+      const ordinary = ['job', 'priority'].filter((l) => labelNames(issue).includes(l));
+      if (flags.idle && ordinary.length) throw new CrewError(`#${n} is labelled ${ordinary.join(' and ')}, so it is no idle work.`);
+      if (flags.idle && idleText(issue.body) !== issue.body) gh(['issue', 'edit', String(n), ...ctx.R, '--body-file', '-'], { input: idleText(issue.body) });
       setState(ctx, n, 'ready');
       done.push(n);
+      if (!ordinary.length && (flags.idle || parseFields(issue.body).idle)) idle.push(n);
     }
-    print({ ready: done });
+    print({ ready: done, ...(idle.length ? { idle } : {}) });
   },
 
   /**
@@ -2225,7 +2323,7 @@ const commands = {
         : [],
     });
     // A task reserved for a new worker counts against the daily cap. Reworks and the second call (with --ref) do not.
-    if (!attach && !flags.rework) recordStart(ctx.slug, data.at);
+    if (!attach && !flags.rework) recordStart(ctx.slug, data.at, { idle: [issue, ...followers.map((f) => f.issue)].every((i) => parseFields(i.body).idle && !labelNames(i).includes('priority')) });
     // A rework is claimed once, with its agent; a start twice, and counted when it is reserved.
     if (!attach || flags.rework) recordPlaced(ctx.slug, `worker:${n}`, data.at);
     print({ claimed: n, ...(also.length ? { also } : {}), role, ref: data.ref ?? null, at: data.at, ...(data.numbers ? { numbers: data.numbers, took } : {}), ...(data.stackOn ? { stackOn: data.stackOn } : {}) });
@@ -2237,15 +2335,21 @@ const commands = {
    * --lost: its worker's machine is away. The marker then names the run that was given up, so that what that worker hands
    * in after all is refused (`takenOver` in lib/plan.mjs), and the worker is stopped once it can be reached. With --rework
    * as well, the task stays in progress: its pull request is open, and another worker goes on with the same rework.
+   * With --gave-way its worker, on idle work, was stopped to make room for something else (`give-way` in lib/plan.mjs): no failed
+   * try either. What it had is put on its branch first, for whoever goes on. A rework goes back to where it was, in review:
+   * its own thread and folder go on with it later, so nothing of it is pushed, which would be taken for a hand-in.
    */
   release({ pos, flags }) {
-    const { ctx } = load(flags);
+    const { ctx, cfg } = load(flags);
     const n = number(pos[0], 'an issue number');
     const reason = typeof flags.reason === 'string' ? flags.reason : 'No reason given.';
     // With --also, the tasks done together with it: a group is given up as a whole.
     const also = alsoOf(flags, n);
-    const lost = flags.lost ? workerNow(issueComments(ctx, n)) : null;
-    if (flags.lost && (!lost || flags.block)) throw new CrewError(lost ? 'Give either --block or --lost, not both.' : `No worker is recorded on #${n}, so none was lost.`);
+    const comments = flags.lost || flags['gave-way'] ? issueComments(ctx, n) : [];
+    const lost = flags.lost || flags['gave-way'] ? workerNow(comments) : null;
+    const gone = flags.lost ? '--lost' : '--gave-way';
+    if ((flags.lost || flags['gave-way']) && (!lost || flags.block)) throw new CrewError(lost ? `Give either --block or ${gone}, not both.` : `No worker is recorded on #${n}, so none ${flags.lost ? 'was lost' : 'gave way'}.`);
+    if (flags['gave-way']) return gaveWay(ctx, cfg, { n, also, run: lost, comments, reason });
     const stays = Boolean(lost && flags.rework);
     // Known here before the board says so: cut off in between, the worst is an agent that is stopped for nothing new.
     if (lost) noteLost(ctx.slug, lost);
@@ -2732,6 +2836,91 @@ const commands = {
       return print({ round: 'done', issue: issues[0].number, at, note });
     }
     throw new CrewError(usage);
+  },
+
+  /**
+   * Hunts for bugs and needless code, while there is nothing else to do ("idle work" in lib/plan.mjs). Recorded as markers on an
+   * issue of their own.
+   *   start                         reserve a hunt (refused while one runs or is reserved), with the part it reads
+   *   start --ref <id> --thread <id>   record its agent, completing the reservation made a moment ago
+   *   stopped --reason "..."        its agent was stopped or never started: the part does not count as looked at
+   *   done --nothing | --title T --body-file F   the hunter reports: nothing small to mend, or the one idle task with a part
+   *                                 for each finding, which this files; --tell "...": a note for the manager as well
+   *   draft --title T --body-file F   the hunter files a finding that is not small, as a draft for the manager
+   *   drop <issue> --note "..."     a finding in a task a hunt filed turned out to be none
+   */
+  hunt({ pos, flags }) {
+    const { ctx, cfg } = load(flags);
+    const usage = 'Usage: crew hunt start [--ref R --thread T] | stopped --reason "..." | done --nothing | done --title T --body-file F [--tell "..."] | draft --title T --body-file F | drop <issue> --note "..."';
+    const text = (flag) => (typeof flags[flag] === 'string' ? inertMarkers(flags[flag]).replace(/\s+/g, ' ').trim() : '');
+    const sub = pos[0];
+    if (sub === 'drop') {
+      const n = number(pos[1], 'the number of the task the finding was in');
+      if (!text('note')) throw new CrewError('Say which finding it is and why it is none: --note "<file:line>: <why>"');
+      const issue = viewIssue(ctx, n);
+      if (!labelNames(issue).includes(HUNT_FOUND_LABEL)) throw new CrewError(`#${n} was not filed by a hunt, so no hunt would file it again.`);
+      comment(ctx, n, `${HUNT_DROPPED_HEADING} ${text('note')} ${marker('hunt-dropped', { at: now() })}`);
+      return print({ dropped: n });
+    }
+    if (!['start', 'stopped', 'done', 'draft'].includes(sub)) throw new CrewError(usage);
+    const record = huntRecord(ctx);
+    const completing = typeof flags.ref === 'string' || typeof flags.thread === 'string';
+    // One whose agent was never recorded holds nothing for others after a few minutes, but is still what its own agent works on.
+    const { holder } = huntState(record, Date.now(), sub === 'start' && !completing ? cfg.startTimeoutMinutes : Infinity);
+    if (sub === 'start') {
+      if (!huntsOn(cfg)) throw new CrewError('Hunts are off for this project ("huntBugs" in .crew/config.json is not true).');
+      if (!mayReserve(holder, completing)) refuseHeld('the hunt', holder);
+      if (completing) {
+        if (!holder) throw new CrewError('No hunt is reserved, so there is no agent to record.');
+        const at = now();
+        comment(ctx, record.issue, `The hunter has started. ${marker('hunt', { begun: holder.at, ref: flags.ref ?? null, thread: flags.thread ?? null, at, ...startedUnder(ctx.slug) })}`);
+        return print({ hunt: 'started', issue: record.issue, part: holder.part, at });
+      }
+      const { name, paths, sha, seen } = nextPart(ctx, cfg, record);
+      const n = record.issue ?? createHuntIssue(ctx);
+      const at = now();
+      comment(ctx, n, `Looking for bugs and needless code in ${name}, at ${sha.slice(0, 7)}. ${marker('hunt', { reserved: true, at, part: name, paths, sha, seen, ...startedUnder(ctx.slug) })}`);
+      recordPlaced(ctx.slug, 'hunt', at);
+      return print({ hunt: 'reserved', issue: n, part: name, commit: sha, at });
+    }
+    if (!holder) throw new CrewError(`No hunt runs, so there is none to ${sub === 'draft' ? 'file this for' : 'end'}. If you are its hunter, you were stopped to make room for other work: file nothing and end here.`);
+    if (sub === 'stopped') {
+      if (!text('reason')) throw new CrewError('Say with --reason "..." why it was stopped.');
+      const at = now();
+      comment(ctx, record.issue, `The hunt was stopped: ${text('reason')}. ${holder.part} does not count as looked at. ${marker('hunt-done', { at, begun: holder.at, stopped: true })}`);
+      return print({ hunt: 'stopped', issue: record.issue, at });
+    }
+    if (holder.thread && chatNow({}) && chatNow({}) !== holder.thread) throw new CrewError('Another hunter has the hunt that runs now. Yours was stopped to make room for other work: file nothing and end here.');
+    const title = text('title');
+    if (sub === 'draft') {
+      const body = readText(flags);
+      if (!title) throw new CrewError(usage);
+      if (!namesPlace(body)) throw new CrewError('Not filed: say where the finding is, as <file>:<line>.');
+      if (!draftWaitsFor(body)) throw new CrewError('Not filed: say under "## Before this is ready" what the manager has to choose or find out. That is what keeps it a draft.');
+      if (parseFields(body).idle) throw new CrewError('Not filed: a draft for the manager is no idle work, so leave out its line `Idle: yes`.');
+      return print({ issue: fileFound(ctx, title, body, ['task']), state: 'draft' });
+    }
+    if (Boolean(flags.nothing) === Boolean(title)) throw new CrewError(`Say one of the two: --nothing, or --title and --body-file for the task that mends what you found. ${usage}`);
+    let issue = null;
+    if (title) {
+      const body = idleText(readText(flags));
+      const problems = [...briefProblems(body), ...(namesPlace(body) ? [] : ['No finding says where it is, as <file>:<line>.'])];
+      if (problems.length) throw new CrewError(`This task is not filed:\n- ${problems.join('\n- ')}`);
+      refuseCriteria('This task is not filed', body, { repo: ctx.slug, job: false });
+      // By its key it is found when this was cut off before the hunt was ended.
+      const key = `hunt:${holder.at}`;
+      issue = newestWithKey(ctx, key) ?? fileFound(ctx, title, withKey(body, key), ['task', 'ready']);
+    }
+    const told = text('tell');
+    if (told) {
+      attentionLabel(ctx);
+      editLabels(ctx, record.issue, { add: ['attention'] });
+      comment(ctx, record.issue, `**Needs a look:** ${told} ${marker('flag', { at: now() })}`);
+    }
+    const at = now();
+    comment(ctx, record.issue, `${holder.part} is looked at, at ${holder.sha?.slice(0, 7)}: ${issue ? `filed #${issue}` : 'nothing small to mend'}. ${marker('hunt-done', { at, begun: holder.at, ...(issue ? { issue } : {}), ...(told ? { told } : {}) })}`);
+    handedIn(ctx.slug);
+    print({ hunt: 'done', part: holder.part, ...(issue ? { issue } : {}), at });
   },
 
   /**
@@ -3356,10 +3545,10 @@ const commands = {
     print({ repo: ctx.slug, dir, playbook: playbook.number, ruleset, afterMergeBaseline, next: nextStep({ t3: wayHere().t3, folder: dir }) });
   },
 
-  /** Prints a role's instructions: `crew role engine|manager|builder|mission|worker|job|reviewer|after-merge|setup`. Agents read their role this way. */
+  /** Prints a role's instructions: `crew role engine|manager|builder|mission|worker|job|reviewer|hunter|after-merge|setup`. Agents read their role this way. */
   role({ pos, flags }) {
     const file = join(KIT, 'roles', `${pos[0]}.md`);
-    if (!pos[0] || !/^[a-z-]+$/.test(pos[0]) || !existsSync(file)) throw new CrewError('Usage: crew role builder | mission | engine | manager | worker | job | reviewer | after-merge | setup');
+    if (!pos[0] || !/^[a-z-]+$/.test(pos[0]) || !existsSync(file)) throw new CrewError('Usage: crew role builder | mission | engine | manager | worker | job | reviewer | hunter | after-merge | setup');
     const text = readFileSync(file, 'utf8').trimEnd();
     if (pos[0] === 'engine') return print(`${TICK_VERSION}\n\n${text}`);
     // The other roles get the playbooks' rules through their briefs; a chat with the owner has no brief.
@@ -3609,6 +3798,8 @@ Manager
                                          waits for, or a worker cannot do it as it is: then as a draft, and it says why
                                          --ready: refuse it then, and file nothing
                                          --job: work that ends in a reviewed report, not a pull request
+                                         --idle (also on ready): idle work, which starts only while nothing else can, and
+                                         is stopped when something else needs its place
   task --here --title T --body-file F [--thread T]
                                          this chat builds it itself, with the owner ("role builder"): filed as in progress, and
                                          no worker starts on it. --thread: the chat, where T3 Code does not tell
@@ -3654,7 +3845,7 @@ Manager
   steer <issue> --body-file F | --text "..."   new directions for the worker on a task
 
 Engine
-  brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S] | round | decide <question...>
+  brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S] | round | hunter | decide <question...>
   brief reviewer --job <issue> | rework --job <issue>
   brief ... --start                           any of these: the short message to start the agent with; it names the command
                                               that prints the brief
@@ -3664,7 +3855,12 @@ Engine
                                               --lost (also on review-clear): its agent's machine is away. No failed attempt,
                                               and what that agent hands in after all is refused; --rework: its pull request
                                               is open, and another worker goes on with the same rework
+                                              --gave-way: its worker, on idle work, was stopped to make room (give-way);
+                                              what it had is put on its branch, and it is no failed attempt
   round lost                                  the same for a manager round
+  hunt start [--ref R --thread T]             reserve a hunt for bugs (refused if one runs) and the part it reads; record
+                                              its agent
+  hunt stopped --reason "..."                 the hunter was stopped, or never started
   escalate <issue> --reason "..." [--also 13,14] [--question]
                                               block a task the crew cannot get done; a manager round looks at it next, or
                                               (--question) crew asks the owner itself
@@ -3727,6 +3923,13 @@ Worker and reviewer
 
 Manager round
   round done --note "<one line>"         the round reports what it did; it stops counting as an agent
+
+Hunter
+  hunt done --nothing | --title T --body-file F [--tell "..."]
+                                         ends the hunt: nothing small to mend, or the one idle task it files, with a part for
+                                         each finding; --tell: a note for the manager as well
+  hunt draft --title T --body-file F     a finding that is not small, as a draft for the manager
+  hunt drop <issue> --note "..."         (also a worker) a finding in a task from a hunt is none, and is not filed again
 
 After-merge agent
   after-merge done --sha S --result ok|broken|blocked [--note "..."]

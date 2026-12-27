@@ -98,6 +98,7 @@ const FORMS = [
   // Left to the head: the message pins the commit, so a merge in between does not move it.
   { ask: ['after-merge'], names: ['after-merge', '--sha', SHA], who: `You are the crew after-merge agent on acme/tools, for commit ${SHA} on main.`, ends: ['RESULT: ok', 'RESULT: broken=<one-line reason>', 'RESULT: blocked=<one-line reason>'] },
   { ask: ['round'], who: 'You are the crew manager for acme/tools, for one manager round.', ends: [] },
+  { ask: ['hunter'], who: 'You are a crew hunter on acme/tools, for one part of the repository.', ends: ['RESULT: filed=#<number of the task you filed>', 'RESULT: nothing', 'RESULT: blocked=<one-line reason>'] },
   { ask: ['inbox'], who: 'You are the crew manager for acme/tools, for the open questions that work is waiting on: #32, #31 and #30.', ends: [] },
   { ask: ['decide', '32'], who: 'You are the crew manager for acme/tools, to decide what the owner left unanswered: #32.', ends: [] },
 ];
@@ -164,12 +165,12 @@ test('the engine starts every agent and thread from a start message, never from 
   // Every command it is told to run, that is every one with an argument or a form of its own.
   const commands = [...engine.matchAll(/`crew brief ([^`]*)`/g)].map((m) => m[1]).filter((c) => c !== 'worker');
   assert.deepEqual(commands.filter((c) => !c.endsWith('--start')), []);
-  for (const form of ['worker <issue>', 'reviewer <pr>', 'reviewer --job <issue>', 'rework <pr>', 'rework --job <issue>', 'after-merge --sha <sha>', 'inbox', 'decide <question numbers...>', 'round']) {
+  for (const form of ['worker <issue>', 'reviewer <pr>', 'reviewer --job <issue>', 'rework <pr>', 'rework --job <issue>', 'after-merge --sha <sha>', 'inbox', 'decide <question numbers...>', 'round', 'hunter']) {
     assert.ok(commands.some((c) => c.startsWith(form)), form);
   }
   assert.doesNotMatch(engine, /that text|the text it prints|rework text/);
   // Every call that starts an agent or a thread, and the rework sent to a worker's own thread.
-  assert.equal(engine.match(/(task|message): <what it printed, word for word>/g).length, 7);
+  assert.equal(engine.match(/(task|message): <what it printed, word for word>/g).length, 8);
 });
 
 test('the worker role leaves where the branch starts to the brief', () => {

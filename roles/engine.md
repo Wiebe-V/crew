@@ -80,6 +80,18 @@ When the action has `lost`, those agents run on a machine that does not answer: 
 
 Do not message the agents first or wait for them to wrap up: what they would finish is the work nobody wants.
 
+### `give-way` (idle work holds what other work needs)
+
+Idle work is done only while nothing else waits. The agent named here is on such work and something else can start in its place, often in this same plan. So this comes first, and before you start anything.
+
+1. `task_cancel({ taskId: <ref> })`; without a `ref`, leave this out. One that has finished, or cannot be found, is fine.
+2. Put back what it had, with `<why>` from the action:
+   - `role: "worker"`: `crew release <issue> --gave-way --reason "<why>"`. It puts what the worker had on its branch, and it is no failed attempt.
+   - `role: "reviewer"`: `crew review-clear <pr>`
+   - `role: "hunter"`: `crew hunt stopped --reason "<why>"`
+
+If it cannot be stopped, leave out step 2 and start none of the agents in this plan: two would hold one place. The next tick tries again.
+
 ### `stop-lost` (a machine is back, and an agent on it had been given up while it was away)
 
 Another agent has its work now. `task_cancel({ taskId: <ref> })`, or without a `ref` `t3_thread_interrupt({ environmentId, threadId: <thread>, stop: true })`; one that has finished, or cannot be found, is fine. Then `crew host stopped <key>`. If it cannot be stopped, leave out the second step: a later tick tries again.
@@ -235,6 +247,17 @@ Only a manager turns a draft into a ready task or unblocks a blocked one, and th
 If step 2 or 3 fails, start nothing else for it and do not try to clear the reservation: it frees itself after `startTimeoutMinutes`, and a later tick plans the round again. Run `crew flag playbook --note "Could not start a manager round: <error>"`, so a person hears of it if it keeps failing.
 
 You never do a round's work yourself, and you do not wait for it: it wakes you when it made tasks ready, and reports done on its own with `crew round done`. A round that goes silent stops counting after `managerRoundTimeoutMinutes`; nothing needs checking.
+
+### `hunt` (there is nothing else to do, and the project has crew look for bugs then)
+
+An agent reads one part of the repository and files what it can show. It counts as one agent.
+
+1. `crew hunt start` reserves the hunt and chooses the part. If it refuses, another turn has one: skip this action, do not retry.
+2. `crew brief hunter --start`
+3. `delegate_task({ task: <what it printed, word for word>, title: "hunt for bugs", role: "review", isolation: "worktree", mode: "async", target })`, with `target` from `models.reviewer`.
+4. `crew hunt start --ref <taskId> --thread <childThreadId>`
+
+If step 2 or 3 fails, run `crew hunt stopped --reason "could not start an agent: <error>"`.
 
 ## First run
 

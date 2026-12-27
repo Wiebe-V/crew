@@ -58,6 +58,7 @@ function every() {
     inboxBrief: [briefs.inboxBrief(ctx, questions)],
     decideBrief: [briefs.decideBrief(ctx, questions)],
     roundBrief: [round(board(drafts)), round(board(drafts, { escalations: { 2: { stands: true, reason: 'it failed three times' } } }))],
+    hunterBrief: [briefs.hunterBrief(ctx, plain, alone, { name: 'lib/', paths: ['lib/'], sha: 'abc1234' }, [{ number: 5, title: 'x', body: '- lib/a.mjs:3 x', state: 'CLOSED', turnedDown: true, dropped: [] }], ['lib/a.mjs:4 costs money'])],
     afterMergeBrief: [briefs.afterMergeBrief(ctx, plain, alone, 'abc1234', '1. Build it.', { since: 'abc0000', commits: [{ sha: 'abc1234', headline: 'a change' }] })],
   };
 }
@@ -109,14 +110,14 @@ test('every kind of brief says what to do without each tool it names', () => {
 test('the message an agent is started with names no tool', () => {
   const texts = {
     worker: [task(1), [task(3)]], job: [task(1)], reviewer: [pr], jobReviewer: [task(1)], rework: [pr], chatRework: [pr], jobRework: [task(1)],
-    afterMerge: [DEFAULT_CONFIG, 'abc1234'], round: [], decide: [questions], inbox: [questions],
+    afterMerge: [DEFAULT_CONFIG, 'abc1234'], round: [], hunter: [], decide: [questions], inbox: [questions],
   };
   assert.deepEqual(Object.keys(texts).sort(), Object.keys(briefs.starts).sort());
   for (const [name, args] of Object.entries(texts)) assert.deepEqual(stuck(briefs.startMessage(briefs.starts[name](ctx, ...args), 'crew brief')), [], name);
 });
 
 test('the roles of agents that may run outside T3 Code say what to do without each tool they name', () => {
-  for (const role of ['manager', 'builder', 'mission', 'worker', 'reviewer', 'after-merge', 'job']) {
+  for (const role of ['manager', 'builder', 'mission', 'worker', 'reviewer', 'hunter', 'after-merge', 'job']) {
     assert.deepEqual(stuck(readFileSync(`${briefs.KIT}/roles/${role}.md`, 'utf8')), [], role);
   }
 });

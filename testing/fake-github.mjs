@@ -8,7 +8,7 @@
 // out is by the owner. Also: `config` (the settings on the default branch), `files` (other files there, by path), `sha`
 // (its head), `base` (that commit with its checks, as GraphQL gives it), `statuses` (of a commit of it), `rights` (login to permission), `rules` (the names of the checks the default branch's ruleset requires) and `protection` (those of its branch protection), `compared`, `visibility`, `limited` (a key
 // that may not read checks) with `prStatuses`, `jobs` and `actions` of the pull requests' commits and `baseJobs` of the
-// default branch's, `steps` (the after-merge status by commit), `branchRuns` (the CI runs on commits of the default branch) with `workflows` (`{ id, name }`), `history` (its newest commits), `cards` (of the GitHub Project),
+// default branch's, `steps` (the after-merge status by commit), `branchRuns` (the CI runs on commits of the default branch) with `workflows` (`{ id, name }`), `tree` (its files, as REST gives a tree), `history` (its newest commits), `cards` (of the GitHub Project),
 // `keys` (what GitHub tells of each key, by who calls: `{ login, worker }`, see `rightsOf`), and
 // `signedOut` (nobody is signed in to `gh`), `labels` and `rulesets` (as `gh` and REST list them), and
 // `git` (the refs outside branches, and the commits crew makes itself: `{ refs, commits }`, see `gitWrite`), and
@@ -102,6 +102,7 @@ function rest(b, path) {
     const from = `refs/${p.slice('git/matching-refs/'.length)}`;
     return ok(Object.entries({ ...b.branches, ...b.git?.refs }).filter(([ref]) => ref.startsWith(from)).map(([ref, at]) => ({ ref, object: { sha: at, type: 'commit' } })));
   }
+  if (p.startsWith('git/trees/')) return ok({ sha, tree: b.tree ?? [{ path: 'lib/a.mjs', type: 'blob', size: 100, sha: 'a1'.repeat(20) }] });
   if ((m = /^git\/commits\/(\w+)$/.exec(p))) return b.git?.commits[m[1]] ? ok(b.git.commits[m[1]]) : none;
   if (p.startsWith('contents/')) {
     const file = p.slice('contents/'.length);
@@ -199,6 +200,8 @@ function graphql(b, args, input) {
     if (b.limited) errors.push({ type: 'FORBIDDEN', path: ['repository', 'ref', 'target', 'statusCheckRollup', 'contexts', 'nodes', 0], message: 'Resource not accessible by personal access token' });
   } else if (op === 'AfterMergeHistory') repository.ref = { target: { history: { nodes: b.history ?? [{ oid: sha, messageHeadline: 'x', status: null }] } } };
   else if (op === 'RoundIssues') repository.issues = { nodes: b.issues.filter((i) => (i.state ?? 'OPEN') === 'OPEN' && i.labels.includes('manager-rounds')).map(node) };
+  else if (op === 'HuntIssues') repository.issues = { nodes: b.issues.filter((i) => (i.state ?? 'OPEN') === 'OPEN' && i.labels.includes('bug-hunts')).map(node) };
+  else if (op === 'HuntFindings') repository.issues = { nodes: b.issues.filter((i) => i.labels.includes('found-by-hunt')).map(node).map((i) => ({ stateReason: null, ...i })).reverse() };
   else if (op === 'OpenQuestions') repository.issues = { nodes: b.issues.filter((i) => (i.state ?? 'OPEN') === 'OPEN' && i.labels.includes('needs-owner')).map(node).map((i) => ({ ...i, comments: { nodes: i.comments.nodes.map((c, k) => ({ ...c, databaseId: idOf(i.number, c, k) })) } })) };
   else if (op === 'SignIssues') repository.issues = { nodes: b.issues.filter((i) => (i.state ?? 'OPEN') === 'OPEN' && i.labels.includes('sign-of-life')).map(node) };
   else if (op === 'ReadySince') {
