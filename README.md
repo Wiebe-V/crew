@@ -92,6 +92,14 @@ A project should not stand still because nobody opened a chat, so the engine sta
 
 `"managerRounds": false` turns all of them off. crew then asks you itself about a task it could not get done, in a fixed text (try again, change the task, or drop it), and an issue you filed by hand waits until you tell a chat to sort it.
 
+Three things keep it honest:
+
+- **The engine decides nothing.** Each tick it runs `crew next`, which reads the board and returns a list of actions. The rules live in one pure function with a test for each, not in a model's judgement.
+- **One dispatcher.** Only the engine starts agents and merges, so no task is ever started twice.
+- **The reviewer is a real gate.** GitHub is set to refuse any merge whose head commit lacks a passing `crew/review` status. A push after approval is a new commit without that status, so it is reviewed again. The reviewer is always a fresh agent that has not seen the worker's reasoning.
+
+A finished pull request that has fallen behind on files it changes itself is brought up to date before its review. crew has GitHub merge the base branch in, without an agent or a new hand-in; only a conflict, or an update GitHub refuses, goes back to a worker.
+
 ### Idle work, and looking for bugs in quiet time
 
 Some work can wait until there is nothing else to do. A task with a line `Idle: yes` in its brief (`crew task --idle`, `crew ready <issue> --idle`) is **idle work**, and it never holds up anything else:
@@ -108,14 +116,6 @@ With `"huntBugs": true` a quiet project also looks for work of this kind by itse
 - **Nothing found:** nothing is filed.
 
 It starts at most `maxHuntsPerDay` hunts a day, and none while an idle task is open. Close what you do not want as "not planned", and it is not filed again. `crew pause` and `crew limit` hold for all of this. The daily cap on started tasks counts idle tasks too, but one never uses up a start that another task could have. The hunter follows [`roles/hunter.md`](roles/hunter.md). Since idle work leaves the last place free, it needs room for two workers and two reviewers.
-
-Three things keep it honest:
-
-- **The engine decides nothing.** Each tick it runs `crew next`, which reads the board and returns a list of actions. The rules live in one pure function with a test for each, not in a model's judgement.
-- **One dispatcher.** Only the engine starts agents and merges, so no task is ever started twice.
-- **The reviewer is a real gate.** GitHub is set to refuse any merge whose head commit lacks a passing `crew/review` status. A push after approval is a new commit without that status, so it is reviewed again. The reviewer is always a fresh agent that has not seen the worker's reasoning.
-
-A finished pull request that has fallen behind on files it changes itself is brought up to date before its review. crew has GitHub merge the base branch in, without an agent or a new hand-in; only a conflict, or an update GitHub refuses, goes back to a worker.
 
 ## Build it with one agent
 

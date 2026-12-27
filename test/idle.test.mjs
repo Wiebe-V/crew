@@ -383,6 +383,40 @@ describe('the commands', { concurrency: 3 }, () => {
     assert.equal(readMarkers(m.now().issues.find((i) => i.number === filed).comments, 'hunt-dropped').length, 1);
   });
 
+  test('with more parts than the newest comments tell of, each has its turn before one is read twice', async () => {
+    // Forty parts of one file each, all but the last looked at: 117 comments, of which GitHub gives the newest 100 at once.
+    const blobs = Array.from({ length: 40 }, (_, i) => ({ path: `p${String(i).padStart(2, '0')}.js`, type: 'blob', size: 100_000, sha: 'a1'.repeat(20) }));
+    const comments = blobs.slice(0, 39).flatMap((f, i) => {
+      const at = since(5000 - i * 10);
+      const by = (kind, data) => ({ ...said(kind, data, 5000 - i * 10), body: `x ${marker(kind, { ...data, at })}` });
+      return [by('hunt', { reserved: true, part: f.path, paths: [f.path], sha: 'c'.repeat(40), seen: [seenAs(f)] }), by('hunt', { begun: at, ref: 'R', thread: 'T' }), by('hunt-done', { begun: at })];
+    });
+    assert.ok(comments.length > 100);
+    const m = machine({ issues: [issue(9, 'Hunts', [HUNTS_LABEL], { comments })], tree: blobs });
+    assert.equal(JSON.parse(await m.okay('hunt', 'start')).part, 'p39.js');
+    await m.okay('hunt', 'start', '--ref', 'R', '--thread', 'T');
+    await m.okay('hunt', 'done', '--nothing');
+    assert.equal(JSON.parse(await m.okay('hunt', 'start')).part, 'p00.js');
+  });
+
+  test('a finding turned down before the newest hundred is still not to be filed, and one that is not small goes to the manager', async () => {
+    const found = Array.from({ length: 130 }, (_, i) => issue(100 + i, `Mend ${i}`, ['task', HUNT_FOUND_LABEL], { state: 'CLOSED', stateReason: i ? 'COMPLETED' : 'NOT_PLANNED', body: `- lib/a.mjs:${i + 1} goes wrong` }));
+    const m = machine({ issues: found });
+    const brief = await m.okay('brief', 'hunter');
+    assert.match(brief, /NOT to be filed again.*\n- #100 "Mend 0" was closed as not wanted\.\n {2}- lib\/a\.mjs:1 goes wrong/);
+    assert.doesNotMatch(brief, /#101/);
+
+    // The worker on a task from a hunt, with no hunt running.
+    const body = file('big.md', '## Goal\n\nlib/a.mjs:7 goes wrong.\n\n## Before this is ready\n\nChoose how.\n');
+    const { issue: draft, from } = JSON.parse(await m.okay('hunt', 'draft', '--from', '129', '--title', 'Rethink it', '--body-file', body));
+    assert.equal(from, 129);
+    assert.deepEqual(m.now().issues.find((i) => i.number === draft).labels.sort(), [HUNT_FOUND_LABEL, 'task']);
+    const next = await m.okay('brief', 'hunter');
+    assert.match(next, new RegExp(`On the board already.*\\n- #${draft} "Rethink it"`));
+    assert.doesNotMatch(next, /found to be none/);
+    assert.match((await m.run('hunt', 'draft', '--title', 'x', '--body-file', body)).err, /No hunt runs/);
+  });
+
   test('a worker that gives way: what it had is on its branch, the task is ready, and the next goes on from there', async () => {
     const root = join(dir, 'work');
     mkdirSync(root);
@@ -401,7 +435,7 @@ describe('the commands', { concurrency: 3 }, () => {
     git(main, 'worktree', 'add', '-q', '-b', 't/12-mend-it', tree);
     const m = machine(b, tree);
     // Its brief, read in its folder, is what tells crew whose folder that is.
-    assert.match(await m.okay('brief', 'worker', '12'), /This is idle work/);
+    assert.match(await m.okay('brief', 'worker', '12'), /This is idle work[\s\S]*real but not small[\s\S]*crew hunt draft --from/);
     writeFileSync(join(tree, 'a.txt'), 'two\n');
     writeFileSync(join(tree, 'new.txt'), 'new\n');
     const given = JSON.parse(await m.okay('release', '12', '--gave-way', '--reason', 'it makes room for task #3'));

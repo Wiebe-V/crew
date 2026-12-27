@@ -818,10 +818,13 @@ function createHuntIssue(ctx) {
   return Number(gh(['issue', 'create', ...ctx.R, '--title', HUNTS_TITLE, '--label', HUNTS_LABEL, '--body-file', '-'], { input: HUNTS_BODY }).trim().split('/').pop());
 }
 
-/** The record of hunts now: `{ issue, runs, done }`, `issue` null when none was ever started. */
+/**
+ * The record of hunts now: `{ issue, runs, done }`, `issue` null when none was ever started. All of it, where the planner reads
+ * the newest comments only: a part whose hunt is forgotten would count as never looked at, and be read again before others.
+ */
 function huntRecord(ctx) {
   const issues = huntIssues(ctx);
-  return { issue: issues[0]?.number ?? null, ...readHunts(issues.flatMap((i) => i.comments ?? [])) };
+  return { issue: issues[0]?.number ?? null, ...readHunts(issues.flatMap((i) => issueComments(ctx, i.number))) };
 }
 
 /** The part of the repository the next hunt reads, on the base branch as it is now: `{ name, paths, sha, seen }`. */
@@ -2323,7 +2326,7 @@ const commands = {
         : [],
     });
     // A task reserved for a new worker counts against the daily cap. Reworks and the second call (with --ref) do not.
-    if (!attach && !flags.rework) recordStart(ctx.slug, data.at, { idle: [issue, ...followers.map((f) => f.issue)].every((i) => parseFields(i.body).idle && !labelNames(i).includes('priority')) });
+    if (!attach && !flags.rework) recordStart(ctx.slug, data.at, { idle: [issue, ...followers.map((f) => f.issue)].every((i) => parseFields(i.body).idle && !labelNames(i).some((l) => ['priority', 'job'].includes(l))) });
     // A rework is claimed once, with its agent; a start twice, and counted when it is reserved.
     if (!attach || flags.rework) recordPlaced(ctx.slug, `worker:${n}`, data.at);
     print({ claimed: n, ...(also.length ? { also } : {}), role, ref: data.ref ?? null, at: data.at, ...(data.numbers ? { numbers: data.numbers, took } : {}), ...(data.stackOn ? { stackOn: data.stackOn } : {}) });
@@ -2846,12 +2849,13 @@ const commands = {
    *   stopped --reason "..."        its agent was stopped or never started: the part does not count as looked at
    *   done --nothing | --title T --body-file F   the hunter reports: nothing small to mend, or the one idle task with a part
    *                                 for each finding, which this files; --tell "...": a note for the manager as well
-   *   draft --title T --body-file F   the hunter files a finding that is not small, as a draft for the manager
-   *   drop <issue> --note "..."     a finding in a task a hunt filed turned out to be none
+   *   draft --title T --body-file F   the hunter files a finding that is not small, as a draft for the manager; with --from <issue>
+   *                                 the worker on that task from a hunt does, for one in it that is real and not small after all
+   *   drop <issue> --note "..."     a finding in a task a hunt filed turned out to be wrong
    */
   hunt({ pos, flags }) {
     const { ctx, cfg } = load(flags);
-    const usage = 'Usage: crew hunt start [--ref R --thread T] | stopped --reason "..." | done --nothing | done --title T --body-file F [--tell "..."] | draft --title T --body-file F | drop <issue> --note "..."';
+    const usage = 'Usage: crew hunt start [--ref R --thread T] | stopped --reason "..." | done --nothing | done --title T --body-file F [--tell "..."] | draft [--from <issue>] --title T --body-file F | drop <issue> --note "..."';
     const text = (flag) => (typeof flags[flag] === 'string' ? inertMarkers(flags[flag]).replace(/\s+/g, ' ').trim() : '');
     const sub = pos[0];
     if (sub === 'drop') {
@@ -2861,6 +2865,22 @@ const commands = {
       if (!labelNames(issue).includes(HUNT_FOUND_LABEL)) throw new CrewError(`#${n} was not filed by a hunt, so no hunt would file it again.`);
       comment(ctx, n, `${HUNT_DROPPED_HEADING} ${text('note')} ${marker('hunt-dropped', { at: now() })}`);
       return print({ dropped: n });
+    }
+    const title = text('title');
+    const fileDraft = () => {
+      const body = readText(flags);
+      if (!title) throw new CrewError(usage);
+      if (!namesPlace(body)) throw new CrewError('Not filed: say where the finding is, as <file>:<line>.');
+      if (!draftWaitsFor(body)) throw new CrewError('Not filed: say under "## Before this is ready" what the manager has to choose or find out. That is what keeps it a draft.');
+      if (parseFields(body).idle) throw new CrewError('Not filed: a draft for the manager is no idle work, so leave out its line `Idle: yes`.');
+      return fileFound(ctx, title, body, ['task']);
+    };
+    if (sub === 'draft' && flags.from !== undefined) {
+      const from = number(flags.from, 'the number of the task the finding was in, after --from');
+      if (!labelNames(viewIssue(ctx, from)).includes(HUNT_FOUND_LABEL)) throw new CrewError(`#${from} was not filed by a hunt.`);
+      const issue = fileDraft();
+      comment(ctx, from, `One finding in this task is not small, so it is left out here and is a draft for the manager: #${issue}.`);
+      return print({ issue, state: 'draft', from });
     }
     if (!['start', 'stopped', 'done', 'draft'].includes(sub)) throw new CrewError(usage);
     const record = huntRecord(ctx);
@@ -2891,15 +2911,7 @@ const commands = {
       return print({ hunt: 'stopped', issue: record.issue, at });
     }
     if (holder.thread && chatNow({}) && chatNow({}) !== holder.thread) throw new CrewError('Another hunter has the hunt that runs now. Yours was stopped to make room for other work: file nothing and end here.');
-    const title = text('title');
-    if (sub === 'draft') {
-      const body = readText(flags);
-      if (!title) throw new CrewError(usage);
-      if (!namesPlace(body)) throw new CrewError('Not filed: say where the finding is, as <file>:<line>.');
-      if (!draftWaitsFor(body)) throw new CrewError('Not filed: say under "## Before this is ready" what the manager has to choose or find out. That is what keeps it a draft.');
-      if (parseFields(body).idle) throw new CrewError('Not filed: a draft for the manager is no idle work, so leave out its line `Idle: yes`.');
-      return print({ issue: fileFound(ctx, title, body, ['task']), state: 'draft' });
-    }
+    if (sub === 'draft') return print({ issue: fileDraft(), state: 'draft' });
     if (Boolean(flags.nothing) === Boolean(title)) throw new CrewError(`Say one of the two: --nothing, or --title and --body-file for the task that mends what you found. ${usage}`);
     let issue = null;
     if (title) {
@@ -3930,8 +3942,10 @@ Hunter
   hunt done --nothing | --title T --body-file F [--tell "..."]
                                          ends the hunt: nothing small to mend, or the one idle task it files, with a part for
                                          each finding; --tell: a note for the manager as well
-  hunt draft --title T --body-file F     a finding that is not small, as a draft for the manager
-  hunt drop <issue> --note "..."         (also a worker) a finding in a task from a hunt is none, and is not filed again
+  hunt draft [--from <issue>] --title T --body-file F
+                                         a finding that is not small, as a draft for the manager; --from: the worker on that
+                                         task from a hunt found one in it
+  hunt drop <issue> --note "..."         (a worker) a finding in a task from a hunt is wrong, and is not filed again
 
 After-merge agent
   after-merge done --sha S --result ok|broken|blocked [--note "..."]
