@@ -2,7 +2,7 @@
 // stand-in, and the process that empties the trash can be told to stop half-way, so that no test depends on timing.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -68,7 +68,7 @@ if (process.env.LOOKS) {
   const { spawn } = cp;
   let underWay = 0;
   cp.spawn = (cmd, args, opts) => {
-    if (cmd !== 'git' || args[0] !== 'status') return spawn(cmd, args, opts);
+    if (cmd !== 'git' || !args.includes('status')) return spawn(cmd, args, opts);
     fs.appendFileSync(process.env.LOOKS, (underWay += 1) + '\\n');
     const slow = 'setTimeout(() => process.exit(require("child_process").spawnSync("git", process.argv.slice(1), { stdio: "inherit" }).status), 100)';
     return spawn(process.execPath, ['-e', slow, '--', ...args], { ...opts, env: { ...process.env, NODE_OPTIONS: '' } }).on('exit', () => (underWay -= 1));
@@ -425,6 +425,18 @@ describe('crew cleanup', { concurrency: 4 }, () => {
     assert.equal(p.git('branch', '--list', 't/18-moved'), '');
     assert.equal(p.saved().length, 1);
     await p.emptied();
+  });
+
+  test('looking into a worktree leaves its index alone, whose lock a `git add` of the agent there needs', async () => {
+    const p = project();
+    const path = p.tree('t/9-at-work');
+    p.git('worktree', 'lock', path);
+    // Another time on the same file: a plain `git status` takes the lock to write that down.
+    utimesSync(join(path, 'a.txt'), new Date(2020, 1, 1), new Date(2020, 1, 1));
+    const index = () => readFileSync(p.git('-C', path, 'rev-parse', '--path-format=absolute', '--git-path', 'index'));
+    const before = index();
+    assert.ok((await p.cleanup()).kept.some((k) => k.branch === 't/9-at-work'));
+    assert.ok(index().equals(before), 'the index was written');
   });
 
   test('of thirty worktrees no more than the limit are looked at at the same time', async () => {

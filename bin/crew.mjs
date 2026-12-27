@@ -3396,7 +3396,9 @@ const commands = {
       }
     }
 
-    const look = (args, cwd = ctx.root) => shAsync('git', args, { cwd, allowFail: true });
+    // It looks into folders where agents are at work. A plain `git status` takes the index's lock to write down what it
+    // found, and a `git add` of the agent at that moment fails.
+    const look = (args, cwd = ctx.root) => shAsync('git', ['--no-optional-locks', ...args], { cwd, allowFail: true });
     // birthtime is the folder's creation; where a filesystem does not record it, take the latest change instead.
     const madeAt = (st) => (st.birthtimeMs > 0 ? st.birthtimeMs : Math.max(st.ctimeMs, st.mtimeMs));
     const few = limiter(LOOKS_AT_ONCE);
