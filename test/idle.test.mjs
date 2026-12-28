@@ -1,4 +1,4 @@
-// Idle work (lib/plan.mjs): tasks and hunts for bugs that start only while nothing else can, and give way to everything. The
+// Idle work (lib/plan.mjs): tasks and hunts for bugs that take nothing other work waits for, and give way to everything. The
 // last tests run the real commands against a made-up GitHub, in a throwaway folder. Every board here is made up.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
@@ -60,22 +60,25 @@ describe('idle work starts last', () => {
   test('not while ordinary work waits for a place, an area or the daily cap; work that is merely under way does not hold it', () => {
     const busy = [task(2, 'in-progress'), task(3, 'in-progress')];
     assert.deepEqual(kinds(plan(snap({ issues: [idle(1), ...busy, task(4, 'ready')] }), cfg({ maxWorkers: 2, maxAgents: 9 }))), []);
-    assert.deepEqual(kinds(plan(snap({ issues: [idle(1), task(2, 'in-progress', { area: ['api'] }), task(4, 'ready', { area: ['api'] })] }), cfg())), []);
+    // An area that waiting work needs is not taken, also not one it needs beside the one it waits for. Any other is.
+    const inArea = (...area) => kinds(plan(snap({ issues: [idle(1, 'ready', { area }), task(2, 'in-progress', { area: ['api'] }), task(4, 'ready', { area: ['api', 'web'] })] }), cfg({ maxWorkers: 9 })));
+    assert.deepEqual([inArea('api'), inArea('web'), inArea('docs'), inArea()], [[], [], ['start:1'], ['start:1']]);
     assert.deepEqual(kinds(plan(snap({ issues: [idle(1), task(4, 'ready')], machine: { starts: [ago(5)] } }), cfg({ maxStartsPerDay: 1 }))), []);
     assert.deepEqual(kinds(plan(snap({ issues: [idle(1), task(2, 'in-progress')] }), cfg())), ['start:1']);
   });
 
-  test('not while another project on the machine waits for a place or runs idle work', () => {
+  test('not while another project on the machine waits for a place here; idle work there, or a wait for its own limits, holds nothing back', () => {
     const at = (running) => kinds(plan(snap({ issues: [idle(1)], machine: beside(running) }), cfg()));
     assert.deepEqual(at({}), ['start:1']);
-    for (const running of [{ waits: true }, { waitsHere: ['machine'] }, { idle: 1 }]) assert.deepEqual(at(running), [], JSON.stringify(running));
+    for (const kind of ['machine', 'load', 'line', 'machineWorkers']) assert.deepEqual(at({ waitsHere: [kind] }), [], kind);
+    for (const running of [{ waitsHere: ['machineReviewers'] }, { idle: 1 }]) assert.deepEqual(at(running), ['start:1'], JSON.stringify(running));
     // An engine that stopped ticking holds nothing back for ever.
-    assert.deepEqual(at({ idle: 1, waits: true, at: ago(24 * 60) }), ['start:1']);
+    assert.deepEqual(at({ waitsHere: ['machine'], at: ago(24 * 60) }), ['start:1']);
     // And this is what such a project says.
     const full = plan(snap({ issues: [task(1, 'ready')], machine: { maxAgents: 1, ...beside({}) } }), cfg());
-    assert.deepEqual([full.running.counts.waits, full.running.counts.waitsHere], [true, ['machine']]);
+    assert.deepEqual([full.running.counts.waitsHere, full.running.counts.wants], [['machine'], { agents: 1, workers: 1, reviewers: 0 }]);
     const own = plan(snap({ issues: [task(1, 'in-progress'), task(2, 'ready')] }), cfg({ maxWorkers: 1 }));
-    assert.deepEqual([own.running.counts.waits, own.running.counts.waitsHere], [true, undefined]);
+    assert.deepEqual([own.running.counts.waitsHere, own.running.counts.wants], [undefined, undefined]);
   });
 
   test('never in the last free place, by any limit, nor with the last memory', () => {
@@ -177,13 +180,13 @@ describe('idle work gives way', () => {
     const machine = (running) => ({ maxAgents: 2, ...beside(running) });
     const waiting = plan(snap({ issues: [task(3, 'ready')], machine: { maxAgents: 1, ...beside({ idle: 1 }) } }), cfg());
     assert.deepEqual([kinds(waiting), waiting.wake], [[], ['acme/other']]);
-    const holds = snap({ issues: [idle(1, 'in-progress')], machine: machine({ waits: true, waitsHere: ['machine'] }) });
+    const holds = snap({ issues: [idle(1, 'in-progress')], machine: machine({ waitsHere: ['machine'] }) });
     const p = plan(holds, cfg());
     assert.deepEqual([kinds(p), p.wake, p.running.agents, p.running.counts.idle], [['give-way:1'], ['acme/other'], 0, undefined]);
     // Also while this one is paused. Not when the other waits for what it does not hold.
     assert.deepEqual(kinds(plan({ ...holds, machine: { ...holds.machine, paused: { at: ago(1) } } }, cfg())), ['give-way:1']);
-    assert.deepEqual(kinds(plan(snap({ issues: [idle(1, 'in-progress')], machine: machine({ waits: true, waitsHere: ['machineReviewers'] }) }), cfg())), []);
-    assert.deepEqual(kinds(plan(snap({ issues: [idle(1, 'in-progress')], machine: machine({ waits: true }) }), cfg())), []);
+    assert.deepEqual(kinds(plan(snap({ issues: [idle(1, 'in-progress')], machine: machine({ waitsHere: ['machineReviewers'] }) }), cfg())), []);
+    assert.deepEqual(kinds(plan(snap({ issues: [idle(1, 'in-progress')], machine: machine({}) }), cfg())), []);
   });
 
   test('what it still hands in is refused, and says why', () => {
@@ -249,13 +252,114 @@ describe('hunts for bugs', () => {
     for (const state of ['ready', 'in-progress', 'in-review', 'blocked', 'draft']) assert.equal(hunts({ issues: [idle(1, state)] }), 0, state);
   });
 
-  test('none while one runs, while anything ordinary starts or waits, in the last place, or beside other idle work on the machine', () => {
+  test('none while one runs in the project, while anything ordinary starts or waits for its place, or in the last place', () => {
     assert.equal(hunts({ hunts: hunt(5) }), 0);
     assert.equal(hunts({ hunts: hunt(5, { started: false }) }), 0);
     assert.equal(hunts({ issues: [task(1, 'ready')] }), 0);
     assert.equal(hunts({}, on({ maxAgents: 1 })), 0);
-    assert.equal(hunts({ machine: beside({ idle: 1 }) }), 0);
-    assert.equal(hunts({ machine: beside({ waits: true }) }), 0);
+    assert.equal(hunts({ machine: beside({ waitsHere: ['machine'] }) }), 0);
+  });
+
+  // Several projects on one machine, planned one after another as `crew next` does: each with the counts of the others.
+  const load = (free) => ({ load: { at: NOW, memoryAvailableGb: free, memoryTotalGb: 32, diskFreeGb: 100 }, minFreeGb: 4 });
+  function machineOf(boards, limits) {
+    const running = new Map();
+    const look = (name) => {
+      const { config, ...board } = boards[name];
+      const others = [...running].filter(([repo]) => repo !== name).map(([repo, count]) => ({ repo, running: count }));
+      const p = plan(snap({ ...board, repo: name, machine: { ...limits, others } }), config ?? on());
+      running.set(name, { agents: p.running.agents + p.running.starting, at: NOW, heartbeatMinutes: 30, ...p.running.counts });
+      return p;
+    };
+    return { look, does: (name) => kinds(look(name)), boards };
+  }
+  const waitsForWorker = { issues: [task(1, 'in-progress'), task(2, 'ready')] };
+
+  test('one starts while tasks wait for a worker\'s place, in another project or its own', () => {
+    const m = machineOf({ a: { ...waitsForWorker, config: cfg({ maxWorkers: 1 }) }, b: {} }, { maxAgents: 12, ...load(12) });
+    assert.deepEqual([m.does('a'), m.does('b')], [[], ['hunt:']]);
+    const own = (maxAgents) => hunts(waitsForWorker, on({ maxWorkers: 1, maxAgents }));
+    assert.deepEqual([own(3), own(2)], [1, 0]);
+    // It takes no worker's place of the machine either, and an idle task does.
+    assert.equal(hunts({ ...waitsForWorker, machine: { maxWorkers: 1 } }), 1);
+    assert.deepEqual(kinds(plan(snap({ issues: [idle(3), ...waitsForWorker.issues] }), cfg({ maxWorkers: 1 }))), []);
+  });
+
+  test('none while work waits for a place on the machine or for memory, nor when no memory would be left for one more', () => {
+    const beside = (limits) => {
+      const m = machineOf({ a: { issues: [task(1, 'ready')] }, b: {} }, limits);
+      return [m.does('a'), m.look('a').running.counts.waitsHere, m.does('b')];
+    };
+    assert.deepEqual(beside({ maxAgents: 0 }), [[], ['machine'], []]);
+    assert.deepEqual(beside(load(3)), [[], ['load'], []]);
+    assert.equal(hunts({ issues: [task(1, 'ready')], machine: load(3) }), 0);
+    // The other's wait alone is enough, with places and memory to spare as this project sees it.
+    for (const kind of ['machine', 'load']) assert.equal(hunts({ machine: { maxAgents: 9, ...load(20), others: [{ repo: 'a', running: { agents: 1, at: NOW, waitsHere: [kind] } }] } }), 0, kind);
+    assert.deepEqual([hunts({ machine: load(5.9) }), hunts({ machine: load(6) })], [0, 1]);
+  });
+
+  test('two projects each have one at the same time, and together they leave the last place and the memory for one more', () => {
+    const both = (limits) => {
+      const m = machineOf({ a: {}, b: {} }, limits);
+      return [m.does('a'), m.does('b')];
+    };
+    assert.deepEqual(both({ maxAgents: 3 }), [['hunt:'], ['hunt:']]);
+    assert.deepEqual(both({ maxAgents: 2 }), [['hunt:'], []]);
+    // The first is not in the reading yet, and needs 1.5 GB: with 7 GB one more agent would find none.
+    assert.deepEqual([both(load(7)), both(load(8))], [[['hunt:'], []], [['hunt:'], ['hunt:']]]);
+    // A second one in the same project does not start.
+    const m = machineOf({ a: { hunts: hunt(5) }, b: { hunts: hunt(5) } }, { maxAgents: 9 });
+    assert.deepEqual([m.does('a'), m.does('b'), m.does('a')], [[], [], []]);
+  });
+
+  test('of hunters in two projects, only as many stop as the work of a third needs places', () => {
+    const third = (maxAgents, ready, limits = {}) => {
+      const m = machineOf({ a: { hunts: hunt(30) }, b: { hunts: hunt(30) }, c: { issues: ready.map((n) => task(n, 'ready')), config: cfg({ maxTasksPerWorker: 1 }) } }, { maxAgents, ...limits });
+      m.does('a');
+      m.does('b');
+      const c = m.look('c');
+      return { c, does: [kinds(c), m.does('a'), m.does('b')], after: () => m.does('c') };
+    };
+    const one = third(2, [1]);
+    assert.deepEqual([one.does, one.c.wake], [[[], ['give-way:'], []], ['a', 'b']]);
+    assert.deepEqual(one.after(), ['start:1']);
+    assert.deepEqual(third(2, [1, 2]).does, [[], ['give-way:'], ['give-way:']]);
+    assert.deepEqual(third(3, [1, 2]).does, [['start:1'], ['give-way:'], []]);
+    // What one gives back of memory shows only in a later reading, so both stop.
+    assert.deepEqual(third(9, [1], load(3)).does, [[], ['give-way:'], ['give-way:']]);
+    // A record that does not say how much is wanted.
+    const old = { others: [{ repo: 'c', running: { agents: 0, at: NOW, waitsHere: ['machine'] } }] };
+    assert.deepEqual(kinds(plan(snap({ hunts: hunt(30), machine: { maxAgents: 9, ...old } }), on())), ['give-way:']);
+  });
+
+  test('one that runs stops in the tick in which work of its own project needs its place or its memory, and one elsewhere goes on', () => {
+    const own = (limits) => {
+      const m = machineOf({ a: { hunts: hunt(30), issues: [task(1, 'ready')] }, b: { hunts: hunt(30) } }, limits);
+      m.does('b');
+      return [m.does('a'), m.does('b')];
+    };
+    assert.deepEqual(own({ maxAgents: 2 }), [['give-way:', 'start:1'], []]);
+    assert.deepEqual(own(load(3))[0], ['give-way:', 'start:1']);
+  });
+
+  test('the board says in one line why none starts, and only when one could be due', () => {
+    const line = (board, c = on()) => {
+      const lines = idleLines(plan(snap(board), c).idle, NOW).filter((l) => l.startsWith('Hunts for bugs'));
+      assert.equal(lines.length, 1);
+      return lines[0].split('none starts now: ')[1] ?? null;
+    };
+    assert.match(line({ issues: [task(1, 'ready')], machine: { maxAgents: 0 } }), /^task #1 waits for a place on this machine$/);
+    assert.match(line({ machine: { others: [{ repo: 'secret/name', running: { agents: 1, at: NOW, waitsHere: ['load'] } }] } }), /^work in another project on this machine waits for room/);
+    assert.match(line({ machine: { maxAgents: 1 } }), /this machine's limit of 1 agents leaves only the last place/);
+    assert.match(line({}, on({ maxAgents: 1 })), /this project's limit of 1 agents leaves only the last place/);
+    assert.match(line({ machine: load(5) }), /memory on this machine for one more agent/);
+    assert.match(line({ machine: load(3) }), /3\.0 GB of memory is free/);
+    assert.match(line({ issues: [task(1, 'ready')] }), /goes first/);
+    assert.match(line({ issues: [idle(1, 'draft')] }), /an idle task is open/);
+    assert.match(line({ machine: { paused: { at: ago(1) } } }), /paused/);
+    // One starts, one runs, or the day's number is used up.
+    for (const board of [{}, { hunts: hunt(5) }]) assert.equal(line(board), null);
+    assert.equal(line({ hunts: hunt(200, { done: {} }), machine: { maxAgents: 1 } }, on({ maxHuntsPerDay: 1 })), null);
   });
 
   test('one that ended without a word, or takes too long, is stopped, and its part does not count', () => {
@@ -461,6 +565,7 @@ describe('the commands', { concurrency: 3 }, () => {
     assert.deepEqual(JSON.parse(await m.okay('ready', '5', '--idle')), { ready: [5], idle: [5] });
     assert.match((await m.run('ready', '6', '--idle')).err, /no idle work/);
     assert.match(await m.okay('board'), /Idle work, only while there is nothing else to do \(2\)\n {2}#5 A draft · starts when nothing else can/);
+    assert.match(await m.okay('board'), /Hunts for bugs: 0 of 2 in the last 24 hours; none starts now: an idle task is open/);
     assert.match(await m.okay('role', 'hunter'), /# Crew hunter/);
   });
 });
