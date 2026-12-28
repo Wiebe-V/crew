@@ -82,7 +82,7 @@ Do not message the agents first or wait for them to wrap up: what they would fin
 
 ### `give-way` (idle work holds what other work needs)
 
-Idle work is done only while nothing else waits. The agent named here is on such work and something else can start in its place, often in this same plan. So this comes first, and before you start anything.
+Idle work is done only while nothing else needs what it takes. The agent named here is on such work and something else can start in its place, often in this same plan. So this comes first, and before you start anything.
 
 1. `task_cancel({ taskId: <ref> })`; without a `ref`, leave this out. One that has finished, or cannot be found, is fine.
 2. Put back what it had, with `<why>` from the action:
@@ -248,7 +248,7 @@ If step 2 or 3 fails, start nothing else for it and do not try to clear the rese
 
 You never do a round's work yourself, and you do not wait for it: it wakes you when it made tasks ready, and reports done on its own with `crew round done`. A round that goes silent stops counting after `managerRoundTimeoutMinutes`; nothing needs checking.
 
-### `hunt` (there is nothing else to do, and the project has crew look for bugs then)
+### `hunt` (nothing else needs the place, and the project has crew look for bugs then)
 
 An agent reads one part of the repository and files what it can show. It counts as one agent.
 

@@ -79,7 +79,7 @@ flowchart LR
 | **Engine** | A heartbeat, and whenever something finishes | Starts workers and reviewers, merges what passed, and [clears the worktrees](#settings-of-the-machine) of finished work. Nothing else |
 | **Worker** | The engine | Builds one task, or a group of linked ones, and opens one pull request |
 | **Reviewer** | The engine | Verifies the change against the task, approves it or sends it back |
-| **Hunter** | The engine, when there is nothing else to do and the project wants it | [Reads one part of the code](#idle-work-and-looking-for-bugs-in-quiet-time) for bugs and needless code, and files what it can show |
+| **Hunter** | The engine, when nothing else needs its place and the project wants it | [Reads one part of the code](#idle-work-and-looking-for-bugs-in-quiet-time) for bugs and needless code, and files what it can show |
 | **Manager round** | The engine, when work runs out or gets stuck | A manager with no one to talk to: makes ready what can move, takes out dependencies that are not real, groups linked tasks, asks you what only you can decide, handles the engine's notes, and reports done in one line |
 
 A project should not stand still because nobody opened a chat, so the engine starts a **manager round** by itself. It counts as an agent until it reports done, and `crew board` and `crew overview` show one running and the last one's line. One starts:
@@ -102,20 +102,21 @@ A finished pull request that has fallen behind on files it changes itself is bro
 
 ### Idle work, and looking for bugs in quiet time
 
-Some work can wait until there is nothing else to do. A task with a line `Idle: yes` in its brief (`crew task --idle`, `crew ready <issue> --idle`) is **idle work**, and it never holds up anything else:
+Some work can wait until nothing else needs its place. A task with a line `Idle: yes` in its brief (`crew task --idle`, `crew ready <issue> --idle`) is **idle work**, and it never holds up anything else:
 
-- **It starts last.** Only when no other task, rework, review, after-merge step or manager round can start or waits for a place, in any project on the machine. One agent at a time does idle work on the machine, its review included, and never in the last free place. It runs only on the machine that runs the project.
-- **It gives way.** When other work could start but for the place, the part of the code or the memory it holds, the engine stops it at that same look. What it had is on its branch, the task is ready again, and it does not count as a failed try. For a project beside it on the machine this takes one look of each. On a public repository a new file the worker had not committed stays in its folder instead of being published.
+- **It starts last.** Work that can start goes first. Nor does it start while other work waits for something it would take: a place on the machine or memory, in any project there; or, in its own project, a place within a limit it counts towards, or a part of the code. A wait for anything else does not hold it back: a hunter is no worker, so one can start while tasks wait for a worker's place, in its own project or another.
+- **It leaves room.** One agent at a time does idle work in a project, its review included; several projects may each have one. None starts in the last free place, or without memory left for one more agent after it, all agents on the machine counted. It runs only on the machine that runs the project.
+- **It gives way.** When other work could start but for the place, the part of the code or the memory it holds, the engine stops it at that same look. When several projects have idle work, only as many are stopped as the other work needs places; when it needs memory, all may be, since what one gives back shows only later. What it had is on its branch, the task is ready again, and it does not count as a failed try. For a project beside it on the machine this takes one look of each. On a public repository a new file the worker had not committed stays in its folder instead of being published.
 - **It is shown apart** in `crew board` and `crew overview`, and is no part of the stock.
 
-With `"huntBugs": true` a quiet project also looks for work of this kind by itself. The engine starts a **hunter**, an agent that reads one part of the repository for bugs, needless code and obvious mistakes: of what changed since it was last looked at, the part looked at longest ago. It only reads, and runs no installs, builds or tests. Each finding needs its file and line and a case in which it goes wrong, or how it is known that nothing uses the code.
+With `"huntBugs": true` a project also looks for work of this kind by itself. The engine starts a **hunter**, an agent that reads one part of the repository for bugs, needless code and obvious mistakes: of what changed since it was last looked at, the part looked at longest ago. It only reads, and runs no installs, builds or tests. Each finding needs its file and line and a case in which it goes wrong, or how it is known that nothing uses the code.
 
 - **Small and shown:** all in one idle task, mended and reviewed like any other, without asking you first.
 - **Not small** (a design choice, a migration, changes in many places): a draft for the manager.
 - **Money, access, data that could be lost, or what the product should do:** a note for the manager, who asks you.
 - **Nothing found:** nothing is filed.
 
-It starts at most `maxHuntsPerDay` hunts a day, and none while an idle task is open. Close what you do not want as "not planned", and it is not filed again. `crew pause` and `crew limit` hold for all of this. The daily cap on started tasks counts idle tasks too, but one never uses up a start that another task could have. The hunter follows [`roles/hunter.md`](roles/hunter.md). Since idle work leaves the last place free, it needs room for two workers and two reviewers.
+It starts at most `maxHuntsPerDay` hunts a day, and none while an idle task is open. `crew board` says why none starts now. Close what you do not want as "not planned", and it is not filed again. `crew pause` and `crew limit` hold for all of this. The daily cap on started tasks counts idle tasks too, but one never uses up a start that another task could have. The hunter follows [`roles/hunter.md`](roles/hunter.md). Since idle work leaves the last place free, it needs room for two workers and two reviewers.
 
 ## Build it with one agent
 
@@ -298,7 +299,7 @@ Some work ends in a result, not in a change to the code: running something long 
 | `maxTasksPerWorker` | 6 | How many ready tasks crew gives one worker at once, for one pull request with one review and one merge (see [A task](#a-task)). `1`: only the tasks a brief names under `Together with` |
 | `managerRoundTimeoutMinutes` | 60 | A manager round counts as an agent until it reports done, or until this long after it started |
 | `decideAfterHours` | the machine's, else never | After how many hours without an answer crew takes the recommended option of a question, if that can be undone (see [When you do not answer](#when-you-do-not-answer)). A whole number, 1 or more; `false` is never, also when the machine says otherwise |
-| `huntBugs` | `false` | `true` has crew look for bugs and needless code while the project has nothing else to do (see [Idle work](#idle-work-and-looking-for-bugs-in-quiet-time)). `crew doctor` says when the project's limits leave it no room |
+| `huntBugs` | `false` | `true` has crew look for bugs and needless code while nothing else needs the place (see [Idle work](#idle-work-and-looking-for-bugs-in-quiet-time)). `crew doctor` says when the project's limits leave it no room |
 | `maxHuntsPerDay` | 2 | How many such hunts may start in any 24 hours, those that had to give way included |
 | `models` | this machine's defaults | `{ provider, model, effort }` for `engine`, `worker`, `reviewer` (a hunter too), `manager` for a manager round (without it, the worker's), and `questions` for the chats that put questions to you (without it, what is usual in T3 Code) |
 

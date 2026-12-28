@@ -3812,8 +3812,8 @@ Manager
                                          waits for, or a worker cannot do it as it is: then as a draft, and it says why
                                          --ready: refuse it then, and file nothing
                                          --job: work that ends in a reviewed report, not a pull request
-                                         --idle (also on ready): idle work, which starts only while nothing else can, and
-                                         is stopped when something else needs its place
+                                         --idle (also on ready): idle work, which starts only while no other work can or
+                                         waits for its place, and is stopped when something else needs that
   task --here --title T --body-file F [--thread T]
                                          this chat builds it itself, with the owner ("role builder"): filed as in progress, and
                                          no worker starts on it. --thread: the chat, where T3 Code does not tell
