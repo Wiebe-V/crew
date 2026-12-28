@@ -51,7 +51,7 @@ function fakeVersion(broken = {}) {
     if (cmd === 'wait') return ok({ waiting: Number(a), state: 'blocked' });
     if (cmd === 'escalate') return ok({ escalated: Number(a), state: 'blocked' });
     if (cmd === 'next') return ok({ actions: on.approved ? [{ do: 'merge', pr: on.pr }] : on.pr ? [{ do: 'review', pr: on.pr }] : [{ do: 'start', issue: on.task }] });
-    if (cmd === 'role') return ok({ builder: 'run crew task --here', mission: 'run crew note' }[a] ?? 'run crew next');
+    if (cmd === 'role') return ok({ builder: 'run crew task --here', mission: 'run crew note', hunter: 'run crew hunt done' }[a] ?? 'run crew next');
     if (cmd === 'run' || cmd === 'run-round') return ok('- crew cleanup');
     if (cmd === 'run-ask') return ok({ seen: {}, handIns: [] });
     if (cmd === 'wake') return ok({ runBy: 'thread', tickPrompt: 'Crew tick.' });
@@ -68,7 +68,7 @@ function fakeVersion(broken = {}) {
     }
     if (cmd === 'brief') {
       if (args.includes('--start')) return ok(`node "/v/bin/crew.mjs" brief ${a}`);
-      return ok(`#${on.task} #${on.job} #${on.question} #${on.pr} #${b} RESULT: pr= RESULT: approved RESULT: report=done RESULT: ok crew round done crew decide`);
+      return ok(`#${on.task} #${on.job} #${on.question} #${on.pr} #${b} RESULT: pr= RESULT: approved RESULT: report=done RESULT: ok RESULT: nothing crew role hunter crew round done crew decide`);
     }
     return ok({});
   };
@@ -94,7 +94,7 @@ test('a version that works passes its trial: a plan, a brief of each kind, a sta
   assert.equal(r.failed, null);
   assert.equal(r.ok, true);
   const briefs = new Set(r.calls.filter((c) => c.args[0] === 'brief').map((c) => [c.args[1], c.args[2] === '--job' ? 'job' : ''].join(' ').trim()));
-  assert.deepEqual([...briefs].sort(), ['after-merge', 'decide', 'inbox', 'reviewer', 'reviewer job', 'rework', 'rework job', 'round', 'worker']);
+  assert.deepEqual([...briefs].sort(), ['after-merge', 'decide', 'hunter', 'inbox', 'reviewer', 'reviewer job', 'rework', 'rework job', 'round', 'worker']);
   for (const c of ['next', 'claim', 'submit', 'review-start', 'verdict', 'wait', 'release', 'run', 'run-round', 'run-ask', 'wake', 'watch', 'after-merge', 'asked', 'run-hold', 'run-cleanup', 'engine']) assert.ok(r.calls.some((x) => x.args[0] === c), c);
   assert.equal(r.calls.some((c) => c.args[0] === 'merge'), false, 'a trial merges nothing');
   // Tidied before, for what an earlier trial left, and after, with everything this one made.
@@ -349,7 +349,7 @@ if (cmd === 'answer') ok({ recorded: [{ question: Number(a) }] });
 if (cmd === 'asked') ok({ onBoard: [Number(a)] });
 if (cmd === 'wait') ok({ waiting: Number(a), state: 'blocked' });
 if (cmd === 'escalate') ok({ escalated: Number(a), state: 'blocked' });
-if (cmd === 'role') ok({ builder: 'crew task --here', mission: 'crew note' }[args[1]] ?? 'crew next');
+if (cmd === 'role') ok({ builder: 'crew task --here', mission: 'crew note', hunter: 'crew hunt done' }[args[1]] ?? 'crew next');
 if (cmd === 'note') ok({ noted: Number(a), round: 1 });
 if (cmd === 'show') ok('That a note can be added.');
 if (cmd === 'run' || cmd === 'run-round') ok('- crew cleanup');
@@ -364,7 +364,7 @@ if (cmd === 'agent') {
   if (a === 'stop') ok({ stopped: 'run-1', now: set('agent', 2) });
   ok({ state: get('agent') === 1 ? 'working' : 'ended', said: ['AT WORK'] });
 }
-if (cmd === 'brief') ok(args.includes('--start') ? 'node "' + me + '" brief ' + a : '#1 #2 #3 #4 RESULT: pr= RESULT: approved RESULT: report=done RESULT: ok crew round done crew decide');
+if (cmd === 'brief') ok(args.includes('--start') ? 'node "' + me + '" brief ' + a : '#1 #2 #3 #4 RESULT: pr= RESULT: approved RESULT: report=done RESULT: ok RESULT: nothing crew role hunter crew round done crew decide');
 ok({});
 `;
 
