@@ -32,7 +32,7 @@ function project(run = {}) {
   const read = () => JSON.parse(readFileSync(file, 'utf8'));
   const change = (fn) => {
     const b = read();
-    fn(b.issues[0], b.prs[0]);
+    fn(b.issues[0], b.prs.find((p) => p.number === 40), b);
     writeFileSync(file, JSON.stringify(b));
   };
   writeFileSync(file, JSON.stringify({
@@ -114,6 +114,30 @@ describe('a rework planned on one commit, with another handed in before it start
       assert.deepEqual([calls, failed], [[['message', 'T']], []], reason);
       assert.deepEqual([p.task().labels, reworksOn(p.task())], [['task', 'in-progress'], [A]], reason);
     }
+  });
+
+  test('a newer pull request from a fork that closes the same task does not stand in the way', async () => {
+    const p = project();
+    const [action] = (await p.next()).actions;
+    // GitHub gives the newest first.
+    p.change((_, pr, b) => b.prs.unshift({ ...pr, number: 41, url: 'https://example.test/pr/41', headRefName: 'mine', headRefOid: B, isCrossRepository: true, author: { __typename: 'User', login: 'mallory' }, authorAssociation: 'NONE', comments: [], statusCheckRollup: [] }));
+    const { calls, failed } = await carry(p, action);
+    assert.deepEqual([calls, failed], [[['message', 'T']], []]);
+    assert.deepEqual([p.task().labels, reworksOn(p.task())], [['task', 'in-progress'], [A]]);
+  });
+
+  test('a claim that fails and is refused at its second try stops the new agent too', async () => {
+    const p = project();
+    const [action] = (await p.next()).actions;
+    let claims = 0;
+    const crew = async (args) => {
+      if (args[0] !== 'claim' || (claims += 1) > 1) return p.crew(args);
+      p.handIn();
+      throw new CrewError('No answer within 60 seconds.');
+    };
+    const { calls } = await carry({ ...p, crew }, { ...action, fresh: true, thread: null });
+    assert.deepEqual([claims, calls], [2, [['start', null], ['stop', 'new']]]);
+    assert.deepEqual([p.task().labels, reworksOn(p.task())], [['task', 'in-review'], []]);
   });
 
   test('a hand-in between the last look and the write: a later tick puts the task back in review', async () => {

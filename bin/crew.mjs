@@ -2305,8 +2305,9 @@ const commands = {
     let decidedOn = null;
     if (flags.rework) {
       // The commit the rework was asked for. While the pull request still points at it, the worker has not pushed.
-      const open = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,closingIssuesReferences']);
-      const pr = open.find((p) => (p.closingIssuesReferences ?? []).some((i) => i.number === n));
+      // Never one from a fork: anyone can open one that says it closes this task, and its head says nothing about the work.
+      const open = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,isCrossRepository,closingIssuesReferences']);
+      const pr = open.find((p) => closesTask({ fork: p.isCrossRepository, closes: (p.closingIssuesReferences ?? []).map((i) => i.number) }, n));
       if (pr) data.sha = pr.headRefOid;
       decidedOn = pr && flags.sha !== undefined ? pr.number : null;
       // A stacked branch asked to merge its dependency's branch again: the dependency's head it was asked to take, so
