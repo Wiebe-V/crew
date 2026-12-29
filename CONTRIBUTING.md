@@ -10,7 +10,7 @@ Open an issue and describe it: what you did, what happened, what you expected. A
 
 You are welcome to open one, and a maintainer will read it. Two things to know first:
 
-- **crew does not run code from forks.** Its reviewer checks out and executes what it reviews, on the maintainer's machine, so a pull request from outside the repository is never reviewed or merged automatically. A maintainer looks at it by hand, and may ask the crew to redo the change from your description instead of merging your branch.
+- **crew does not run code from forks.** Its reviewer checks out what it reviews on the maintainer's machine, where agents have full access, and runs it where the task or the project asks for that. So a pull request from outside the repository is never reviewed or merged automatically. A maintainer looks at it by hand, and may ask the crew to redo the change from your description instead of merging your branch.
 - **Small and explained beats large.** Say what problem the change solves and how you tried it.
 
 ## Working on the code
