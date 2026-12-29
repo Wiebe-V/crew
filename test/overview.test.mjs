@@ -110,6 +110,13 @@ test('a project at its daily cap says when the next task may start', () => {
   assert.match(text([r]), /At its daily cap: 1 task started in the last 24 hours\. The next may start at 2026-01-02 11:00 UTC\./);
 });
 
+test('a project with a daily cap of 0 says that none may start, on the overview and on its board', () => {
+  const config = { maxStartsPerDay: 0 };
+  const words = /At its daily cap: 0 task(s|\(s\)) started in the last 24 hours\. None may start while the cap is 0\./;
+  assert.match(text([row({ issues: [task(1, 'ready')], config })]), words);
+  assert.match(renderBoard({ issues: [task(1, 'ready')], config }).text, words);
+});
+
 test('a project with two questions lists both by title, and the notes for the manager', () => {
   const r = row({ issues: [question(7, 'Which sender address should mails come from?'), question(8, 'May the old export go?')], needsALook: 2 });
   const out = text([r]);
@@ -225,10 +232,10 @@ test('the board shows a job review reserved with no reviewer apart from one bein
 // ---- `crew board`: the whole board, rendered ------------------------------------------------------------------------
 
 /** `crew board` for a made-up board, as the command renders it once it has read GitHub. */
-function renderBoard({ issues = [], prs = [], afterMerge = null }) {
+function renderBoard({ issues = [], prs = [], afterMerge = null, config = {} }) {
   const deps = Object.fromEntries(issues.map((i) => [i.number, { state: 'OPEN' }]));
   const snap = { repo: 'someone/app', now: NOW, issues, prs, deps, runs: {}, releases: {}, jobs: {}, playbook: null, afterMerge, machine: { limits: null, paused: null, starts: [], maxAgents: null, others: [] } };
-  const c = { ...cfg(), source: { from: 'branch', branch: 'main', sha: 'abc1234', at: NOW } };
+  const c = { ...cfg(config), source: { from: 'branch', branch: 'main', sha: 'abc1234', at: NOW } };
   return boardView({ ctx: { slug: 'someone/app', public: false }, cfg: c, snap, p: plan(snap, c), done: [], answered: [], flagged: [], engine: { thread: null }, isProtected: true });
 }
 

@@ -254,6 +254,23 @@ test('a running round counts against the machine\'s limit on agents', () => {
   assert.equal(p.running.agents, 1);
 });
 
+test('of two machines that share the engine, a running round counts on the one that started it', () => {
+  const by = (id, minutes) => ({ runs: [reserved(minutes), recorded(minutes - 1, minutes)].map((r) => ({ ...r, by: id })), done: [] });
+  const issues = [task(1, 'draft'), task(5, 'ready')];
+  const limit = cfg({ maxAgents: 1 });
+  // The usual machine took the engine back while a round of the stand-in runs.
+  const usual = plan(snap({ issues, rounds: by('bbbb', 20), machine: { engine: { id: 'aaaa', place: 'usual', since: ago(10) } } }), limit);
+  assert.equal(usual.running.managerRound, 0);
+  assert.deepEqual(kinds(usual), ['start:5']);
+  // With places to spare it is still the only round.
+  const roomy = plan(snap({ issues, rounds: by('bbbb', 20), machine: { engine: { id: 'aaaa', place: 'usual', since: ago(10) } } }), cfg());
+  assert.deepEqual(kinds(roomy), ['start:5']);
+  // The stand-in took it again while a round from its own earlier turn runs.
+  const standIn = plan(snap({ issues, rounds: by('bbbb', 20), machine: { engine: { id: 'bbbb', place: 'stand-in', since: ago(10) } } }), limit);
+  assert.equal(standIn.running.managerRound, 1);
+  assert.deepEqual(kinds(standIn), []);
+});
+
 test('a round stops counting when it reports done, or when its time limit passes', () => {
   const issues = [task(5, 'ready')];
   const limit = cfg({ maxAgents: 1 });

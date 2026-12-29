@@ -1438,6 +1438,19 @@ test('a start older than 24 hours does not count against the daily cap', () => {
   assert.match(p.notes.join(' '), /daily cap of 2 started tasks \(1 in the last 24 hours\): #2/);
 });
 
+test('a daily cap of 0 starts no task, names no time for the next, and holds nothing else', () => {
+  const issues = [task(1, 'ready'), task(4, 'in-review')];
+  const prs = [pr(22, 4, { review: { state: 'SUCCESS', at: ago(1) } })];
+  const p = plan(snap({ issues, prs }), cfg({ maxStartsPerDay: 0 }));
+  assert.deepEqual(kinds(p), ['merge:4']);
+  assert.equal(p.limits.nextStartAt, null);
+  assert.equal(p.limits.atDailyCap, true);
+  assert.match(p.notes.join(' '), /daily cap of 0 started tasks \(0 in the last 24 hours\): #1;/);
+  // Starts from before the cap was set free no place either, and an empty board plans as well.
+  assert.equal(plan(snap({ issues, machine: { starts: [ago(60)] } }), cfg({ maxStartsPerDay: 0 })).limits.nextStartAt, null);
+  assert.deepEqual(plan(snap(), cfg({ maxStartsPerDay: 0 })).actions, []);
+});
+
 test('a rework is not held by the daily cap', () => {
   const issues = [task(1, 'ready'), task(3, 'in-review')];
   const prs = [pr(10, 3, { review: { state: 'FAILURE', at: ago(1) }, verdicts: [{ result: 'reject' }] })];
