@@ -26,8 +26,8 @@ const task = (number, state) => ({ number, title: `task ${number}`, kind: 'task'
 const question = (number, title) => ({ number, title, kind: 'question', state: null, labels: ['needs-owner'], deps: [], area: [] });
 
 /** A board as lib/snapshot.mjs reads it, run through the real planner, made into a row. */
-function row({ repo = 'someone/app', issues = [], runs = {}, config = {}, machine = {}, record = {}, needsALook = 0 } = {}) {
-  const deps = Object.fromEntries(issues.map((i) => [i.number, { state: 'OPEN' }]));
+function row({ repo = 'someone/app', issues = [], closed = [], runs = {}, config = {}, machine = {}, record = {}, needsALook = 0 } = {}) {
+  const deps = Object.fromEntries([...issues.map((i) => [i.number, { state: 'OPEN' }]), ...closed.map((n) => [n, { state: 'CLOSED' }])]);
   const snap = { repo, now: NOW, issues, prs: [], deps, runs, releases: {}, playbook: null, afterMerge: null, machine: { limits: null, paused: null, starts: [], maxAgents: null, others: [], ...machine } };
   const c = cfg(config);
   return projectRow({ record: { repo, running: { agents: 0, at: ago(10) }, ...record }, cfg: c, snap, p: plan(snap, c), needsALook });
@@ -115,6 +115,16 @@ test('a project with two questions lists both by title, and the notes for the ma
   const out = text([r]);
   assert.match(out, / {2}Waiting on the owner \(2\)\n {4}#7 Which sender address should mails come from\?\n {4}#8 May the old export go\?\n/);
   assert.match(out, / {2}Needs a look: 2 issues with notes for the manager/);
+});
+
+test('a question that still waits for work is not listed as waiting on the owner until that work is done', () => {
+  const waiting = { ...question(7, 'Which of the compared options?'), deps: [5] };
+  const open = row({ issues: [task(5, 'in-progress'), waiting] });
+  assert.deepEqual(open.questions, []);
+  assert.match(text([open]), / {2}Nothing waits on the owner\./);
+  assert.doesNotMatch(text([open]), /#7/);
+  const done = row({ issues: [waiting], closed: [5] });
+  assert.match(text([done]), / {2}Waiting on the owner \(1\)\n {4}#7 Which of the compared options\?/);
 });
 
 test('a project whose engine never ticked here says so', () => {
@@ -230,6 +240,36 @@ test('the board shows a task labelled in review with no open pull request, says 
   ]);
   assert.match(text, /^In review \(2\)\n {2}#7 task 7 · in review, but no open pull request · the engine releases it to ready\n {2}#8 task 8 · PR #20 waiting for a reviewer$/m);
   assert.doesNotMatch(text, /PR #\?/);
+});
+
+test('the board shows a task\'s and a mission\'s own pull request, not a newer one from a fork that names it', () => {
+  const approved = { review: { state: 'SUCCESS', at: ago(1) } };
+  const mission = { ...task(2, 'in-review'), mission: true, labels: ['task', 'mission', 'in-review'] };
+  const prs = [pr(21, 2, { fork: true }), pr(11, 1, { fork: true }), pr(20, 2, approved), pr(10, 1, approved)];
+  const { board, text } = renderBoard({ issues: [task(1, 'in-review'), mission], prs });
+  assert.match(text, /^ {2}#1 task 1 · PR #10 approved$/m);
+  assert.equal(board.missions[0].pullRequest, 20);
+  assert.doesNotMatch(text.split('\nNotes\n')[0], /PR #[12]1/);
+});
+
+test('the board takes no pull request from a fork for the work of a task that has none of its own', () => {
+  const prs = [pr(11, 1, { fork: true }), pr(12, 2, { fork: true }), pr(13, 3, { fork: true })];
+  const { board, text } = renderBoard({ issues: [task(1, 'in-progress'), task(2, 'in-review'), task(3, 'ready')], prs });
+  assert.equal([...board.working, ...board.reserved].find((t) => t.number === 1).pullRequest ?? null, null);
+  assert.doesNotMatch(text, /reworking/);
+  assert.match(text, /^ {2}#2 task 2 · in review, but no open pull request/m);
+  assert.deepEqual(board.ready.map((t) => t.number), [3]);
+});
+
+test('a draft pull request left behind that does not close its task leaves the task under ready or drafts', () => {
+  const left = (number, issue) => pr(number, issue, { isDraft: true, issues: [issue], closes: [] });
+  const issues = [task(1, 'ready'), task(2, 'draft')];
+  const { board } = renderBoard({ issues, prs: [left(10, 1), left(11, 2)] });
+  assert.deepEqual([board.ready, board.drafts, board.inReview].map((l) => l.map((t) => t.number)), [[1], [2], []]);
+  // One that does close it is its work, also behind a draft left earlier.
+  const closing = renderBoard({ issues, prs: [left(10, 1), pr(12, 1, { issues: [1], closes: [1] }), pr(13, 2, { isDraft: true, issues: [2], closes: [2] })] }).board;
+  assert.deepEqual(closing.inReview.map((t) => [t.number, t.pullRequest]), [[1, 12], [2, 13]]);
+  assert.deepEqual([closing.ready, closing.drafts], [[], []]);
 });
 
 test('the board shows the review a task asks for, on every task whose body it reads', () => {
