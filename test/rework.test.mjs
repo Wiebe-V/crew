@@ -51,9 +51,9 @@ function project(run = {}) {
     task: () => read().issues[0],
     next: async () => JSON.parse(await crew(['next'])),
     // What `crew submit` leaves on the board for a new commit.
-    handIn: () => change((task, pr) => {
+    handIn: (minutes = 0) => change((task, pr) => {
       Object.assign(pr, { headRefOid: B, statusCheckRollup: [] });
-      pr.comments.push(said('handed-in', { sha: B }, 0));
+      pr.comments.push(said('handed-in', { sha: B }, minutes));
       task.labels = ['task', 'in-review'];
     }),
   };
@@ -121,7 +121,7 @@ describe('a rework planned on one commit, with another handed in before it start
     const [action] = (await p.next()).actions;
     await carry(p, action);
     // The hand-in's own label came first, and that of the rework over it.
-    p.handIn();
+    p.handIn(3);
     p.change((task) => (task.labels = ['task', 'in-progress']));
     const later = await p.next();
     assert.deepEqual(p.task().labels, ['task', 'in-review']);
@@ -173,6 +173,7 @@ test('only a hand-in that came after the rework was decided puts a task back in 
   };
   assert.equal(of(rework(B), [{ sha: A, at: ago(11) }]), 'in-review', 'whatever the clocks say, another commit came later');
   assert.equal(of(rework(A), [{ sha: A, at: ago(5) }]), 'in-review', 'the same commit, handed in again');
+  assert.equal(of(rework(B), [{ sha: A, at: ago(1) }]), null, 'its own command may be about to set the label');
   assert.equal(of(rework(A), [{ sha: A, at: ago(30) }]), null, 'the hand-in the verdict was on');
   assert.equal(of(rework(B), []), null, 'pushed and not handed in');
   assert.equal(of(rework(B), [{ sha: B, at: ago(5) }]), null, 'pushed more since');
