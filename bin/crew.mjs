@@ -25,7 +25,7 @@ import { authorsOf, markedIssue, markedLists, peopleOf } from '../lib/writers.mj
 import { choreBody, choreToFile } from '../lib/chores.mjs';
 import { BEYOND_WORKER, CRITERIA_ADVICE, criteriaProblems, filedAs } from '../lib/criteria.mjs';
 import { outdatedHere, someFiles } from '../lib/outdated.mjs';
-import { refuseInProgress, writeClaim } from '../lib/claim.mjs';
+import { refuseInProgress, refuseMovedOn, writeClaim } from '../lib/claim.mjs';
 import { fixMainTask, noteComment, queueAfterMerge, wholeNote } from '../lib/after-merge.mjs';
 import { updateOnce } from '../lib/update-branch.mjs';
 import { giveVerdict, mergeIfApproved, verdictStatus } from '../lib/verdict.mjs';
@@ -1658,7 +1658,7 @@ const commands = {
     const role = pos[0];
     // A brief about one task or one pull request reads only those, the playbook and the counters; that of the
     // after-merge steps the last two; the inbox and a manager round read the board.
-    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|outdated|checks|waited|restack|stack-merged] | rework --job <issue> | inbox | decide <question...> | after-merge [--sha S] | round | hunter; with --start, the short message that starts the agent instead of its brief';
+    const usage = 'Usage: crew brief worker <issue> [--also 13,14] | reviewer <pr> | reviewer --job <issue> | rework <pr> [--reason review|conflict|outdated|checks|waited|restack|stack-merged] [--sha S] | rework --job <issue> | inbox | decide <question...> | after-merge [--sha S] | round | hunter; with --start, the short message that starts the agent instead of its brief';
     if (!['worker', 'reviewer', 'rework', 'inbox', 'decide', 'after-merge', 'round', 'hunter'].includes(role)) throw new CrewError(usage);
     const jobN = jobFlag(flags);
     const onJob = jobN != null && (role === 'reviewer' || role === 'rework');
@@ -1773,6 +1773,11 @@ const commands = {
       const stack = stackOf(own.runs[task.number]);
       const stackState = stack ? prStateOf(ctx, stack.pr) : null;
       return give(starts.reviewer(ctx, pr), reviewerBrief(ctx, cfg, own, pr, task, others, { stackState }), { run: { role, pr: n, run: reserved(pr.reviewRuns, role) } });
+    }
+    // The commit goes to the engine only, not into the command its message names: the worker may read its brief again after a push.
+    if (role === 'rework') {
+      if (flags.start && flags.sha !== undefined) refuseMovedOn(ctx, n, flags.sha);
+      given.sha = null;
     }
     if (role === 'rework') return give((builtInChat(own, task) ? starts.chatRework : starts.rework)(ctx, pr), reworkBrief(ctx, cfg, own, pr, task, given.reason ?? 'review', others), { run: { role, pr: n, issue: task.number } });
     throw new CrewError(usage);
@@ -2297,11 +2302,14 @@ const commands = {
       if (!fresh) throw new CrewError('--stack-on goes with the first `crew claim` of a start only, the one that reserves the task.');
       data.stackOn = stackTarget(ctx, n, parseFields(issue.body, ctx.slug).deps, number(flags['stack-on'], 'a pull request number'));
     }
+    let decidedOn = null;
     if (flags.rework) {
       // The commit the rework was asked for. While the pull request still points at it, the worker has not pushed.
-      const open = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,closingIssuesReferences']);
-      const pr = open.find((p) => (p.closingIssuesReferences ?? []).some((i) => i.number === n));
+      // Never one from a fork: anyone can open one that says it closes this task, and its head says nothing about the work.
+      const open = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,isCrossRepository,closingIssuesReferences']);
+      const pr = open.find((p) => closesTask({ fork: p.isCrossRepository, closes: (p.closingIssuesReferences ?? []).map((i) => i.number) }, n));
       if (pr) data.sha = pr.headRefOid;
+      decidedOn = pr && flags.sha !== undefined ? pr.number : null;
       // A stacked branch asked to merge its dependency's branch again: the dependency's head it was asked to take, so
       // the planner does not ask again for the same commit (lib/plan.mjs, "stacking").
       const stack = flags.reason === RESTACK ? stackOf(readMarkers(issue.comments, 'run')) : null;
@@ -2314,6 +2322,8 @@ const commands = {
       (also.length ? ` Together with ${also.map((m) => `#${m}`).join(', ')}.` : '') +
       (data.stackOn ? ` On the branch of pull request #${data.stackOn.pr} (task #${data.stackOn.issue}, in review); it merges only after #${data.stackOn.pr} has merged.` : '');
     const given = data.numbers ? ` Numbers given: ${numbersText(data.numbers)}.` : '';
+    // Last of all before the writes: the worker may have handed in since the rework was planned.
+    if (decidedOn) data.sha = refuseMovedOn(ctx, decidedOn, flags.sha);
     // The marker first, the label second (lib/claim.mjs): a label without a marker would hold a slot with no worker
     // behind it. A rework leaves the others in review: their pull request is open, and only its lead goes back to work.
     writeClaim(ctx, {
@@ -3859,11 +3869,13 @@ Manager
   steer <issue> --body-file F | --text "..."   new directions for the worker on a task
 
 Engine
-  brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] | inbox | after-merge [--sha S] | round | hunter | decide <question...>
+  brief worker <issue> [--also 13,14] | reviewer <pr> | rework <pr> [--reason ...] [--sha S] | inbox | after-merge [--sha S] | round | hunter | decide <question...>
   brief reviewer --job <issue> | rework --job <issue>
   brief ... --start                           any of these: the short message to start the agent with; it names the command
                                               that prints the brief
-  claim <issue> [--also 13,14] [--stack-on <pr>] [--ref R --thread T] [--rework --reason R] [--host <name>]
+  claim <issue> [--also 13,14] [--stack-on <pr>] [--ref R --thread T] [--rework --reason R [--sha S]] [--host <name>]
+                                              --sha (also on brief rework --start): the commit the rework was decided on;
+                                              refused when the pull request has another head by now
                                               --host (also on review-start and round start): the agent is on that machine
   release <issue> --reason "..." [--block] [--no-worker] [--also 13,14] [--lost [--rework]]
                                               --lost (also on review-clear): its agent's machine is away. No failed attempt,

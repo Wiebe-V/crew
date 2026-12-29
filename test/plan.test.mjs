@@ -210,7 +210,7 @@ test('a pull request that conflicts goes back to its worker before any review, w
   const issues = [task(1, 'in-review')];
   for (const over of [{}, { review: { state: 'ERROR', at: ago(1) } }, { checks: [{ name: 'ci', state: 'pending' }] }]) {
     const p = plan(snap({ issues, prs: [pr(10, 1, { mergeable: 'CONFLICTING', ...over })], runs: written }), cfg({ requiredChecks: over.checks ? ['ci'] : [] }));
-    assert.deepEqual(p.actions, [{ do: 'rework', pr: 10, issue: 1, title: 'task 1', reason: 'conflict', thread: 'T1' }]);
+    assert.deepEqual(p.actions, [{ do: 'rework', pr: 10, issue: 1, title: 'task 1', reason: 'conflict', thread: 'T1', sha: 'sha10' }]);
   }
 });
 
@@ -365,7 +365,7 @@ test('approved but GitHub has not computed mergeability: wait', () => {
 
 test('a rejected pull request goes back to the worker that wrote it', () => {
   const p = plan(snap({ issues: [task(1, 'in-review')], prs: [pr(10, 1, { review: { state: 'FAILURE', at: ago(1) }, verdicts: [{ result: 'reject' }] })], runs: { 1: [{ role: 'worker', thread: 'T1', at: ago(60) }] } }), cfg());
-  assert.deepEqual(p.actions, [{ do: 'rework', pr: 10, issue: 1, title: 'task 1', reason: 'review', round: 1, thread: 'T1' }]);
+  assert.deepEqual(p.actions, [{ do: 'rework', pr: 10, issue: 1, title: 'task 1', reason: 'review', round: 1, thread: 'T1', sha: 'sha10' }]);
 });
 
 test('while a rework is under way on the rejected commit, nothing is sent again', () => {
@@ -407,7 +407,7 @@ test('a pull request handed in again on the rejected commit gets a new review of
 });
 
 test('a reject on the head commit with no newer hand-in still plans a rework', () => {
-  const rework = { do: 'rework', pr: 10, issue: 1, title: 'task 1', reason: 'review', round: 1, thread: null };
+  const rework = { do: 'rework', pr: 10, issue: 1, title: 'task 1', reason: 'review', round: 1, thread: null, sha: 'sha10' };
   for (const handIns of [[], [{ sha: 'sha10', at: ago(40) }], [{ sha: 'older', at: ago(5) }]]) {
     const p = plan(snap({ issues: [task(1, 'in-review')], prs: [rejected({ handIns })] }), cfg());
     assert.deepEqual(p.actions, [rework], JSON.stringify(handIns));
@@ -425,7 +425,7 @@ test('rejects of reviews on the same commit keep counting towards maxReviewRound
   // Rejected twice on the commit, handed in again after each: reviewed a third time.
   assert.equal(on([reject(50), reject(30)], [{ sha: 'sha10', at: ago(40) }, { sha: 'sha10', at: ago(20) }]).actions[0].do, 'review');
   // Rejected again after the second hand-in: sent back with round 2.
-  assert.deepEqual(on([reject(50), reject(30)], [{ sha: 'sha10', at: ago(40) }]).actions[0], { do: 'rework', pr: 10, issue: 1, title: 'task 1', reason: 'review', round: 2, thread: null });
+  assert.deepEqual(on([reject(50), reject(30)], [{ sha: 'sha10', at: ago(40) }]).actions[0], { do: 'rework', pr: 10, issue: 1, title: 'task 1', reason: 'review', round: 2, thread: null, sha: 'sha10' });
   // The third reject escalates, even with a hand-in after it.
   const third = on([reject(50), reject(30), reject(10)], [{ sha: 'sha10', at: ago(40) }, { sha: 'sha10', at: ago(20) }, { sha: 'sha10', at: ago(5) }]);
   assert.equal(third.actions[0].do, 'escalate');
@@ -1684,7 +1684,7 @@ test('a review and a merge of a pull request that covers several tasks name ever
 test('a rework of a pull request that covers several tasks names every one of them', () => {
   const runs = { 12: [{ role: 'worker', also: [13, 14], thread: 'T1', at: ago(60) }] };
   const p = plan(snap({ issues: inReview(), runs, prs: [group({ review: { state: 'FAILURE', at: ago(1) }, verdicts: [{ result: 'reject' }] })] }), cfg());
-  assert.deepEqual(p.actions, [{ do: 'rework', pr: 20, issue: 12, title: 'task 12', also: [13, 14], reason: 'review', round: 1, thread: 'T1' }]);
+  assert.deepEqual(p.actions, [{ do: 'rework', pr: 20, issue: 12, title: 'task 12', also: [13, 14], reason: 'review', round: 1, thread: 'T1', sha: 'sha20' }]);
   // While the lead is reworked, the others stay in review and count as no worker.
   const busy = plan(snap({ issues: [task(12, 'in-progress'), task(13, 'in-review'), task(14, 'in-review')], runs: { 12: [...runs[12], { role: 'rework', sha: 'sha20', thread: 'T1', at: ago(5) }] }, prs: [group({ review: { state: 'FAILURE', at: ago(6) }, verdicts: [{ result: 'reject' }] })] }), cfg());
   assert.deepEqual(kinds(busy), []);
