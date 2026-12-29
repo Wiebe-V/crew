@@ -8,6 +8,8 @@
   "workerTimeoutMinutes": 120,
   "reviewTimeoutMinutes": 60,
   "heartbeatMinutes": 30,
+  "huntBugs": true,
+  "maxHuntsPerDay": 6,
   "checks": [
     "npm test"
   ],
