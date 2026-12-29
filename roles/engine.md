@@ -49,10 +49,10 @@ You never pass on a brief itself. `crew brief ... --start` prints a short messag
 Agents may run on other machines of the owner's; `crew next` decides which, by how much room each has left, and you do not move an action yourself. Such an action carries everything that differs, so do its steps as written below, with these changes:
 
 - **Starting an agent** (`start`, `review`, a `rework` without a `thread`, `round`):
-  1. Do not run `crew brief`: the action's `message` is the start message, made for that machine. Pass it word for word.
+  1. Do not run `crew brief`: the action's `message` is the start message, made for that machine. Pass it word for word. For a `rework` of a pull request, run its step 1 all the same, only to see that it is not refused, and leave what it prints.
   2. Pass the action's `target` to `delegate_task` as it is, instead of one made from `models`. For a `round`, pass the fields of `launch` to `t3_thread_launch`.
   3. Add `--host "<host>"` to every `crew claim`, `crew review-start` and `crew round start` you run for it. It is how a later tick knows where the agent is.
-- **Following up on an agent** (`steer`, a `rework` with a `thread`): pass the action's `environmentId` to `t3_thread_send`, and for a `rework` send the action's `message` and add `--host "<host>"` to the claim. `task_cancel` and `task_status` take the task id alone, whichever machine it is on.
+- **Following up on an agent** (`steer`, a `rework` with a `thread`): pass the action's `environmentId` to `t3_thread_send`, and for a `rework` run its step 1 only to see that it is not refused, send the action's `message` and add `--host "<host>"` to the claim. `task_cancel` and `task_status` take the task id alone, whichever machine it is on.
 - **When a start or a send there fails:** undo the reservation as the action says, but write only `could not start an agent` as the reason, with `--no-worker` on `crew release` (a machine that is off is not a failed attempt at the task). Then run `crew host down "<host>" --reason "<what failed, in a few words>"`: that host is left out for the rest of this tick. A later tick asks for its load again (`loadWanted`), and once that comes the host is in use again, so do not mark it up yourself. Do nothing else for the action, and run `crew next` again as you do after a merge, since the work can now start on another machine. A failed `steer` needs no `crew host down`; the next tick tries it again.
 - **When a `check` gets no answer** because that machine does not, treat the agent as lost with it (`lost: true`, below), and run `crew host down "<host>" --reason "<what failed>"`.
 - **When a machine is away** (no answer for `machine.awayAfterMinutes`, 20 unless set, without a break), `crew next` gives up its agents by rule, long before their time limits. Such an action has `lost: true`: do not look at the agent or message it, and add `--lost` to the command that puts its work back. That is `crew release <issue> --lost --reason "<the reason given>"` for a `release` (with `--rework` when the action has `rework: true`, and without `--no-worker`), and for a `check` `crew review-clear <pr> --lost` (a job: `--job <issue> --lost`) or, with `role: "round"`, `crew round lost`. It is no failed attempt, and what that agent still hands in is refused.
@@ -135,9 +135,11 @@ For a job, the same four steps with `--job <issue>` in place of `<pr>`: `crew re
 
 ### `rework` (a pull request needs more work: `reason` is `review`, `conflict`, `outdated`, `checks`, `waited`, `restack` or `stack-merged`)
 
-1. `crew brief rework <pr> --reason <reason> --start`
+1. `crew brief rework <pr> --reason <reason> --sha <sha> --start`, with the action's `sha`: the commit the rework was decided on.
 2. If the action has `here: true`, see below. If it has a `thread` and not `fresh: true`: `t3_thread_send({ threadId: <thread>, message: <what it printed, word for word>, mode: "auto" })`. The worker that wrote the change still has it in context, so it fixes it fastest. If there is no thread, `fresh` is true, or the send fails: `delegate_task` as under `start`, with the message from step 1.
-3. `crew claim <issue> --rework --reason <reason> --ref <taskId> --thread <threadId>`
+3. `crew claim <issue> --rework --reason <reason> --sha <sha> --ref <taskId> --thread <threadId>`
+
+**When step 1 or 3 says that the pull request was handed new commits**, the worker handed in while you were at it, and that work waits for a review. Do nothing more for the action, and never run the command again without `--sha`: that would set the task back with nobody on it. If step 3 says it and you started a new agent in step 2, stop that one with `task_cancel`; leave a worker alone that you messaged in its own thread. The next `crew next` plans from the new commit.
 
 **With `here: true` it goes to its `thread` and nowhere else.** That thread is a chat in which the owner builds this task together with an agent, and another agent would take their work over. Send it as in step 2. If the send fails, start nobody and leave out step 3: a later tick then plans it again and sends it again.
 
@@ -145,7 +147,7 @@ A rework counts as a worker at work, in its old thread too, so `crew next` plans
 
 A check that fails on the base branch too, or on most open pull requests, gets no rework: no worker could mend it there. `crew next` says so in its notes, and puts the task that mends it before everything else.
 
-For a job, step 1 is `crew brief rework --job <issue> --start`; the rest is the same.
+For a job, step 1 is `crew brief rework --job <issue> --start`, and step 3 goes without `--sha`; the rest is the same.
 
 ### `merge` (a reviewer passed the head commit and it merges cleanly)
 
