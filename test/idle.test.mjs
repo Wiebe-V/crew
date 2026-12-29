@@ -381,6 +381,13 @@ describe('hunts for bugs', () => {
     assert.deepEqual(partsOf([]), []);
   });
 
+  test('the lock files of package managers are left out, and code named after a lock is not', () => {
+    const kept = (...paths) => filesIn({ tree: paths.map((path) => ({ path, size: 1000, sha: '1', type: 'blob' })) }).map((f) => f.path);
+    const code = ['lib/engine-lock.mjs', 'testing/clock.mjs', 'src/block.ts', 'bin/with-lock'];
+    assert.deepEqual(kept(...code), code);
+    assert.deepEqual(kept('package-lock.json', 'yarn.lock', 'web/pnpm-lock.yaml', 'pnpm-lock.yaml', 'Cargo.lock', 'bun.lockb', '.terraform.lock.hcl'), []);
+  });
+
   test('the next part: what changed before what did not, and of those the one looked at longest ago', () => {
     const part = (name, sha = '1') => ({ name, files: [{ path: `${name}x`, sha: sha.repeat(40) }] });
     const [a, b, c] = [part('a/'), part('b/'), part('c/')];
@@ -430,7 +437,8 @@ describe('hunts for bugs', () => {
     assert.equal(parseFields(idleText('## Goal\n\nx\n\n---\nDepends on: none\nArea: api')).idle, true);
     assert.equal(idleText('Idle: yes'), 'Idle: yes');
     assert.equal(namesPlace('see `src/app/[id]/page.tsx:12`'), true);
-    assert.equal(namesPlace('at 12:30'), false);
+    for (const place of ['docker/Dockerfile:3', 'Dockerfile:3', 'Makefile:12', '.gitignore:4', '- [ ] (`docker/.env:1`)', './gradlew:7']) assert.equal(namesPlace(place), true, place);
+    for (const none of ['at 12:30', 'localhost:3000', 'http://localhost:3000', 'on 24/12:30']) assert.equal(namesPlace(none), false, none);
   });
 });
 
