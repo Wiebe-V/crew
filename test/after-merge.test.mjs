@@ -136,3 +136,41 @@ test('a very long note is linked to, a short one makes no comment, and a cut one
   // The steps ran again since, with another result: the older note is not the one the status speaks of.
   assert.equal(wholeNote({ sha, note: 'something else', comments: [{ id: 1, body: noteComment({ sha, note: long, at: 'x' }), createdAt: 'x', authorAssociation: 'OWNER' }] }), null);
 });
+
+test('a long note that quotes an HTML comment is found by its status, and the fix task holds its end', () => {
+  const sha = 'c'.repeat(40);
+  // The second quote is where the status is cut: a zero-width space counted as a character would move that place.
+  for (const gap of [40, 90, 91, 92, 93, 94, 95]) {
+    const note = `npm test: expected "<!-- start -->", got "" ${'x'.repeat(gap)}<!-- end --> ${'y'.repeat(60)}\n\nnpm run lint: unused variable`;
+    const { status, whole } = kept(sha, note);
+    assert.ok(status.includes('<!-- start -->') && status.endsWith('…'));
+    assert.equal(whole?.id, 7, `gap ${gap}`);
+    assert.ok(!whole.text.includes('<!--'));
+    const t = fixMainTask({ base: 'main', sha, note: status, whole: { ...whole, url: 'https://example.test/1#issuecomment-7' } });
+    assert.ok(t.body.includes('npm run lint: unused variable'));
+    assert.equal(t.body.split('<!--').length, 2);
+    assert.equal(keyOf(t.body), fixMainKey(sha));
+    // A note that was copied from a text already made inert is found too.
+    assert.equal(kept(sha, note.replace('<!--', '<\u200b!--')).whole?.id, 7);
+  }
+});
+
+test('a short note that quotes the opening of an HTML comment hides nothing of the fix task', () => {
+  const sha = 'c'.repeat(40);
+  const t = fixMainTask({ base: 'main', sha, note: 'npm test: no "<!--" in the page' });
+  assert.equal(t.body.split('<!--').length, 2);
+  assert.ok(t.body.includes('npm test: no "<\u200b!--" in the page'));
+  assert.equal(keyOf(t.body), fixMainKey(sha));
+  assert.deepEqual(briefProblems(t.body), []);
+});
+
+test('the note of an earlier run with another result is not taken for the one the status speaks of', () => {
+  const sha = 'c'.repeat(40);
+  const early = `npm test: expected "<!-- start -->", got "" ${'x'.repeat(200)}`;
+  const older = [{ id: 1, body: noteComment({ sha, note: early, at: 'x' }), createdAt: 'x', authorAssociation: 'OWNER' }];
+  const statusOf = (note) => afterMergeResultStatus('broken', note).description.replace(/^broken: /, '');
+  assert.equal(wholeNote({ sha, note: statusOf(early), comments: older })?.id, 1);
+  assert.equal(wholeNote({ sha, note: statusOf(early.replace('got ""', 'got "a"')), comments: older }), null);
+  // Short enough for the status, so it is whole there, also when the older note begins with the same words.
+  for (const note of ['npm test: expected "<!-- start -->"', 'npm test: expected…', '', null]) assert.equal(wholeNote({ sha, note, comments: older }), null);
+});
