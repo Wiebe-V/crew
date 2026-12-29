@@ -38,7 +38,7 @@ import { leaveWake, takeWake } from '../lib/wake.mjs';
 import { handInsSince } from '../lib/handed-in.mjs';
 import { examineApp } from '../lib/app.mjs';
 import { actsAsApp, repoOf, signIn } from '../lib/identity.mjs';
-import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_CREW, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, branchFor, briefCommand, builderFacts, builtInChat, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, hunterBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief, nextStep } from '../lib/briefs.mjs';
+import { BOOT_PROMPT, CREW, HOMEPAGE, KIT, STABLE_KIT, TICK_PROMPT, TICK_VERSION, afterMergeBrief, branchFor, briefCommand, builderFacts, builtInChat, roundBrief, engineThreadTitle, inboxBrief, jobBrief, jobReviewerBrief, jobReworkBrief, decideBrief, hunterBrief, reviewerBrief, reworkBrief, scheduleStep, startMessage, starts, wakeStep, withHostMessages, workerBrief, nextStep } from '../lib/briefs.mjs';
 import { findPrivate, isPublic, makeOutgoingGuard, privateTerms } from '../lib/guard.mjs';
 import { HOME, cleanupIsOff, engineId, forgetLost, forgetSnapshot, giveBackPlace, giveBackTaken, keepFolderAsIs, listStates, machineApps, machineAutoUpgrade, machineDecideAfter, machineDefaults, machineHelperModel, machineHosts, machineLoad, markHost, machinePlaybookPath, machineProject, machineSandbox, machineWorkerKeys, leaveHost, noteLost, projectApp, projectNames, setMachineProject, privateTermsPath, pruneAnswers, readLimits, readMachinePlaybook, readRecords, readState as readProjectState, recordPlaced, recordRunning, recordStart, runningCounts, saveLoads, usePlace, withoutTaken, writeMachinePlaybook, workerKeyFile, writeState } from '../lib/state.mjs';
 import { readWorkerKey, runWithKey, useWorkerKey, withWorkerKey } from '../lib/worker-key.mjs';
@@ -117,13 +117,15 @@ function readText(flags, key = 'body-file', required = true) {
 /**
  * Issues (or pull requests) by number, each with all its comments, those with whether their author may write, and
  * `stranger` when the text is by someone without write access. Who edited them last is asked once for all of them.
- * `talk(row)`: whether the comments of this one are wanted.
+ * `talk(row)`: whether the comments of this one are wanted. A number that does not exist is refused, or with
+ * `skipMissing` left out.
  */
-function viewIssues(ctx, numbers, talk = () => true) {
+function viewIssues(ctx, numbers, { talk = () => true, skipMissing = false } = {}) {
   const q = asker(ctx.slug);
   const foreign = Boolean(ctx.foreign);
-  const rows = numbers.map((n) => {
+  const rows = numbers.flatMap((n) => {
     const row = walk(oneRow(q, ctx.slug, n));
+    if (!row && skipMissing) return [];
     if (!row) throw new CrewError(`GitHub did not return #${n} of ${ctx.slug}.`);
     return row;
   });
@@ -1590,7 +1592,7 @@ const commands = {
     if (deps.length) {
       out.push('--- Depends on ---');
       // Its answer is in the comments of a decision; those of any other issue say nothing here.
-      const near = new Map(viewIssues(ctx, deps.filter((d) => !isOutside(d)), (row) => labelNames(row).includes('decision')).map((i) => [i.number, i]));
+      const near = new Map(viewIssues(ctx, deps.filter((d) => !isOutside(d)), { talk: (row) => labelNames(row).includes('decision'), skipMissing: true }).map((i) => [i.number, i]));
       for (const d of deps) {
         let dep;
         if (isOutside(d)) {
@@ -1604,6 +1606,11 @@ const commands = {
             continue;
           }
         } else dep = near.get(d);
+        // The task waits for it all the same, and whoever has to mend its `Depends on:` line reads it here.
+        if (!dep) {
+          out.push(`#${d} · does not exist`);
+          continue;
+        }
         out.push(`${isOutside(d) ? d : `#${dep.number}`} ${dep.stranger ? NO_TITLE : dep.title} · ${dep.state.toLowerCase()}`);
         const isDecision = labelNames(dep).includes('decision');
         if (isDecision) {
