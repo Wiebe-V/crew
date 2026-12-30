@@ -4,7 +4,7 @@ import { LimitError } from '../lib/limits.mjs';
 import { DEFAULT_CONFIG } from '../lib/model.mjs';
 import { plan } from '../lib/plan.mjs';
 import { CrewError } from '../lib/sh.mjs';
-import { STATUSES, SYNC_EVERY_MS, boardChanges, boardOrder, missingOptions, moveTarget, parseProjectRef, savedOrder, statusOf, syncBeforePlan, syncDue, withNote } from '../lib/project.mjs';
+import { STATUSES, SYNC_EVERY_MS, boardChanges, boardOrder, createBoard, linkRepo, missingOptions, moveCard, moveTarget, parseProjectRef, savedOrder, statusOf, syncBeforePlan, syncDue, withNote } from '../lib/project.mjs';
 
 const REPO = 'acme/tools';
 const issue = (number, labels, state = 'OPEN') => ({ id: `I_${number}`, number, labels: labels.map((name) => ({ name })), state });
@@ -268,4 +268,59 @@ test('moving a card that is not on the board, or next to itself, says what to do
   // Another repository's #7 is not this repository's #7.
   assert.throws(() => moveTarget(REPO, items, 1, { before: 7 }), /#7 is not on the board yet/);
   assert.throws(() => moveTarget(REPO, items, 1, { after: 1 }), /next to itself/);
+});
+
+// ---- what GitHub refuses ------------------------------------------------------------------------------------------
+
+/**
+ * GitHub in place of `gh`: answers each request with the first of `answers` whose key is in the document, as `gh` does:
+ * the body on stdout, and exit code 1 when it holds errors. `sent` keeps the documents.
+ */
+function github(answers, sent = []) {
+  const run = (cmd, args, { input }) => {
+    const { query } = JSON.parse(input);
+    sent.push(query);
+    const key = Object.keys(answers).find((k) => query.includes(k));
+    assert.ok(key, `unexpected request: ${query}`);
+    const { errors } = answers[key];
+    return { status: errors ? 1 : 0, stdout: JSON.stringify(answers[key]), stderr: errors ? `gh: ${errors[0].message}` : '' };
+  };
+  return { run, sent };
+}
+const NO = 'acme does not have permission to do this.';
+const refusal = (field) => ({ data: { [field]: null }, errors: [{ type: 'FORBIDDEN', path: [field], message: NO }] });
+const BOARD = { id: 'PVT_1', number: 7, title: 'Board', url: 'https://example.test/projects/7', public: false, field: { id: 'F_1', options: [{ id: 'o1', name: 'Done' }] }, repositories: { nodes: [] } };
+const READS = {
+  'projectV2(number': { data: { repositoryOwner: { projectV2: BOARD } } },
+  'items(first': { data: { node: { items: { pageInfo: { hasNextPage: false }, nodes: [1, 2].map((number) => ({ id: `PVTI_${number}`, type: 'ISSUE', content: { number, state: 'OPEN', repository: { nameWithOwner: REPO } }, fieldValueByName: { name: 'Ready' } })) } } } },
+  viewer: { data: { viewer: { id: 'U_1', login: 'acme' }, repository: { id: 'R_1' } } },
+};
+const saysNo = (e) => e instanceof CrewError && e.message.includes('acme does not have permission to do this');
+
+test('a card GitHub refuses to move is an error with its reason, not a move', () => {
+  const move = (answer) => moveCard(PROJECT, REPO, 2, { top: true }, github({ updateProjectV2ItemPosition: answer, ...READS }));
+  assert.throws(() => move(refusal('updateProjectV2ItemPosition')), (e) => saysNo(e) && /#2/.test(e.message));
+  // A move that works answers with a result that holds nothing.
+  assert.equal(move({ data: { updateProjectV2ItemPosition: { clientMutationId: null } } }).moved, 2);
+});
+
+test('a repository GitHub refuses to link is an error with its reason', () => {
+  const link = (answer) => linkRepo({ id: 'PVT_1' }, 'R_1', github({ linkProjectV2ToRepository: answer }));
+  assert.throws(() => link(refusal('linkProjectV2ToRepository')), saysNo);
+  link({ data: { linkProjectV2ToRepository: { repository: { id: 'R_1' } } } });
+});
+
+test('a project GitHub refuses to create is an error with its reason', () => {
+  const gh = github({ createProjectV2: refusal('createProjectV2'), ...READS });
+  assert.throws(() => createBoard(REPO, 'Board', gh), saysNo);
+  assert.equal(gh.sent.length, 2, 'nothing is asked after the refusal');
+});
+
+test('a project whose status options are refused is named, so that nobody makes a second one', () => {
+  const create = (answer) => createBoard(REPO, 'Board', github({ createProjectV2: { data: { createProjectV2: { projectV2: BOARD } } }, updateProjectV2Field: answer, ...READS }));
+  const named = (e) => saysNo(e) && /acme\/7 was made/.test(e.message);
+  assert.throws(() => create(refusal('updateProjectV2Field')), named);
+  // GitHub gives no `data` at all when it does not take what was sent.
+  assert.throws(() => create({ errors: [{ message: NO }] }), named);
+  assert.equal(create({ data: { updateProjectV2Field: { projectV2Field: { id: 'F_1' } } } }).number, 7);
 });
