@@ -563,6 +563,45 @@ describe('the commands', { concurrency: 3 }, () => {
     assert.ok(readdirSync(tree).includes('new.txt'));
   });
 
+  describe('a question a worker stopped on, answered, and the task claimed again', () => {
+    const branches = { 'refs/heads/t/12-mend-it': 'e'.repeat(40) };
+    const anew = /Work on a new branch named `t\/12-mend-it`, made from `origin\/main`/;
+    /** The brief of the worker that starts after the answer. */
+    const briefAfter = async (state, comments, more) => {
+      const m = machine({ config: {}, issues: [issue(12, 'Mend it', ['task', state], { comments })], ...more });
+      const { question } = JSON.parse(await m.okay('ask', '--title', 'Which word?', '--text', 'Red or blue?', '--blocks', '12'));
+      const task = m.now().issues.find((i) => i.number === 12);
+      assert.deepEqual([task.labels.sort(), parseFields(task.body).deps], [['ready', 'task'], [question]]);
+      await m.okay('answer', String(question), '--text', 'Red.');
+      await m.okay('claim', '12');
+      return m.okay('brief', 'worker', '12');
+    };
+    const worked = () => [said('run', { role: 'worker' }, 20), said('run', { role: 'worker', ref: 'R', thread: 'T' }, 19)];
+
+    test('the next goes on with the branch it pushed, and is told why', async () => {
+      const brief = await briefAfter('in-progress', worked(), { branches });
+      assert.match(brief, /Go on with the branch `t\/12-mend-it`.*pushed it before it stopped to ask the owner something/);
+      assert.doesNotMatch(brief, anew);
+    });
+
+    test('without a branch on GitHub the next makes a new one', async () => {
+      const brief = await briefAfter('in-progress', worked(), {});
+      assert.match(brief, anew);
+      assert.doesNotMatch(brief, /Go on with the branch/);
+    });
+
+    test('a question on a task no worker had says nothing of a branch', async () => {
+      const brief = await briefAfter('ready', [], { branches });
+      assert.match(brief, anew);
+      assert.doesNotMatch(brief, /Go on with the branch/);
+    });
+
+    test('of a worker that asked and one that gave way, the last is named', async () => {
+      const gave = said('release', { blocked: false, noWorker: true, gaveWay: true }, 30);
+      assert.match(await briefAfter('in-progress', [gave, ...worked()], { branches }), /stopped to ask the owner something/);
+    });
+  });
+
   test('`crew task` and `crew ready` make idle work, and not of what cannot be', async () => {
     const body = file('task.md', '## Goal\n\nx\n\n## Acceptance criteria\n\n- [ ] A test shows it.\n');
     const m = machine({ issues: [issue(5, 'A draft', ['task'], { body: readFileSync(body, 'utf8') }), issue(6, 'Urgent', ['task', 'priority'], { body: readFileSync(body, 'utf8') })] });

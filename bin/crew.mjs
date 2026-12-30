@@ -142,12 +142,20 @@ function refuseStranger(issue) {
 }
 
 /**
- * The branch of task `n` that an earlier worker left on GitHub: one of another machine (lib/plan.mjs, `startedElsewhere`), or one
- * that gave way to other work ("idle work" there). `{ pushed, gaveWay }`, `pushed` null without one. Asked only for a task that
- * had such a worker.
+ * The branch of task `n` that an earlier worker left on GitHub: one of another machine (lib/plan.mjs, `startedElsewhere`), one
+ * that gave way to other work ("idle work" there), or one that stopped to ask the owner something (`crew ask --blocks`).
+ * `{ pushed, left }`, `pushed` null without one, `left` as `whyLeft` gives it. Asked only for a task that had such a worker.
  */
-function leftBranch(ctx, cfg, n, { runs = [], gaveWay = false }) {
-  return { pushed: gaveWay || runs.some((r) => r.by !== runs.at(-1).by) ? pushedBranch(ctx, cfg, n) : null, gaveWay };
+function leftBranch(ctx, cfg, n, { runs = [], left = null }) {
+  return { pushed: left || runs.some((r) => r.by !== runs.at(-1).by) ? pushedBranch(ctx, cfg, n) : null, left };
+}
+
+/** Why a worker last left a task unfinished, from its comments: `gave-way`, `asked` (the owner), or null when neither happened. */
+function whyLeft(comments) {
+  const gave = readMarkers(comments, 'release').findLast((m) => m.gaveWay);
+  const asked = readMarkers(comments, 'worker-asked').at(-1);
+  if (gave && asked) return Date.parse(asked.at) > Date.parse(gave.at) ? 'asked' : 'gave-way';
+  return asked ? 'asked' : gave ? 'gave-way' : null;
 }
 
 /** The branch of task `n` on GitHub, or null. */
@@ -1745,10 +1753,10 @@ const commands = {
     // The numbers handed out to the task are in its claim comment. The engine asks for a worker's brief right after
     // `crew claim`, while GitHub's listings by label may not show the task under any label yet, so the snapshot can
     // miss that comment: read the task's own comments instead.
-    let gaveWay = false;
+    let left = null;
     const withOwnRuns = (task) => {
       const comments = issueComments(ctx, task.number);
-      gaveWay = readMarkers(comments, 'release').some((m) => m.gaveWay);
+      left = whyLeft(comments);
       return { ...snap, runs: { ...snap.runs, [task.number]: readMarkers(comments, 'run') } };
     };
     if (role === 'worker') {
@@ -1771,7 +1779,7 @@ const commands = {
         if (!t) throw notATask({ strangers: [...(snap.strangers ?? []), ...(around?.strangers ?? [])] }, m);
         return t;
       });
-      return give(starts.worker(ctx, task, others), workerBrief(ctx, cfg, own, task, others, leftBranch(ctx, cfg, n, { runs: own.runs[n], gaveWay })), { run: { role, issue: n, run: reserved(own.runs[n], role) } });
+      return give(starts.worker(ctx, task, others), workerBrief(ctx, cfg, own, task, others, leftBranch(ctx, cfg, n, { runs: own.runs[n], left })), { run: { role, issue: n, run: reserved(own.runs[n], role) } });
     }
     const { pr, task, others } = findPr(snap, n);
     // Its run markers say whether it was started on the branch of another pull request (lib/plan.mjs, "stacking").
@@ -2038,7 +2046,10 @@ const commands = {
         (p.closingIssuesReferences ?? []).some((i) => i.number === n),
       );
       if (!hasPr) setState(ctx, n, 'ready');
-      comment(ctx, n, `Waiting on the owner: #${question}.`);
+      // A worker had it: whoever starts after the answer goes on from the branch it pushed (`leftBranch`). A job has none.
+      const labels = labelNames(task);
+      const worked = !hasPr && labels.includes('in-progress') && !labels.includes('job');
+      comment(ctx, n, `Waiting on the owner: #${question}.${worked ? ` ${marker('worker-asked', { question, at: now() })}` : ''}`);
       out.blocks = n;
     }
     print(out);
