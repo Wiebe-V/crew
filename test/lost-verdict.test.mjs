@@ -78,6 +78,20 @@ test('a second run with the other result, or after a new review started, does co
   assert.equal(other.calls[1].status, 'failure');
 });
 
+test('a verdict changed back is posted again, since the newest one counts: with crew\'s own App the comment is all there is', () => {
+  for (const [result, between] of [['reject', 'approve'], ['approve', 'reject']]) {
+    const given = [{ result, sha: SHA, at: ago(20) }, { result: between, sha: SHA, at: ago(10) }];
+    const comments = [];
+    const give = (verdicts) => giveVerdict({ pr: prAt({ verdicts }), result, body: 'After all.', at: ago(1), comment: (text) => comments.push(text), setStatus: null });
+    assert.deepEqual(give(given), { commented: true });
+    const posted = readMarkers([{ body: comments[0], createdAt: ago(1), authorAssociation: 'MEMBER', canWrite: true }], 'verdict');
+    assert.equal(verdictWithoutStatus(pr({ verdicts: [...given, ...posted] })).result, result);
+    // Now it is the newest, so the same command run again adds nothing.
+    assert.deepEqual(give([...given, ...posted]), { commented: false });
+    assert.equal(comments.length, 1);
+  }
+});
+
 test('a bug in setting the status is not taken for a failed call', () => {
   assert.throws(() => giveVerdict({ pr: prAt(), result: 'approve', body: '', at: NOW, comment: () => {}, setStatus: () => { throw new TypeError('boom'); }, sleep: () => {} }), TypeError);
 });
