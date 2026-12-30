@@ -3,7 +3,7 @@
 // is a stand-in too. Nothing here reaches GitHub.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -16,6 +16,7 @@ process.env.CREW_HOME = join(dir, 'home');
 const { KIT } = await import('../lib/briefs.mjs');
 const { CrewError } = await import('../lib/sh.mjs');
 const { TRIAL_TITLE, clearWorktrees, runTrial, stopLeftAgents, triesAgent } = await import('../lib/trial.mjs');
+const { untoldMoves } = await import('../lib/trash.mjs');
 const { noT3 } = await import('../testing/fake-github.mjs');
 const { fakeT3 } = await import('../testing/fake-t3.mjs');
 
@@ -286,7 +287,24 @@ test('the worktrees of a trial\'s agents go, and no other one, nor one with some
   assert.equal(clearWorktrees(main), 1);
   assert.deepEqual([trial, ...kept].map((p) => existsSync(p)), [false, true, true, true]);
   assert.equal(git(main, 'branch', '--list', 't3/trial-of-a-crew-version-v0*'), '');
+  assert.deepEqual(readdirSync(join(process.env.CREW_HOME, 'trash')).filter((f) => f.endsWith('.git')), [], 'git was told, so no note says it is still to be');
   assert.equal(clearWorktrees(main), 0);
+});
+
+test('a note of a moved worktree that names no project goes, and one of another project or half-written stays', () => {
+  const notes = join(process.env.CREW_HOME, 'trash');
+  mkdirSync(notes, { recursive: true });
+  const note = (id, text) => writeFileSync(join(notes, `${id}.git`), text);
+  const from = join(dir, 'gone');
+  const at = new Date().toISOString();
+  note('none', JSON.stringify({ from, at }));
+  note('other', JSON.stringify({ slug: 'o/other', branch: 't/1-x', head: 'a', from, at }));
+  note('own', JSON.stringify({ slug: 'o/own', branch: 't/2-x', head: 'b', from, at }));
+  note('half', '{"from":');
+  assert.deepEqual(untoldMoves('o/own'), [{ id: 'own', branch: 't/2-x', head: 'b' }]);
+  const left = readdirSync(notes).filter((f) => f.endsWith('.git')).sort();
+  for (const f of left) rmSync(join(notes, f));
+  assert.deepEqual(left, ['half.git', 'other.git', 'own.git']);
 });
 
 // ---- crew upgrade, whole ------------------------------------------------------------------------------------------
