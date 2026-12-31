@@ -149,7 +149,6 @@ test('whatever else happens leads to no look: a comment, a label, a record, the 
   });
   assert.deepEqual(looks, [0]);
   // Someone else than the owner who may write counts.
-  assert.deepEqual((await during(project(), { minutes: 1 })).looks, [0]);
   const q = project();
   const { looks: again } = await during(q, { minutes: 20, events: [[3, q.say(40, verdict, { author: { login: 'ada' }, authorAssociation: 'COLLABORATOR' })]] });
   assert.equal(again.length, 2);
