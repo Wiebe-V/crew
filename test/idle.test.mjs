@@ -455,7 +455,8 @@ describe('the commands', { concurrency: 3 }, () => {
     mkdirSync(join(name, 'projects'), { recursive: true });
     writeFileSync(`${name}.json`, JSON.stringify({ config: { huntBugs: true }, prs: [], ...b }));
     const { CREW_PINNED: _, T3CODE_THREAD_ID: __, ...inherited } = process.env;
-    const env = { ...inherited, CREW_HOME: name, FAKE_BOARD: `${name}.json`, FAKE_LIVE: '1', NODE_OPTIONS: `--import=${PRELOAD}`, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.test', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.test' };
+    // crew commits a worker's unfinished work itself, which must not wait on this machine's signing key.
+    const env = { ...inherited, CREW_HOME: name, FAKE_BOARD: `${name}.json`, FAKE_LIVE: '1', NODE_OPTIONS: `--import=${PRELOAD}`, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.test', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.test', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false' };
     const run = (...args) => new Promise((resolve) => execFile(process.execPath, [`${KIT}/bin/crew.mjs`, ...args, '--repo', 'acme/tools'], { cwd, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err })));
     const okay = async (...args) => {
       const r = await run(...args);

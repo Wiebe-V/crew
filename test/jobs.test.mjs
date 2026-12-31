@@ -1,10 +1,18 @@
 // Jobs: tasks that end in a report on their issue, verified by a reviewer, instead of in a pull request.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { test } from 'node:test';
-import { DEFAULT_CONFIG, LABELS, briefProblems, inertMarkers, jobBriefProblems, jobReportComment, jobVerdictComment, marker, readJob, stripMarkers } from '../lib/model.mjs';
-import { jobReportIs, jobReviewHolder, mayReserve, plan } from '../lib/plan.mjs';
-import { KIT, jobBrief, jobReviewerBrief, jobReworkBrief } from '../lib/briefs.mjs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+
+// The briefs hold the rules of the playbook in crew's folder, so that is a throwaway one here.
+const dir = mkdtempSync(join(tmpdir(), 'crew-jobs-'));
+after(() => rmSync(dir, { recursive: true, force: true }));
+process.env.CREW_HOME = join(dir, 'home');
+
+const { DEFAULT_CONFIG, LABELS, briefProblems, inertMarkers, jobBriefProblems, jobReportComment, jobVerdictComment, marker, readJob, stripMarkers } = await import('../lib/model.mjs');
+const { jobReportIs, jobReviewHolder, mayReserve, plan } = await import('../lib/plan.mjs');
+const { KIT, jobBrief, jobReviewerBrief, jobReworkBrief } = await import('../lib/briefs.mjs');
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
