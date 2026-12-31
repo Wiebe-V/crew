@@ -160,8 +160,10 @@ describe('two machines and one lock', () => {
       const other = { ...USUAL, id: 'bbbb' };
       // Free: never made, then one that both find run out, twice over.
       for (const what of ['free', 'run out', 'run out again']) {
-        const tries = () => [hold(g, a, USUAL), hold(g, b, other)];
-        const got = await together(g, [a, b], round % 2 ? tries().reverse() : tries());
+        // Each is under way as soon as it is called, so the calls themselves change places.
+        const tries = [() => hold(g, a, USUAL), () => hold(g, b, other)];
+        if (round % 2) tries.reverse();
+        const got = await together(g, [a, b], tries.map((begin) => begin()));
         assert.equal(got.filter((r) => r.holds).length, 1, what);
         const { lock } = await readLock(g.slug, { run: a.run });
         const winner = got.find((r) => r.holds).lock;
@@ -172,7 +174,8 @@ describe('two machines and one lock', () => {
         g.pass(LOCK_MINUTES + LOCK_SPARE_MINUTES + 1);
       }
     }
-    assert.equal(wins.aaaa + wins.bbbb, 60);
+    // The one that begins gets it here, so this fails when the same one begins in every round.
+    assert.ok(wins.aaaa > 0 && wins.bbbb > 0, JSON.stringify(wins));
   });
 
   test('one that read the lock long ago does not get it, although nobody moves it at that moment', async () => {
@@ -324,6 +327,37 @@ describe('two machines and one lock', () => {
     assert.ok(paid(a) + paid(b) <= 24 + 12 * 4, `${paid(a)} and ${paid(b)}`);
   });
 
+  // What crew sends whatever the machine: a user may well be called `crew`, or a machine `lock`, and these are no leak of that.
+  const FIXED = [
+    ...['api', '-X', 'POST', 'graphql', '--input', '-'],
+    ...['tree', 'path', 'mode', 'type', 'content', 'README', '100644', 'blob'],
+    'crew keeps here which machine runs this project (refs/crew/engine). See lib/engine-lock.mjs in crew.\n',
+    ...['message', 'parents', 'author', 'name', 'email', 'crew', 'crew@example.invalid'],
+    "crew: which machine holds this project's engine",
+    ...['state', 'id', 'kind', 'minutes', 'since', 'renewed', 'wanted', 'afterMerge', 'held', 'free', 'off', 'usual', 'stand-in', 'true', String(LOCK_MINUTES)],
+    ...['query', 'variables', 'repo', 'ref', 'from', 'to', 'refs/crew/engine'],
+    'mutation MoveLock($repo: ID!, $ref: GitRefname!, $from: GitObjectID!, $to: GitObjectID!) { updateRefs(input: { repositoryId: $repo, refUpdates: [{ name: $ref, beforeOid: $from, afterOid: $to, force: true }] }) { clientMutationId } }',
+  ];
+  /** The keys and values in what was sent that have one of `names` in them. One that is, as a whole, `FIXED`, `known`, a commit or a time is not looked in. */
+  const leaks = (calls, names, known) => {
+    const told = [];
+    const tell = (x) => {
+      if (x === null || typeof x !== 'object') return void told.push(String(x));
+      if (!Array.isArray(x)) told.push(...Object.keys(x));
+      Object.values(x).forEach(tell);
+    };
+    for (const { args, input } of calls) {
+      const { message, ...body } = JSON.parse(input);
+      tell([args, body]);
+      if (message === undefined) continue;
+      const [title, ...said] = message.split('\n\n');
+      tell([title, JSON.parse(said.join('\n\n'))]);
+    }
+    const fixed = new Set([...FIXED, ...known]);
+    const varies = told.filter((t) => !fixed.has(t) && !/^([0-9a-f]{40}|\d{4}-\d\d-\d\dT[\d:.]+Z)$/.test(t));
+    return varies.filter((t) => names.some((n) => t.toLowerCase().includes(n.toLowerCase())));
+  };
+
   test('what is written holds no name of the machine, its user or a path, and another id for each project', async () => {
     const g = github();
     const a = g.machine();
@@ -335,10 +369,28 @@ describe('two machines and one lock', () => {
     await hold(g, a, me);
     await hold(g, a, USUAL);
     await hold(g, a, me);
-    const sent = a.calls.filter((c) => c.args.includes('--input')).map((c) => [...c.args, c.input].join(' ')).join('\n');
-    assert.ok(sent.split('\n').length > 8);
+    const sent = a.calls.filter((c) => c.args.includes('--input'));
+    assert.ok(sent.length > 8);
+    const known = [USUAL.id, me.id, 'R_1', ...['trees', 'commits'].map((what) => `repos/${g.slug}/git/${what}`)];
     const { username, homedir } = userInfo();
-    for (const secret of [hostname(), username, homedir, homedir.replace(/\\/g, '/'), process.env.CREW_HOME, tmpdir()]) assert.equal(sent.toLowerCase().includes(secret.toLowerCase()), false, secret);
+    const names = [hostname(), username, homedir, homedir.replace(/\\/g, '/'), process.env.CREW_HOME, tmpdir()];
+    assert.deepEqual(leaks(sent, names, known), []);
+    assert.equal(names.includes(me.id), false);
+    // Every text has the empty name in it: a word of crew's own that `FIXED` lacks shows here, whatever this machine is called.
+    assert.deepEqual(leaks(sent, [''], known), []);
+    // Made-up names that are in crew's own words are no leak, and one that did get in is found, wherever it is.
+    for (const name of ['crew', 'lock', 'main', 'engine', 'free']) assert.deepEqual(leaks(sent, [name], known), [], name);
+    for (const [name, put] of [['box-7', 'box-7'], ['crew', '/srv/crew']]) {
+      for (const [where, from, to] of [
+        ['title', "this project's engine", `this project's engine on ${put}`],
+        ['message', '\\"state\\":', `\\"host\\":\\"${put}\\",\\"state\\":`],
+        ['author', '"name":"crew"', `"name":"${put}"`],
+        ['tree', 'See lib/', `${put} See lib/`],
+      ]) {
+        const leaky = sent.map((c) => ({ ...c, input: c.input.replace(from, to) }));
+        assert.ok(leaks(leaky, [name], known).length > 0, `${name} in the ${where}`);
+      }
+    }
     const messages = Object.values(g.b.git.commits).map((c) => JSON.parse(c.message.slice(c.message.indexOf('{'))));
     for (const m of messages) assert.deepEqual(Object.keys(m).filter((k) => !['state', 'id', 'kind', 'minutes', 'since', 'renewed', 'wanted', 'afterMerge'].includes(k)), []);
     for (const c of Object.values(g.b.git.commits)) assert.deepEqual([c.author.name, c.author.email], ['crew', 'crew@example.invalid']);
