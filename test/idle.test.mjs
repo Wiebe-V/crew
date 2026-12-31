@@ -596,6 +596,16 @@ describe('the commands', { concurrency: 3 }, () => {
       assert.doesNotMatch(brief, /Go on with the branch/);
     });
 
+    test('only a pull request of the repository itself keeps the task where it is', async () => {
+      const pull = (isCrossRepository) => [{ number: 40, title: 'Mend it', url: 'https://example.test/pr/40', body: 'Closes #12', headRefName: 't/12-mend-it', headRefOid: 'e'.repeat(40), isDraft: false, isCrossRepository, mergeable: 'MERGEABLE', createdAt: since(15), updatedAt: since(15), closingIssuesReferences: [{ number: 12 }], comments: [], state: 'OPEN' }];
+      for (const [cross, state, asked] of [[true, 'ready', 1], [false, 'in-progress', 0]]) {
+        const m = machine({ config: {}, issues: [issue(12, 'Mend it', ['task', 'in-progress'], { comments: worked() })], prs: pull(cross) });
+        await m.okay('ask', '--title', 'Which word?', '--text', 'Red or blue?', '--blocks', '12');
+        const task = m.now().issues.find((i) => i.number === 12);
+        assert.deepEqual([[...task.labels].sort(), readMarkers(task.comments, 'worker-asked').length], [[state, 'task'].sort(), asked]);
+      }
+    });
+
     test('of a worker that asked and one that gave way, the last is named', async () => {
       const gave = said('release', { blocked: false, noWorker: true, gaveWay: true }, 30);
       assert.match(await briefAfter('in-progress', [gave, ...worked()], { branches }), /stopped to ask the owner something/);

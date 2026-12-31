@@ -13,10 +13,10 @@ import { asker, walk } from '../lib/conditional.mjs';
 import { commentsOn, editorLogins, oneRow, withEditors } from '../lib/reads.mjs';
 import * as shape from '../lib/shapes.mjs';
 import { timingReport } from '../lib/timing.mjs';
-import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, HUNTS_BODY, HUNTS_COLOR, HUNTS_DESCRIPTION, HUNTS_LABEL, HUNTS_TITLE, HUNT_DROPPED_HEADING, HUNT_FOUND_DESCRIPTION, HUNT_FOUND_LABEL, JOB_RESULTS, LABELS, MISSION_NOTE_MAX, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, builderRoleText, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, groupedWith, huntsOn, idleText, inertMarkers, isOutside, jobBriefProblems, jobReportComment, jobVerdictComment, keepMission, missionNote, missionProblems, missionText, partText, readMissionNotes, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readHunts, readJob, readMarkers, readRequests, readRounds, readRuns, recordAgain, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
+import { AFTER_MERGE_BASELINE, AFTER_MERGE_BROKEN, AFTER_MERGE_CONTEXT, AFTER_MERGE_QUEUED, AFTER_MERGE_RESULTS, AFTER_MERGE_RUNNING, CANCEL_HEADING, DECIDED_COLOR, DECIDED_DESCRIPTION, DECIDED_LABEL, DEFAULT_CONFIG, ESCALATED_HEADING, HUNTS_BODY, HUNTS_COLOR, HUNTS_DESCRIPTION, HUNTS_LABEL, HUNTS_TITLE, HUNT_DROPPED_HEADING, HUNT_FOUND_DESCRIPTION, HUNT_FOUND_LABEL, JOB_RESULTS, LABELS, MISSION_NOTE_MAX, REVIEW_CONTEXT, ROUNDS_BODY, ROUNDS_COLOR, ROUNDS_DESCRIPTION, ROUNDS_LABEL, ROUNDS_TITLE, ROUND_DONE_HEADING, STATE_LABELS, STEER_HEADING, TAKEN_LABELS, afterMergeResultStatus, afterMergeStatus, briefProblems, builderRoleText, closedInBody, configProblems, decideAfter, draftWaitsFor, engineRules, fixMainKey, groupedWith, huntsOn, idleText, inertMarkers, isOutside, jobBriefProblems, jobRecordComment, jobReportComment, jobVerdictComment, keepMission, missionNote, missionProblems, missionText, partText, readMissionNotes, managerRoleText, marker, mergeArgs, mergeMethodProblem, mergeRules, numberList, openedNote, outsideText, outsideWayOut, parseFields, quoted, requiredChecksNote, readEscalation, readHunts, readJob, readMarkers, readRequests, readRounds, readRuns, recordAgain, sections, setDependsOn, runsAnywhere, splitRef, stateOf, statusDescription, stripMarkers, trusted, checksNote } from '../lib/model.mjs';
 import { COUNTERS_COLOR, COUNTERS_DESCRIPTION, COUNTERS_LABEL, COUNTERS_TITLE, counterNameOk, formatCounters, givenNumbers, groupTakes, handOut, numbersRule, numbersText, parseCounters, pickCounters, takesProblems } from '../lib/counters.mjs';
 import { UNDO_HEADING, decidedComment, namedText, neverNamed, replacedNote, undoOf, undoProblem, withUndo, yesOf } from '../lib/decide.mjs';
-import { NOBODY_RUNS, RESTACK, RUNNERS, afterMergeHolder, claimedWith, closesTask, decisionOf, inOtherChat, isOwnersChat, lineOpening, jobReviewHolder, limitsInForce, mayReserve, huntState, othersRunning, ownReview, partToHunt, plan, seenAs, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote, firstReservation, PLACES, lockMinutes, placeOf, planNoPlace, planNotHeld, sharesEngine, takenOver, hostIsAway, wasReplaced } from '../lib/plan.mjs';
+import { NOBODY_RUNS, RESTACK, RUNNERS, afterMergeHolder, claimedWith, closesTask, decisionOf, inOtherChat, isOwnersChat, lineOpening, jobReportIs, jobReviewHolder, limitsInForce, mayReserve, huntState, othersRunning, ownReview, partToHunt, plan, seenAs, planRefused, questionHolder, requiredChecksState, reviewHolder, roundBasis, freshLoad, hostInDate, hostIsDown, nextLookMinutes, roomOf, roundState, soonTaken, stackHold, stackOf, standAside, statusesToSet, waitsForWork, forProgram, hostsForProgram, emptyBoardNote, firstReservation, PLACES, lockMinutes, placeOf, planNoPlace, planNotHeld, sharesEngine, takenOver, hostIsAway, wasReplaced } from '../lib/plan.mjs';
 import { actsForEngine, endSharing, holdEngine, holderOf, keepHeld, leaveEngine, lockReport, lockText, meIn, moveLine, mustHold, readLock, runsElsewhere, startedUnder } from '../lib/engine-lock.mjs';
 import { hostNamed, inheritedTag } from '../lib/hosts.mjs';
 import { MAIN, readLoads } from '../lib/load.mjs';
@@ -235,12 +235,18 @@ function pushBranch(ctx, branch) {
   }
 }
 
+/** What this folder says of the worker in it on task `n` (lib/folders.mjs), or null. */
+const workHere = (ctx, n) => (ctx.root && folderNote(ctx.slug, ctx.root)?.runs.filter((r) => ['worker', 'rework'].includes(r.role) && r.issue === n).at(-1)) || null;
+
+function refuseNotYours(n, why) {
+  throw new CrewError(`Not handed in, and nothing was pushed or changed: #${n} is no longer yours, since ${why}. Your commits stay in your folder. Do not push them and do not try again: stop here and end with \`RESULT: blocked=another worker has the task now\`.`);
+}
+
 /** Refuses a hand-in of task `n` by an agent whose work was started anew on another machine (`takenOver` in lib/plan.mjs). */
 function refuseTakenOver(ctx, n, comments = issueComments(ctx, n)) {
-  const its = (ctx.root && folderNote(ctx.slug, ctx.root)?.runs.filter((r) => ['worker', 'rework'].includes(r.role) && r.issue === n)) || [];
   const me = sharesEngine(readProjectState(ctx.slug)) ? engineId(ctx.slug) : null;
-  const why = takenOver({ runs: readMarkers(comments, 'run'), stopped: readMarkers(comments, 'stopped'), lost: lostIn(comments, 'release'), mine: its.at(-1) ?? null, me, thread: chatNow({}) });
-  if (why) throw new CrewError(`Not handed in, and nothing was pushed or changed: #${n} is no longer yours, since ${why}. Your commits stay in your folder. Do not push them and do not try again: stop here and end with \`RESULT: blocked=another worker has the task now\`.`);
+  const why = takenOver({ runs: readMarkers(comments, 'run'), stopped: readMarkers(comments, 'stopped'), lost: lostIn(comments, 'release'), mine: workHere(ctx, n), me, thread: chatNow({}) });
+  if (why) refuseNotYours(n, why);
 }
 
 // ---- in the owner's chat (see lib/plan.mjs) ----
@@ -1754,9 +1760,11 @@ const commands = {
     // `crew claim`, while GitHub's listings by label may not show the task under any label yet, so the snapshot can
     // miss that comment: read the task's own comments instead.
     let left = null;
+    let records = [];
     const withOwnRuns = (task) => {
       const comments = issueComments(ctx, task.number);
       left = whyLeft(comments);
+      records = readMarkers(comments, 'job-record');
       return { ...snap, runs: { ...snap.runs, [task.number]: readMarkers(comments, 'run') } };
     };
     if (role === 'worker') {
@@ -1765,7 +1773,7 @@ const commands = {
       if (task.job) {
         if (flags.also !== undefined) throw new CrewError(`#${n} is a job: it is done on its own, never together with other tasks.`);
         const mine = withOwnRuns(task);
-        return give(starts.job(ctx, task), jobBrief(ctx, cfg, mine, task), { run: { role, issue: n, job: true, run: reserved(mine.runs[n], role) } });
+        return give(starts.job(ctx, task), jobBrief(ctx, cfg, mine, task, records), { run: { role, issue: n, job: true, run: reserved(mine.runs[n], role) } });
       }
       // The tasks it goes with: as given, else as it was claimed (`crew claim <issue> --also ...`).
       const own = withOwnRuns(task);
@@ -2042,13 +2050,13 @@ const commands = {
       gh(['issue', 'edit', String(n), ...ctx.R, '--body-file', '-'], { input: setDependsOn(task.body ?? '', [...parseFields(task.body, ctx.slug).deps, question]) });
       // Back to `ready`: the dependency holds it until the answer comes, then the engine starts it again by itself.
       // An open pull request stays `in-review`; a question does not undo work already handed in.
-      const hasPr = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,closingIssuesReferences']).some((p) =>
-        (p.closingIssuesReferences ?? []).some((i) => i.number === n),
+      const hasPr = ghJson(['pr', 'list', ...ctx.R, '--state', 'open', '--limit', '200', '--json', 'number,isCrossRepository,closingIssuesReferences']).some((p) =>
+        closesTask({ fork: p.isCrossRepository, closes: (p.closingIssuesReferences ?? []).map((i) => i.number) }, n),
       );
       if (!hasPr) setState(ctx, n, 'ready');
-      // A worker had it: whoever starts after the answer goes on from the branch it pushed (`leftBranch`). A job has none.
-      const labels = labelNames(task);
-      const worked = !hasPr && labels.includes('in-progress') && !labels.includes('job');
+      // A worker had it: whoever starts after the answer goes on from the branch it pushed (`leftBranch`). A job has none, but
+      // its worker may still say what it did (`crew report`).
+      const worked = !hasPr && labelNames(task).includes('in-progress');
       comment(ctx, n, `Waiting on the owner: #${question}.${worked ? ` ${marker('worker-asked', { question, at: now() })}` : ''}`);
       out.blocks = n;
     }
@@ -3311,6 +3319,8 @@ const commands = {
   /**
    * Hands a job in: `crew report <issue> --result done|failed --body-file <file>`. The record of what was done goes on
    * the issue as a comment, and the job moves to review, where a new agent verifies it against the world.
+   * From a worker that stopped to ask the owner (`crew ask --blocks`) it is a record for whoever goes on, and changes nothing:
+   * the job waits for the answer (`jobReportIs` in lib/plan.mjs).
    */
   report({ pos, flags }) {
     const { ctx } = load(flags);
@@ -3318,11 +3328,17 @@ const commands = {
     if (!JOB_RESULTS.includes(flags.result)) throw new CrewError(`Pass --result ${JOB_RESULTS.join(' or --result ')}.`);
     const { labels, issue } = openJob(ctx, n);
     refuseTakenOver(ctx, n, issue.comments);
-    if (!labels.includes('in-progress')) throw new CrewError(`Job #${n} is not in progress, so there is no worker's report to hand in.`);
+    const is = jobReportIs({ runs: readRuns(issue.comments), asked: readMarkers(issue.comments, 'worker-asked'), working: labels.includes('in-progress'), mine: workHere(ctx, n), thread: chatNow({}) });
+    if (is === 'other') refuseNotYours(n, 'another worker has it now');
+    if (!is) throw new CrewError(`Job #${n} is not in progress, so there is no worker's report to hand in.`);
     const body = readText(flags).trim();
     if (!body) throw new CrewError('The report is empty. It is the record of every command and what it printed.');
     const at = now();
-    // The record holds output from outside; jobReportComment makes any marker in it inert.
+    // The record holds output from outside; both comments make any marker in it inert.
+    if (is === 'record') {
+      comment(ctx, n, jobRecordComment(body, at));
+      return print({ recorded: n, at, state: stateOf(labels), waitsFor: parseFields(issue.body, ctx.slug).deps, note: 'Kept on the job for the worker that goes on after the answer. It is not reviewed, and the job is not done by it.' });
+    }
     comment(ctx, n, jobReportComment(flags.result, body, at));
     setState(ctx, n, 'in-review');
     handedIn(ctx.slug);
@@ -3960,7 +3976,7 @@ Worker and reviewer
                                                          --task-file F, only from a chat with the owner ("task --here"): the
                                                          task's text as it was agreed, which the reviewer holds the work to
   verdict <pr> --sha S --approve|--reject --body-file F
-  report <job> --result done|failed --body-file F        hand a job in
+  report <job> --result done|failed --body-file F        hand a job in; after a question that blocks it, leave a record of what you did
   verdict --job <issue> --approve|--reject --body-file F
 
   as-worker <crew command ...> | gh ... | git ...        run it with the workers' own GitHub key, where the project has one
