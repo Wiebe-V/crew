@@ -15,8 +15,9 @@ const LOG = join(dir, 'claude.log');
 Object.assign(process.env, { CREW_HOME: join(dir, 'crew home'), FAKE_CLAUDE_LOG: LOG, FAKE_CLAUDE_SESSIONS: join(dir, 'sessions') });
 // crew run by an agent: its own settings, and the owner's.
 Object.assign(process.env, { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'outer', CLAUDE_EFFORT: 'max', T3CODE_THREAD_ID: 'outer', CREW_PINNED: 'somewhere', CREW_AGENT: 'outer', CLAUDE_CONFIG_DIR: join(dir, 'config'), ANTHROPIC_BASE_URL: 'https://example.test' });
-// Where T3 Code is goes along (below), and whoever runs the tests may be in it.
-for (const name of ['T3CODE_HOME', 'T3CODE_CLI_PATH']) delete process.env[name];
+// Where T3 Code is goes along (below), and so does how the owner signs in to Claude Code and where its shell is. Whoever
+// runs the tests may have any of these set.
+for (const name of Object.keys(process.env)) if (/^(T3CODE_(HOME|CLI_PATH)|CLAUDE_CODE_(OAUTH_TOKEN|GIT_BASH_PATH|USE_\w+|SKIP_\w+_AUTH))$/.test(name)) delete process.env[name];
 mkdirSync(process.env.FAKE_CLAUDE_SESSIONS);
 
 const { claudeAgents, envFor, findClaude } = await import('../lib/claude.mjs');
@@ -276,8 +277,12 @@ describe('agents', { concurrency: 6 }, () => {
     await assert.rejects(agents.start({ ...given, message: 'silent' }), isCrewError(/started no agent: error: unknown option/));
     const agent = await start({ ...given, message: 'say hello' });
     assert.equal(launchesOf(agent).length, 1);
-    const [failed] = launches().filter((l) => l.args.includes('--session-id') && l.cwd.includes('worktrees') && !existsSync(l.cwd));
-    assert.ok(failed, 'the folder of a failed start is gone');
+    // Only its own: a test beside this one moves the folder of its agent away.
+    for (const id of [idOf(given), idOf(given, 2)]) {
+      const [failed] = launches().filter((l) => l.agent === id);
+      assert.ok(failed, 'a failed start ran `claude`');
+      assert.ok(!existsSync(failed.cwd), 'the folder of a failed start is gone');
+    }
     const nowhere = claudeAgents({ ...options, base: 'no-such-branch' });
     await assert.rejects(nowhere.start(work('say hello')), isCrewError(/no-such-branch/));
     const missing = claudeAgents({ ...options, command: [join(dir, 'no such program')] });

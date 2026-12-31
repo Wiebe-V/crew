@@ -68,9 +68,8 @@ function project() {
 }
 
 /** Makes `change` between two reads. Returns both; the second must be what a read from nothing gives. */
-async function around(change, prepare = () => {}) {
+async function around(change) {
   const p = project();
-  prepare(p);
   const before = await p.read();
   change(p);
   const seen = await p.read();
