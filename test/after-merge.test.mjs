@@ -140,10 +140,13 @@ test('a very long note is linked to, a short one makes no comment, and a cut one
 test('a long note that quotes an HTML comment is found by its status, and the fix task holds its end', () => {
   const sha = 'c'.repeat(40);
   // The second quote is where the status is cut: a zero-width space counted as a character would move that place.
-  for (const gap of [40, 90, 91, 92, 93, 94, 95]) {
+  // With a gap of 40 all of that quote is in the status; the others put the cut in its opening and right around it.
+  const cuts = [];
+  for (const gap of [40, 82, 83, 84, 85, 86, 87]) {
     const note = `npm test: expected "<!-- start -->", got "" ${'x'.repeat(gap)}<!-- end --> ${'y'.repeat(60)}\n\nnpm run lint: unused variable`;
     const { status, whole } = kept(sha, note);
     assert.ok(status.includes('<!-- start -->') && status.endsWith('…'));
+    cuts.push(status.match(/<!?-?(?=…$)/)?.[0]);
     assert.equal(whole?.id, 7, `gap ${gap}`);
     assert.ok(!whole.text.includes('<!--'));
     const t = fixMainTask({ base: 'main', sha, note: status, whole: { ...whole, url: 'https://example.test/1#issuecomment-7' } });
@@ -153,6 +156,8 @@ test('a long note that quotes an HTML comment is found by its status, and the fi
     // A note that was copied from a text already made inert is found too.
     assert.equal(kept(sha, note.replace('<!--', '<\u200b!--')).whole?.id, 7);
   }
+  // Another text of the note or length of a status moves the cut: then the gaps above have to move with it.
+  for (const cut of ['<!-', '<!', '<']) assert.ok(cuts.includes(cut), `no gap cuts the status at "${cut}"`);
 });
 
 test('a short note that quotes the opening of an HTML comment hides nothing of the fix task', () => {
