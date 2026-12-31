@@ -56,7 +56,7 @@ const git = (args, cwd = main) => execFileSync('git', args, { cwd, encoding: 'ut
 mkdirSync(main);
 git(['init', '-q']);
 git(['remote', 'add', 'origin', 'https://github.com/acme/tools.git']);
-git(['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'start']);
+git(['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'start']);
 git(['worktree', 'add', '-q', '--detach', tree]);
 
 // Every run has a machine folder of its own, so runs side by side share nothing.

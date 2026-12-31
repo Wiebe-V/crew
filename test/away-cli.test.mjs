@@ -66,7 +66,7 @@ function world(board) {
   };
   const now = () => JSON.parse(readFileSync(file, 'utf8'));
   const item = (n) => [...now().issues, ...now().prs].find((i) => i.number === n);
-  return { name, crew, okay, tree, commit, git, main, item, state: () => JSON.parse(readFileSync(join(root, 'engine', 'projects', 'acme__tools.json'), 'utf8')) };
+  return { name, crew, okay, tree, commit, git, item, state: () => JSON.parse(readFileSync(join(root, 'engine', 'projects', 'acme__tools.json'), 'utf8')) };
 }
 const REFUSED = /RESULT: blocked=another worker has the task now/;
 const submit = (n) => ['submit', String(n), '--title', 'Add it', '--text', 'What changed.'];
