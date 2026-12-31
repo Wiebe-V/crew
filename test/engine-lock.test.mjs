@@ -334,7 +334,7 @@ describe('two machines and one lock', () => {
     'crew keeps here which machine runs this project (refs/crew/engine). See lib/engine-lock.mjs in crew.\n',
     ...['message', 'parents', 'author', 'name', 'email', 'crew', 'crew@example.invalid'],
     "crew: which machine holds this project's engine",
-    ...['state', 'id', 'kind', 'minutes', 'since', 'renewed', 'wanted', 'afterMerge', 'held', 'usual', 'stand-in', 'true', String(LOCK_MINUTES)],
+    ...['state', 'id', 'kind', 'minutes', 'since', 'renewed', 'wanted', 'afterMerge', 'held', 'free', 'off', 'usual', 'stand-in', 'true', String(LOCK_MINUTES)],
     ...['query', 'variables', 'repo', 'ref', 'from', 'to', 'refs/crew/engine'],
     'mutation MoveLock($repo: ID!, $ref: GitRefname!, $from: GitObjectID!, $to: GitObjectID!) { updateRefs(input: { repositoryId: $repo, refUpdates: [{ name: $ref, beforeOid: $from, afterOid: $to, force: true }] }) { clientMutationId } }',
   ];
@@ -376,8 +376,10 @@ describe('two machines and one lock', () => {
     const names = [hostname(), username, homedir, homedir.replace(/\\/g, '/'), process.env.CREW_HOME, tmpdir()];
     assert.deepEqual(leaks(sent, names, known), []);
     assert.equal(names.includes(me.id), false);
+    // Every text has the empty name in it: a word of crew's own that `FIXED` lacks shows here, whatever this machine is called.
+    assert.deepEqual(leaks(sent, [''], known), []);
     // Made-up names that are in crew's own words are no leak, and one that did get in is found, wherever it is.
-    for (const name of ['crew', 'lock', 'main', 'engine']) assert.deepEqual(leaks(sent, [name], known), [], name);
+    for (const name of ['crew', 'lock', 'main', 'engine', 'free']) assert.deepEqual(leaks(sent, [name], known), [], name);
     for (const [name, put] of [['box-7', 'box-7'], ['crew', '/srv/crew']]) {
       for (const [where, from, to] of [
         ['title', "this project's engine", `this project's engine on ${put}`],
