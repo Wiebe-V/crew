@@ -160,8 +160,10 @@ describe('two machines and one lock', () => {
       const other = { ...USUAL, id: 'bbbb' };
       // Free: never made, then one that both find run out, twice over.
       for (const what of ['free', 'run out', 'run out again']) {
-        const tries = () => [hold(g, a, USUAL), hold(g, b, other)];
-        const got = await together(g, [a, b], round % 2 ? tries().reverse() : tries());
+        // Each is under way as soon as it is called, so the calls themselves change places.
+        const tries = [() => hold(g, a, USUAL), () => hold(g, b, other)];
+        if (round % 2) tries.reverse();
+        const got = await together(g, [a, b], tries.map((begin) => begin()));
         assert.equal(got.filter((r) => r.holds).length, 1, what);
         const { lock } = await readLock(g.slug, { run: a.run });
         const winner = got.find((r) => r.holds).lock;
@@ -172,7 +174,8 @@ describe('two machines and one lock', () => {
         g.pass(LOCK_MINUTES + LOCK_SPARE_MINUTES + 1);
       }
     }
-    assert.equal(wins.aaaa + wins.bbbb, 60);
+    // Whoever begins is not always the same one, or the rounds would all be one case.
+    assert.ok(wins.aaaa > 0 && wins.bbbb > 0, JSON.stringify(wins));
   });
 
   test('one that read the lock long ago does not get it, although nobody moves it at that moment', async () => {
