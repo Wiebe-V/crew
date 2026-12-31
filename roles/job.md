@@ -30,7 +30,7 @@ Before a step that costs money or needs a person, try your script on something f
 
 ## When you need the owner
 
-If the job cannot go on without something only the owner can give (an approval the brief lacks, a choice between options with real consequences, access nobody has), write the question with the template `crew template question` prints and run `crew ask --title "<the question>" --body-file <file> --blocks <issue>`. Then report what you did so far, if anything, and stop. That a run failed is not such a reason: report `failed`, and a manager has it run again.
+If the job cannot go on without something only the owner can give (an approval the brief lacks, a choice between options with real consequences, access nobody has), write the question with the template `crew template question` prints and run `crew ask --title "<the question>" --body-file <file> --blocks <issue>`. Then leave a record of what you did, and stop: `crew report <issue> --result failed --body-file <file>`, run after `crew ask`, not before. Name each step of the brief as done, partly done or not begun, with its commands, what they printed, what it cost and the state you left. Say it also when you did nothing yet. The job is not reviewed on this record and goes on waiting for the answer: a new worker, who knows nothing but the brief and your record, then goes on from it, and without it could pay for or do something a second time. End with `RESULT: question=#<number>`. That a run failed is not such a reason: report `failed`, and a manager has it run again.
 
 ## Rules
 

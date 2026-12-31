@@ -324,3 +324,17 @@ test('a project whose status options are refused is named, so that nobody makes 
   assert.throws(() => create({ errors: [{ message: NO }] }), named);
   assert.equal(create({ data: { updateProjectV2Field: { projectV2Field: { id: 'F_1' } } } }).number, 7);
 });
+
+test('a board made public is made private, or is an error that names it, so that nobody makes a second one', () => {
+  const create = (answer) => {
+    const gh = github({ createProjectV2: { data: { createProjectV2: { projectV2: { ...BOARD, public: true } } } }, 'updateProjectV2(': answer, updateProjectV2Field: { data: { updateProjectV2Field: { projectV2Field: { id: 'F_1' } } } }, ...READS });
+    return createBoard(REPO, 'Board', gh);
+  };
+  const isStillPublic = (e) => e instanceof CrewError && /still public/.test(e.message) && e.message.includes(BOARD.url) && /Do not create another/.test(e.message);
+  const answered = (isPublic) => ({ data: { updateProjectV2: { projectV2: { id: 'PVT_1', public: isPublic } } } });
+  assert.throws(() => create(refusal('updateProjectV2')), (e) => isStillPublic(e) && saysNo(e));
+  assert.throws(() => create({ errors: [{ message: NO }] }), isStillPublic);
+  // Taken without an error, and not done.
+  assert.throws(() => create(answered(true)), isStillPublic);
+  assert.equal(create(answered(false)).number, 7);
+});

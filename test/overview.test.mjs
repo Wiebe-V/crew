@@ -186,6 +186,34 @@ test('a command run in a worktree saves the project\'s main checkout, and leaves
   }
 });
 
+test('a second clone leaves the recorded folder as it is, until that is gone or no longer the project\'s', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'crew-overview-clones-'));
+  try {
+    const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const checkout = (name) => {
+      const path = join(dir, name);
+      mkdirSync(path);
+      git(path, 'init', '-q');
+      git(path, 'remote', 'add', 'origin', 'https://github.com/Someone/Cloned.git');
+      return git(path, 'rev-parse', '--show-toplevel');
+    };
+    const slug = 'someone/cloned';
+    const run = (root) => (rememberFolder({ slug, root, ownFolder: true }), readState(slug).folder);
+    const [usual, second, third] = ['usual', 'second', 'third'].map(checkout);
+    assert.equal(run(usual), usual);
+    assert.equal(run(second), usual);
+    rmSync(usual, { recursive: true, force: true });
+    assert.equal(run(second), second);
+    git(second, 'remote', 'set-url', 'origin', 'https://github.com/someone/else.git');
+    assert.equal(run(third), third);
+    // Still there, but no checkout any more.
+    rmSync(join(third, '.git'), { recursive: true, force: true });
+    assert.match(run(checkout('fourth')), /fourth$/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ---- `crew board`: a review reserved with no reviewer is shown apart ---------------------------------------------
 
 const pr = (number, issue, over = {}) => ({ number, issue, title: `pr ${number}`, sha: `sha${number}`, isDraft: false, mergeable: 'MERGEABLE', checks: [], review: null, reviewRuns: [], verdicts: [], ...over });

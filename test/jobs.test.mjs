@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { DEFAULT_CONFIG, LABELS, briefProblems, inertMarkers, jobBriefProblems, jobReportComment, jobVerdictComment, marker, readJob, stripMarkers } from '../lib/model.mjs';
-import { jobReviewHolder, mayReserve, plan } from '../lib/plan.mjs';
+import { jobReportIs, jobReviewHolder, mayReserve, plan } from '../lib/plan.mjs';
 import { KIT, jobBrief, jobReviewerBrief, jobReworkBrief } from '../lib/briefs.mjs';
 
 const NOW = '2026-01-01T12:00:00.000Z';
@@ -325,4 +325,28 @@ test('the roles explain jobs: the job role exists, and the engine, reviewer and 
   assert.match(role('engine'), /crew verdict --job|crew brief reviewer --job/);
   assert.match(role('reviewer'), /## Jobs/);
   assert.match(role('manager'), /crew task --job/);
+});
+
+test('a report is handed in by the worker on the job, a record by one that stopped to ask, and nothing by one that was replaced', () => {
+  const first = [{ role: 'worker', at: ago(60) }, { role: 'worker', at: ago(59), ref: 'a', thread: 'A' }];
+  const second = [...first, { role: 'worker', at: ago(20) }, { role: 'worker', at: ago(19), ref: 'b', thread: 'B' }];
+  const asked = [{ at: ago(40) }];
+  const mine = { run: ago(60), at: ago(58) };
+  const is = (over) => jobReportIs({ runs: first, asked, working: false, ...over });
+  assert.equal(is({ asked: [], working: true, thread: 'A' }), 'hand-in');
+  assert.equal(is({ asked: [], working: true }), 'hand-in', 'of a job in progress nothing need be known of the reporter');
+  for (const who of [{ thread: 'A' }, { mine }, { mine, thread: 'not recorded yet' }]) {
+    assert.equal(is(who), 'record');
+    assert.equal(is({ ...who, asked: [] }), null, 'given back without a question');
+    for (const working of [true, false]) assert.equal(is({ ...who, runs: second, working }), 'other');
+    // From the reservation on, before the other agent is recorded.
+    assert.equal(is({ ...who, runs: second.slice(0, 3), working: true }), 'other');
+  }
+  assert.equal(is({}), null, 'not known to be its worker');
+  assert.equal(is({ thread: 'C' }), null);
+  assert.equal(is({ runs: [], thread: 'A' }), null, 'no worker was on it');
+  // The second did not ask: the question was the first one's.
+  assert.equal(is({ runs: second, thread: 'B' }), null);
+  // A rework's folder says when its brief was read, and its job has no newer reservation.
+  assert.equal(is({ runs: [...first, { role: 'rework', at: ago(45), ref: 'r', thread: 'R' }], mine: { at: ago(45) } }), 'record');
 });
