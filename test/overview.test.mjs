@@ -168,7 +168,7 @@ test('a command run in a worktree saves the project\'s main checkout, and leaves
     const git = (args, cwd = main) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
     mkdirSync(main);
     git(['init', '-q']);
-    git(['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'start']);
+    git(['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'start']);
     const tree = join(dir, 'a worktree');
     git(['worktree', 'add', '-q', '--detach', tree]);
     const expected = git(['rev-parse', '--show-toplevel']).trim();
