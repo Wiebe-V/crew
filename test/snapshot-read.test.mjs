@@ -127,6 +127,8 @@ const planOf = (snap) => plan({ ...snap, now: NOW }, cfg);
 const commentsAsked = (calls) => [...new Set(calls.map((c) => /^issues\/(\d+)\/comments/.exec(c.op)?.[1]).filter(Boolean).map(Number))].sort((a, b) => a - b);
 /** What is kept on this machine is forgotten: the next read starts from nothing. */
 const forget = () => rmSync(join(home, 'answers'), { recursive: true, force: true });
+/** The board has been read before: the next read asks only what every read asks. No snapshot is kept. */
+const readBefore = () => fetchSnapshot(ctx, cfg, io(fakeGitHub(board())));
 
 // ---- side by side ----------------------------------------------------------------------------------------------
 
@@ -230,6 +232,7 @@ test('a draft that fixes the broken branch, and one that is a chore, are known b
 });
 
 test('a brief about one pull request reads it, the tasks it closes, the playbook and the counters, not the board', async () => {
+  await readBefore();
   const fake = fakeGitHub(board());
   const snap = await fetchAround(ctx, cfg, { pr: 40, ...io(fake) });
   assert.deepEqual(fake.calls.map((c) => /labels=\w+/.exec(c.op)?.[0] ?? c.op.split('?')[0]).sort(), ['PullRequest', 'issues/15', 'issues/15/comments', 'issues/21', 'issues/40/comments', 'labels=counters', 'labels=playbook'].sort());
@@ -371,6 +374,7 @@ test('a board without a stacked pull request is read with the same requests as b
 // ---- not reading twice -------------------------------------------------------------------------------------------
 
 test('a second command within the reuse time reads nothing, a write forgets the copy, and a fresh read always reads', async () => {
+  await readBefore();
   const fake = fakeGitHub(board());
   let clock = Date.parse(NOW);
   const opts = { ...io(fake), now: () => clock };
@@ -406,6 +410,7 @@ test('a second command within the reuse time reads nothing, a write forgets the 
 });
 
 test('a read that began before the board changed is not kept', async () => {
+  await readBefore();
   let clock = Date.parse(NOW) + 3_600_000;
   const fake = fakeGitHub(board());
   // Another command writes while this one reads.
