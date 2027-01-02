@@ -62,7 +62,8 @@ function machine(b, settings = {}, more = {}) {
   const t3Log = join(dir, `${name}.t3.log`);
   const t3Home = join(dir, `${name} t3`);
   // The commands `crew run` starts get the made-up GitHub from NODE_OPTIONS. No git command reaches the network.
-  const env = { ...process.env, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log, NODE_OPTIONS: `--import=${PRELOAD}`, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.proxy', GIT_CONFIG_VALUE_0: 'http://127.0.0.1:9', T3CODE_CLI_PATH: T3, T3CODE_HOME: t3Home, FAKE_T3_LOG: t3Log, ...more };
+  const { GH_TOKEN: _own, GITHUB_TOKEN: _too, ...clean } = process.env;
+  const env = { ...clean, CREW_HOME: home, FAKE_BOARD: boardFile, FAKE_LOG: log, NODE_OPTIONS: `--import=${PRELOAD}`, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.proxy', GIT_CONFIG_VALUE_0: 'http://127.0.0.1:9', T3CODE_CLI_PATH: T3, T3CODE_HOME: t3Home, FAKE_T3_LOG: t3Log, ...more };
   const command = (args) => [`${KIT}/bin/crew.mjs`, ...args];
   const run = (...args) => new Promise((resolve) => execFile(process.execPath, command(args), { cwd: folder, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err })));
   return { home, t3Home, run, calls: () => logged(log), t3: () => logged(t3Log), start: (...args) => spawn(process.execPath, command(args), { cwd: folder, env, windowsHide: true }) };
