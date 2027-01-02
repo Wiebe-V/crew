@@ -751,9 +751,11 @@ test('a review reserved by `crew review-start` refuses a second one on the same 
   assert.equal(reviewHolder({ sha: 'abc', runs: [{ role: 'worker', sha: 'abc', at: ago(1) }] }, T, 60), null);
 });
 
-test('a review reservation is free after the review time limit, or once `crew review-clear` cleared it', () => {
-  const runs = [{ role: 'reviewer', ref: null, sha: 'abc', at: ago(61) }];
-  assert.equal(reviewHolder({ sha: 'abc', runs }, T, 60), null);
+test('a review with its reviewer recorded is free after the review time limit, and any review once `crew review-clear` cleared it', () => {
+  // With a `ref` the start time limit does not count, so only the review time limit frees it.
+  const recorded = (minutes) => [{ role: 'reviewer', ref: 'R1', sha: 'abc', at: ago(minutes) }];
+  assert.equal(reviewHolder({ sha: 'abc', runs: recorded(60) }, T, 60)?.ref, 'R1');
+  assert.equal(reviewHolder({ sha: 'abc', runs: recorded(61) }, T, 60), null);
   const recent = [{ role: 'reviewer', ref: null, sha: 'abc', at: ago(5) }];
   assert.equal(reviewHolder({ sha: 'abc', runs: recent, status: { state: 'error', at: ago(2) } }, T, 60), null);
   // An error from before the reservation does not free it.
@@ -947,9 +949,13 @@ test('after-merge steps reserved by `crew after-merge start` refuse a second res
   for (const state of ['queued', 'success', 'failure', null]) assert.equal(afterMergeHolder({ sha, status: { state, at: ago(1) } }, T, 90), null);
 });
 
-test('after-merge steps reserved and never started are free after the time limit, and checked like a silent agent', () => {
+test('after-merge steps not known to be a mere reservation are free after the after-merge time limit, and checked as silent', () => {
   const sha = 'a'.repeat(40);
-  assert.equal(afterMergeHolder({ sha, status: { state: 'running', at: ago(91) }, record: { sha, ref: null } }, T, 90), null);
+  // An agent recorded, or no record of this machine's: the start time limit does not count for either.
+  for (const record of [{ sha, ref: 'A1' }, null]) {
+    assert.notEqual(afterMergeHolder({ sha, status: { state: 'running', at: ago(90) }, record }, T, 90), null);
+    assert.equal(afterMergeHolder({ sha, status: { state: 'running', at: ago(91) }, record }, T, 90), null);
+  }
   const p = plan(snap({ afterMerge: am('running', { at: ago(91) }) }), cfg());
   assert.deepEqual(p.actions.map((a) => [a.do, a.role, a.ref]), [['check', 'after-merge', null]]);
 });
