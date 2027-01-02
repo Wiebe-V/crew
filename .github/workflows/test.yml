@@ -26,7 +26,9 @@ jobs:
           - system: linux
             runner: ubuntu-latest
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    # Ends a run that hangs. A normal run on Windows can come close to 15 minutes, so a limit near that would stop
+    # runs that are only slow, as if they had failed.
+    timeout-minutes: 25
     steps:
       # Pinned to a commit: a tag of an action can be moved to other code.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
