@@ -1,12 +1,21 @@
 // The stock (lib/plan.mjs): how many tasks could run side by side, the manager round that is due when it is low, and how
-// many tasks may be in one area at once. Every board here is made up.
+// many tasks may be in one area at once. Every board here is made up. CREW_HOME points at a throwaway folder before crew's
+// modules load, so that nothing is read from, or written to, the machine's own.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { test } from 'node:test';
-import { roundBrief } from '../lib/briefs.mjs';
-import { DEFAULT_CONFIG, areaLimits, configProblems, minStockOf } from '../lib/model.mjs';
-import { boardView, roundLines } from '../lib/overview.mjs';
-import { chainsOf, plan, roundBasis } from '../lib/plan.mjs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+
+const home = mkdtempSync(join(tmpdir(), 'crew-stock-'));
+process.env.CREW_HOME = home;
+after(() => rmSync(home, { recursive: true, force: true }));
+
+const { roundBrief } = await import('../lib/briefs.mjs');
+const { DEFAULT_CONFIG, areaLimits, configProblems, minStockOf } = await import('../lib/model.mjs');
+const { boardView, roundLines } = await import('../lib/overview.mjs');
+const { chainsOf, plan, roundBasis } = await import('../lib/plan.mjs');
+const { writeState } = await import('../lib/state.mjs');
 
 const NOW = '2026-01-01T12:00:00.000Z';
 const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
@@ -197,6 +206,8 @@ test('crew board shows the stock in one line', () => {
 
 test("the round's brief says what the stock is and what holds it down, and does not ask to split when it is low", () => {
   const board = snap({ issues: [...chain(3, 15), task(20, 'ready', { area: ['api'] }), task(21, 'ready', { area: ['api'] })] });
+  // Known to be public, as if GitHub had just said so: the brief does not ask GitHub.
+  writeState('someone/app', { visibility: { value: 'PUBLIC', at: new Date().toISOString() } });
   const text = roundBrief({ slug: 'someone/app' }, board, plan(board, cfg()).stock);
   for (const needle of [
     /2 task\(s\) could start side by side now, 2 once the work under way has merged \(wanted: at least 6\)\. That is low/,
