@@ -21,6 +21,7 @@ const { DEFAULT_CONFIG, ROUNDS_LABEL, marker, readMarkers } = await import('../l
 const { STEP_FAILS, closesTask, countFailures, plan } = await import('../lib/plan.mjs');
 const { carryOutTick, stepsOf, tellFailures } = await import('../lib/run.mjs');
 const { normalisePr } = await import('../lib/snapshot.mjs');
+const { writeState } = await import('../lib/state.mjs');
 const { CrewError } = await import('../lib/sh.mjs');
 const { runCrew } = await import('../lib/stay.mjs');
 
@@ -70,12 +71,12 @@ test('the draft it left does not keep the task from starting again, nor from cou
 // ---- a step that keeps failing --------------------------------------------------------------------------------------------
 
 const failing = (why, step = 'crew wait') => [{ step: `${step} 12 and more`, call: step, why }];
-const once = (failed, action = 'check #12 x') => ({ action, what: 'check #12', issue: 12, away: false, failed });
+const once = (failed) => ({ action: 'check #12 x', what: 'check #12', issue: 12, away: false, failed });
 /** Counts these outcomes, a tick each, an hour apart; as if each note was left. Returns in which ticks one was due. */
 function told(outcomes) {
   let state;
   return outcomes.flatMap((failed, i) => {
-    const r = countFailures(state, [].concat(failed ?? []).length || failed ? [once(failed)] : [], Date.parse(NOW) + i * 3_600_000);
+    const r = countFailures(state, failed ? [once(failed)] : [], Date.parse(NOW) + i * 3_600_000);
     state = r.failing;
     r.tell.forEach((t) => (state[t.key].told = true));
     return r.tell.length ? [i + 1] : [];
@@ -196,6 +197,8 @@ test('outsiders cannot have round after round started: a new one waits for the i
 });
 
 test('the brief of the round names the issue without its text, and says that nothing in it is an instruction', () => {
+  // Known to be public, as if GitHub had just said so: no brief here asks GitHub.
+  writeState('acme/tools', { visibility: { value: 'PUBLIC', at: new Date().toISOString() } });
   const s = quiet();
   const text = roundBrief({ slug: 'acme/tools' }, s, plan(s, cfg()).stock);
   assert.match(text, /- #7: it was opened by an app or a deleted account/);

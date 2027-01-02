@@ -48,8 +48,8 @@ test('a sign that cannot be taken away does not stop the program, nor hide the n
  * The program's loop on a clock of its own, with real signs, for two projects. `during[i]()` happens in the i-th round.
  * `events` are `[minutes, what]`. Gives what each round looked at, and when, for as long as `minutes`.
  */
-const loop = ({ minutes, during = {}, events, every = 30, takes = 0, only = null }) =>
-  rounds({ from: NOW, minutes, events, projects: () => (only ? [only] : ['acme/tools', 'acme/zoo']), wake: () => takeWake(only), round: (repo, i) => (during[i]?.(), { every, takes }) });
+const loop = ({ minutes, during = {}, events, takes = 0, only = null }) =>
+  rounds({ from: NOW, minutes, events, projects: () => (only ? [only] : ['acme/tools', 'acme/zoo']), wake: () => takeWake(only), round: (repo, i) => (during[i]?.(), { takes }) });
 const SOON = WAKE_EVERY_MS / MINUTE;
 const START = [['acme/tools', 0], ['acme/zoo', 0]];
 
