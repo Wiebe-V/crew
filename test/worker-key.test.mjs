@@ -168,7 +168,7 @@ function machine({ key = true, board = {}, env: more = {} } = {}) {
     });
   return {
     run,
-    git,
+    home,
     onGitHub: () => git('remote', 'set-url', 'origin', 'https://github.com/acme/tools.git'),
     who: () => [...new Set(logged(log).map((c) => c.as))],
     calls: () => logged(log),
@@ -260,8 +260,8 @@ describe('the workers\' key, end to end', { concurrency: 3 }, () => {
 // ---- what a key may do -------------------------------------------------------------------------------------------------
 
 describe('what crew doctor says of a key, from recorded answers', () => {
-  const examine = (key, role, over = {}) => {
-    const b = { issues: [], keys: { login: key }, ...over };
+  const examine = (key, role) => {
+    const b = { issues: [], keys: { login: key } };
     const calls = [];
     const ask = (args, input) => {
       calls.push(args);
@@ -339,7 +339,8 @@ test('the key is in no output, error, argument, comment or file but its own, als
   }
 
   const filesIn = (path) => (statSync(path).isDirectory() ? readdirSync(path).flatMap((f) => filesIn(join(path, f))) : [path]);
-  assert.ok(every.length > 15);
+  // What this test ran itself is in the list, so the loops below never look at nothing, also when it runs alone.
+  assert.deepEqual([leaky, pasted].map((m) => every.filter((e) => e.home === m.home).length), [3, 3]);
   for (const { args, out, err } of every) assert.equal((out + err).includes(KEY), false, `crew ${args.join(' ')}`);
   for (const { home, keyFile } of new Map(every.map((e) => [e.home, e])).values()) {
     // The key's own file, the settings it was pasted into above, and this test's record of what git signed in with.
