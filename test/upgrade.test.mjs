@@ -20,7 +20,7 @@ const { untoldMoves } = await import('../lib/trash.mjs');
 const { noT3 } = await import('../testing/fake-github.mjs');
 const { fakeT3 } = await import('../testing/fake-t3.mjs');
 
-const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const forward = (path) => path.replace(/\\/g, '/');
 
 // ---- the trial ----------------------------------------------------------------------------------------------------

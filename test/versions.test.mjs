@@ -15,7 +15,7 @@ process.env.CREW_HOME = join(dir, 'home');
 const { KIT } = await import('../lib/briefs.mjs');
 const { VERSIONS_DIR, checkoutFor, compareTags, installVersion, moveBack, moveTo, movedBack, movedTo, newestTag, nextTag, parseTag, readPointer, remoteTags, versionToRun } = await import('../lib/versions.mjs');
 
-const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const forward = (path) => path.replace(/\\/g, '/');
 
 // ---- what is decided without touching anything --------------------------------------------------------------------

@@ -243,7 +243,7 @@ async function crewWait(...args) {
     execFile(process.execPath, ['--import', PRELOAD, `${KIT}/bin/crew.mjs`, 'wait', ...args, '--repo', 'acme/tools'], { cwd: dir, encoding: 'utf8', env, windowsHide: true }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err }));
   });
   const calls = logged(log);
-  return { ...r, calls, writes: calls.map((c) => ({ ...written(c), input: c.input })).filter((w) => Object.keys(w).length > 1) };
+  return { ...r, writes: calls.map((c) => ({ ...written(c), input: c.input })).filter((w) => Object.keys(w).length > 1) };
 }
 
 // The writes in words, in order.
