@@ -167,7 +167,7 @@ describe('crew run with real agents', { concurrency: 4 }, () => {
     assert.match(away.failed, /No running T3 Code server/);
     assert.ok(isDue(away, T3_AGAIN_MS / MINUTE), `${away.said.again}`);
     assert.equal(limited.failed, null);
-    assert.ok(limited.said.again > limited.from, 'when the limit resets');
+    assert.equal(limited.said.again, Date.parse('2030-01-01T00:00:00Z'), 'when the limit resets, as testing/fake-github.mjs has it');
   });
 
   for (const [when, cut] of [['after the start and before its record', { of: starts, FAKE_T3_HANGS_AT: '"thread"' }], ['while the thread is opened that the agent is to work in', { of: opens }]]) test(`a tick killed ${when}: the next finds what is there, reserves nothing, and starts and records one agent`, async () => {
